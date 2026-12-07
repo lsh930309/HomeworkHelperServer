@@ -28,7 +28,6 @@ struct RemoteHostObservationSnapshot: Equatable {
     var apollo: RemoteApolloObservation = .unknown
     var app: RemoteAppObservation = .unknown
     var sshPowerReady = false
-    var observedAt: Date?
 
     var canStream: Bool { apollo == .ready }
     var shouldWake: Bool { pc == .unreachable && apollo != .ready && app != .ready }
@@ -66,11 +65,13 @@ struct RemoteHostObservationStore {
     private(set) var identity: RemoteHostIdentity?
     private(set) var snapshot = RemoteHostObservationSnapshot()
     private var sequence: UInt64 = 0
+    private var acceptedSequence: UInt64 = 0
 
     mutating func reset(to identity: RemoteHostIdentity) {
         guard self.identity != identity else { return }
         self.identity = identity
         sequence &+= 1
+        acceptedSequence = sequence
         snapshot = RemoteHostObservationSnapshot()
     }
 
@@ -81,9 +82,25 @@ struct RemoteHostObservationStore {
     }
 
     mutating func accept(_ snapshot: RemoteHostObservationSnapshot, for request: RemoteHostObservationRequest) -> Bool {
-        guard request.identity == identity, request.sequence == sequence else { return false }
+        guard isNewer(request) else { return false }
+        acceptedSequence = request.sequence
         self.snapshot = snapshot
         return true
+    }
+
+    // SSH alone is not a full observation, so it must not outrank a pending one.
+    mutating func acceptSSHPower(_ ready: Bool, for request: RemoteHostObservationRequest) -> Bool {
+        guard isNewer(request) else { return false }
+        snapshot.sshPowerReady = ready
+        return true
+    }
+
+    func isLatest(_ request: RemoteHostObservationRequest) -> Bool {
+        request.identity == identity && request.sequence == sequence
+    }
+
+    private func isNewer(_ request: RemoteHostObservationRequest) -> Bool {
+        request.identity == identity && request.sequence > acceptedSequence
     }
 
     static func pollDelaySeconds(screenVisible: Bool, userBaseIntervalSeconds: Int = 5) -> UInt64 {

@@ -648,6 +648,13 @@ def _isolated_swift_sources(source_dir: Path, work_dir: Path, *, fake_tailscale:
         LOCAL_MOONLIGHT_MANAGER.name: {
             "AXIsProcessTrustedWithOptions([key: true] as CFDictionary)": "!key.isEmpty",
         },
+        # A missing configured CLI would otherwise fall back to a real one or install it.
+        LOCAL_POWER_WAKE_MANAGER.name: {
+            '"/opt/homebrew/bin/smartthings"': blocked,
+            '"/usr/local/bin/smartthings"': blocked,
+            '"/opt/homebrew/bin/brew"': blocked,
+            '"/usr/local/bin/brew"': blocked,
+        },
         LOCAL_SSH_POWER_MANAGER.name: {'"/usr/bin/ssh"': '"/usr/bin/false"'},
         REMOTE_HOST_OBSERVATION.name: {"configuredPort : 47989": f"configuredPort : {apollo_port}"},
     }
@@ -687,16 +694,25 @@ def _write_fake_tailscale(directory: Path) -> Path:
     own = {"HostName": "fixture-mac", "TailscaleIPs": ["100.64.0.1"]}
     (directory / "ready.json").write_text(json.dumps({"BackendState": "Running", "Self": own, "Peer": peers}), encoding="utf-8")
     (directory / "starting.json").write_text(json.dumps({"BackendState": "NoState", "Self": {}, "Peer": None}), encoding="utf-8")
+    (directory / "stopped.json").write_text(json.dumps({"BackendState": "Stopped", "Self": own, "Peer": None}), encoding="utf-8")
     (directory / "tailscale-mode").write_text("ready", encoding="utf-8")
     executable = directory / "tailscale"
     executable.write_text(
         """#!/bin/sh
 root=$(dirname "$0")
 mode=$(cat "$root/tailscale-mode")
+# Each "delay:mode" line answers one status call, so overlapping reads end in a chosen order.
+if [ "$1" = status ] && [ -s "$root/tailscale-script" ]; then
+  step=$(head -n 1 "$root/tailscale-script")
+  tail -n +2 "$root/tailscale-script" > "$root/tailscale-script.next"
+  mv "$root/tailscale-script.next" "$root/tailscale-script"
+  mode=${step#*:}
+fi
 printf '%s %s\\n' "$mode" "$*" >> "$root/tailscale.log"
 case "$1" in
   version) echo 1.0-fixture; exit 0 ;;
-  status) ;;
+  status) [ -z "$step" ] || sleep "${step%%:*}" ;;
+  down) printf stopped > "$root/tailscale-mode"; exit 0 ;;
   ping) [ "$mode" != off ] || { printf 'no reply\\nno reply\\n'; exit 1; }
         [ "$mode" = ready ] || [ "$mode" = slow ] || { echo 'failed to start' >&2; exit 1; }
         echo 'pong from fixture via 127.0.0.1:1 in 1ms'; exit 0 ;;
@@ -706,7 +722,7 @@ case "$mode" in
   ready|off) cat "$root/ready.json" ;;
   hang) exec sleep 9 ;;
   slow) sleep 1.5; cat "$root/ready.json" ;;
-  starting) cat "$root/starting.json" ;;
+  starting|stopped) cat "$root/$mode.json" ;;
   *) echo 'failed to connect to local Tailscale service' >&2; exit 1 ;;
 esac
 """,
@@ -847,12 +863,13 @@ def _swift_tailscale_source(port: int, root: Path, *, has_identity_rules: bool) 
             return condition()
         }
         @MainActor
-        func makeViewModel(_ baseURL: String) -> RemoteDashboardViewModel {
+        func makeViewModel(_ baseURL: String, savedPower: RemotePowerConfigPayload? = nil) -> RemoteDashboardViewModel {
             let suite = ProcessInfo.processInfo.environment["HH_REMOTE_PREFS_SUITE"]!
             let defaults = UserDefaults(suiteName: suite)!
             defaults.removePersistentDomain(forName: suite)
             defaults.set(baseURL, forKey: "remote.baseURL")
             defaults.set(1, forKey: "remote.mirrorPollIntervalSeconds")
+            if let savedPower { defaults.set(try! JSONEncoder().encode(savedPower), forKey: "remote.powerConfig") }
             return RemoteDashboardViewModel(tokenStore: InMemoryTokenStore(initialToken: "fixture-token"))
         }
         // Filling the SSH host after a first refresh starts another check; wait until every check has ended.
@@ -874,6 +891,15 @@ def _swift_tailscale_source(port: int, root: Path, *, has_identity_rules: bool) 
             await settle(viewModel)
             return viewModel
         }
+        // A saved SSH host keeps the first refresh from changing the host identity. Without a user, SSH never runs.
+        func savedPower() -> RemotePowerConfigPayload {
+            var config = RemotePowerConfigPayload()
+            config.sshHost = "127.1"
+            config.sshKeyPath = root.appendingPathComponent("missing-key").path
+            config.smartthingsCLIPath = root.appendingPathComponent("smartthings").path
+            config.smartthingsDeviceID = "fixture-device"
+            return config
+        }
         @MainActor
         func target(_ viewModel: RemoteDashboardViewModel) -> String { viewModel.moonlightSnapshot.targetHost?.uuid ?? "nil" }
         @MainActor
@@ -892,19 +918,26 @@ def _swift_tailscale_source(port: int, root: Path, *, has_identity_rules: bool) 
                 }
                 print("isolated home confirmed")
                 _ = NSApplication.shared
-                for unavailable in ["failed", "starting"] {
-                    await lateTailscale(unavailable)
-                }
-                await firstClickAfterReady()
-                await syncInTheRoundThatFindsTheTarget()
-                await twoWindowsHosts()
-                await guidance()
-                await hostChangedDuringCheck()
-                await overlappingChecks()
-                await firstClickRaces()
-                await wakeRaces()
-                await statusDeadline()
-                identityRules()
+                let scenarios: [(String, @MainActor () async -> Void)] = [
+                    ("late", { for unavailable in ["failed", "starting"] { await lateTailscale(unavailable) } }),
+                    ("first-click", firstClickAfterReady),
+                    ("sync", syncInTheRoundThatFindsTheTarget),
+                    ("two-hosts", twoWindowsHosts),
+                    ("guidance", guidance),
+                    ("host-change", hostChangedDuringCheck),
+                    ("overlap", overlappingChecks),
+                    ("click-race", firstClickRaces),
+                    ("wake-race", wakeRaces),
+                    ("pending-wake", checkDuringWakeCommand),
+                    ("first-read", failedFirstReadDuringClick),
+                    ("deactivate", deactivationDuringSlowRead),
+                    ("apollo-recovery", clickAfterApolloRecovers),
+                    ("deadline", statusDeadline),
+                    ("identity", { identityRules() }),
+                ]
+                let selected = Set((ProcessInfo.processInfo.environment["HH_SMOKE_SCENARIOS"] ?? "").split(separator: ",").map(String.init))
+                guard selected.isSubset(of: scenarios.map(\.0)) else { fatalError("unknown scenario: \(selected)") }
+                for (name, run) in scenarios where selected.isEmpty || selected.contains(name) { await run() }
                 let suite = ProcessInfo.processInfo.environment["HH_REMOTE_PREFS_SUITE"]!
                 UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
                 print("macOS Tailscale refresh smoke: failures=\(failures)")
@@ -1106,6 +1139,105 @@ def _swift_tailscale_source(port: int, root: Path, *, has_identity_rules: bool) 
             }
 
             @MainActor
+            static func checkDuringWakeCommand() async {
+                for wakeSucceeds in [true, false] {
+                    setFixture("first-host-mode", "off")
+                    setFixture("tailscale-mode", "off")
+                    setFixture("smartthings-result", "2 \(wakeSucceeds ? 0 : 1)\n")
+                    let viewModel = makeViewModel(first, savedPower: savedPower())
+                    viewModel.connectionScreenVisibilityChanged(true)
+                    await viewModel.bootstrap()
+                    let wakesBefore = lines("smartthings.log").count
+                    let launchesBefore = lines("moonlight.log").count
+                    let click = Task { @MainActor in await viewModel.toggleMoonlightDesktopSession(stopRequested: false) }
+                    let commandStarted = await until(5) { lines("smartthings.log").count > wakesBefore }
+                    let pingsBefore = lines("tailscale.log").filter { $0.hasPrefix("off ping") }.count
+                    viewModel.connectionScreenVisibilityChanged(true)
+                    let checked = await until(1.2) { lines("tailscale.log").filter { $0.hasPrefix("off ping") }.count > pingsBefore }
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    let pendingDuringCommand = viewModel.moonlightFooterButtonDisabled
+                    await click.value
+                    let pendingAfterCommand = viewModel.moonlightFooterButtonDisabled
+                    setFixture("tailscale-mode", "ready")
+                    setFixture("first-host-mode", "ready")
+                    let online = await until(10) { viewModel.hostObservations.canStream && viewModel.hostObservations.appReady }
+                    _ = await until(6) { lines("moonlight.log").count > launchesBefore }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    let wakes = lines("smartthings.log").count - wakesBefore
+                    let launched = Array(lines("moonlight.log").dropFirst(launchesBefore))
+                    let state = "명령 시작=\(commandStarted) 명령 중 확인=\(checked) 대기(명령 중/후)=\(pendingDuringCommand)/\(pendingAfterCommand) 온라인=\(online) wake=\(wakes) launched=\(launched) \(summary(viewModel))"
+                    if wakeSucceeds {
+                        check("F3 깨우기 성공", commandStarted && checked && online && wakes == 1 && launched == ["stream HOST-A Desktop"],
+                              "깨우기 중 다른 확인이 끝나도 부팅 후 한 번 시작한다: \(state)")
+                    } else {
+                        check("F3 깨우기 실패", commandStarted && checked && online && wakes == 1 && launched.isEmpty && !pendingAfterCommand,
+                              "깨우기가 실패하면 대기 동작이 남지 않는다: \(state)")
+                    }
+                }
+                setFixture("smartthings-result", "0 0\n")
+            }
+
+            @MainActor
+            static func failedFirstReadDuringClick() async {
+                setFixture("tailscale-mode", "ready")
+                setFixture("tailscale-script", "0.8:failed\n1.6:ready\n")
+                let viewModel = makeViewModel(first, savedPower: savedPower())
+                let launches = lines("moonlight.log").count
+                viewModel.connectionScreenVisibilityChanged(true)
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                let unread = viewModel.localTailscale == nil
+                let click = Task { @MainActor in await viewModel.toggleMoonlightDesktopSession(stopRequested: false) }
+                let failedFirst = await until(1.2) { viewModel.localTailscale?.running == false }
+                await click.value
+                await settle(viewModel)
+                let launched = Array(lines("moonlight.log").dropFirst(launches))
+                check("F1a", unread && failedFirst && launched == ["stream HOST-A Desktop"],
+                      "먼저 끝난 실패 조회가 ON의 정상 조회를 버리지 않는다: 첫 조회 전=\(unread) 실패 먼저=\(failedFirst) launched=\(launched) \(summary(viewModel))")
+            }
+
+            @MainActor
+            static func deactivationDuringSlowRead() async {
+                setFixture("tailscale-mode", "ready")
+                let viewModel = makeViewModel(first, savedPower: savedPower())
+                await viewModel.refresh()
+                await settle(viewModel)
+                let wasRunning = viewModel.localTailscale?.running == true
+                setFixture("tailscale-script", "2.8:ready\n")
+                let before = lines("tailscale.log").count
+                viewModel.connectionScreenVisibilityChanged(true)
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                await viewModel.deactivateLocalTailscale()
+                let stopped = viewModel.localTailscale?.running == false
+                let revived = await until(4) { viewModel.localTailscale?.running == true }
+                let reads = lines("tailscale.log").dropFirst(before).filter { $0.contains(" status") }.count
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                let ended = lines("tailscale.log").dropFirst(before).filter { $0.contains(" status") }.count == reads
+                check("F1b", wasRunning && stopped && !revived && ended,
+                      "느린 조회가 사용자가 끈 Tailscale을 켜진 상태로 되돌리지 않는다: 이전=\(wasRunning) 끔=\(stopped) 되살아남=\(revived) 종료=\(ended) 조회=\(reads) \(summary(viewModel))")
+            }
+
+            @MainActor
+            static func clickAfterApolloRecovers() async {
+                setFixture("tailscale-mode", "ready")
+                setFixture("apollo-script", "0:off")
+                let viewModel = makeViewModel(first, savedPower: savedPower())
+                await viewModel.refresh()
+                await settle(viewModel)
+                let storedUnavailable = target(viewModel) == "HOST-A" && viewModel.hostObservations.apollo == .unavailable
+                setFixture("apollo-script", "0.9:HOST-A\n2.6:HOST-A")
+                let launches = lines("moonlight.log").count
+                let click = Task { @MainActor in await viewModel.toggleMoonlightDesktopSession(stopRequested: false) }
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                viewModel.connectionScreenVisibilityChanged(true)
+                await click.value
+                let launched = Array(lines("moonlight.log").dropFirst(launches))
+                await settle(viewModel)
+                check("F2", storedUnavailable && launched == ["stream HOST-A Desktop"],
+                      "Apollo가 켜진 뒤 첫 ON이 겹친 확인 때문에 막히지 않는다: 이전 unavailable=\(storedUnavailable) launched=\(launched) \(summary(viewModel))")
+                setFixture("apollo-script", "")
+            }
+
+            @MainActor
             static func statusDeadline() async {
                 setFixture("tailscale-mode", "ready")
                 let expected = await TailscaleDiscovery.status()
@@ -1128,12 +1260,12 @@ def _swift_tailscale_source(port: int, root: Path, *, has_identity_rules: bool) 
     return textwrap.dedent(source).replace("__IDENTITY_RULES__", rules).replace("__ROOT__", str(root)).replace("__PORT__", str(port))
 
 
-def _run_tailscale_flow(source_dir: Path) -> int:
+def _run_tailscale_flow(source_dir: Path, scenarios: str = "") -> int:
     production_cache_signature = _production_process_cache_signatures()
     with tempfile.TemporaryDirectory(prefix="hh-macos-tailscale-smoke-") as temp_root:
         root = Path(temp_root).resolve()
         fake_tailscale = _write_fake_tailscale(root)
-        for name, value in {"revision": "old", "second-host-mode": "ready", "first-host-mode": "ready", "apollo-script": ""}.items():
+        for name, value in {"revision": "old", "second-host-mode": "ready", "first-host-mode": "ready", "apollo-script": "", "tailscale-script": "", "smartthings-result": "0 0\n"}.items():
             (root / name).write_text(value, encoding="utf-8")
         # Registrations hold no address that matches a Base URL: only Tailscale names link them.
         _write_moonlight_hosts(root / "both.plist", [("HOST-B", "Second_Desktop", "192.0.2.20"), ("HOST-A", "First_Desktop", "192.0.2.10")])
@@ -1141,7 +1273,11 @@ def _run_tailscale_flow(source_dir: Path) -> int:
         _write_moonlight_hosts(root / "moonlight.plist", [("HOST-B", "Second_Desktop", "192.0.2.20"), ("HOST-A", "First_Desktop", "192.0.2.10")])
         (root / "home").mkdir()
         fake_smartthings = root / "smartthings"
-        fake_smartthings.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/smartthings.log"\n', encoding="utf-8")
+        fake_smartthings.write_text(
+            '#!/bin/sh\nroot=$(dirname "$0")\nprintf \'%s\\n\' "$*" >> "$root/smartthings.log"\n'
+            'read -r delay status < "$root/smartthings-result"\nsleep "$delay"\nexit "$status"\n',
+            encoding="utf-8",
+        )
         fake_smartthings.chmod(0o755)
         fake_moonlight = root / "moonlight"
         fake_moonlight.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/moonlight.log"\n', encoding="utf-8")
@@ -1154,8 +1290,10 @@ def _run_tailscale_flow(source_dir: Path) -> int:
             has_identity_rules = "func isSameHost(" in (source_dir / REMOTE_HOST_OBSERVATION.name).read_text(encoding="utf-8")
             binary = _compile_swift_smoke(_swift_tailscale_source(port, root, has_identity_rules=has_identity_rules), root, fake_tailscale=fake_tailscale, apollo_port=port, source_dir=source_dir)
             env = os.environ.copy()
+            env.pop("HH_REMOTE_SMARTTHINGS_CLI_PATHS", None)
             env.update(
                 {
+                    "HH_SMOKE_SCENARIOS": scenarios,
                     # Foundation resolves the home directory from CFFIXED_USER_HOME, not HOME.
                     "HOME": str(root / "home"),
                     "CFFIXED_USER_HOME": str(root / "home"),
@@ -1219,9 +1357,10 @@ def _run(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument("--flow", choices=("all", "agent", "tailscale"), default="agent", help="tailscale covers late Tailscale readiness and takes about two minutes")
     parser.add_argument("--source-dir", type=Path, default=MACOS_SOURCE_DIR, help="Swift sources for --flow tailscale, e.g. an extracted baseline")
+    parser.add_argument("--scenarios", default="", help="comma-separated names to run only part of --flow tailscale")
     args = parser.parse_args(argv)
     if args.flow != "agent":
-        tailscale_result = _run_tailscale_flow(args.source_dir)
+        tailscale_result = _run_tailscale_flow(args.source_dir, args.scenarios)
         if tailscale_result or args.flow == "tailscale":
             return tailscale_result
 

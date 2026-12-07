@@ -74,6 +74,70 @@ final class RemoteHostObservationTests: XCTestCase {
         XCTAssertEqual(store.snapshot, freshSnapshot)
     }
 
+    func testOverlappingChecksFinishingInOrderAreBothAccepted() {
+        var store = RemoteHostObservationStore()
+        let first = store.begin(for: identity())
+        let second = store.begin(for: identity())
+        let ready = RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready)
+        let unavailable = RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable, app: .ready)
+        XCTAssertTrue(store.accept(ready, for: first))
+        XCTAssertEqual(store.snapshot, ready)
+        XCTAssertTrue(store.accept(unavailable, for: second))
+        XCTAssertEqual(store.snapshot, unavailable)
+    }
+
+    func testEarlierCheckIsAcceptedButIsNotTheLatest() {
+        var store = RemoteHostObservationStore()
+        let first = store.begin(for: identity())
+        XCTAssertTrue(store.isLatest(first))
+        let second = store.begin(for: identity())
+        XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(apollo: .ready), for: first))
+        XCTAssertFalse(store.isLatest(first))
+        XCTAssertTrue(store.isLatest(second))
+        store.reset(to: identity(host: "another"))
+        XCTAssertFalse(store.isLatest(second))
+    }
+
+    func testAcceptedNegativeResultRejectsAnEarlierLateReadyWhileAThirdCheckRuns() {
+        var store = RemoteHostObservationStore()
+        let first = store.begin(for: identity())
+        let second = store.begin(for: identity())
+        let third = store.begin(for: identity())
+        let ready = RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready)
+        XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable), for: second))
+        XCTAssertFalse(store.accept(ready, for: first))
+        XCTAssertFalse(store.snapshot.canStream)
+        XCTAssertTrue(store.accept(ready, for: third))
+        XCTAssertTrue(store.snapshot.canStream)
+    }
+
+    func testSSHUpdateKeepsApolloAndDoesNotBlockAnEarlierFullCheck() {
+        var store = RemoteHostObservationStore()
+        let initial = store.begin(for: identity())
+        XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable, app: .ready), for: initial))
+        let full = store.begin(for: identity())
+        let ssh = store.begin(for: identity())
+        XCTAssertTrue(store.acceptSSHPower(true, for: ssh))
+        XCTAssertEqual(store.snapshot, RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable, app: .ready, sshPowerReady: true))
+        XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready), for: full))
+        XCTAssertTrue(store.snapshot.canStream)
+        store.reset(to: identity(host: "another"))
+        XCTAssertFalse(store.acceptSSHPower(true, for: ssh))
+        XCTAssertFalse(store.snapshot.sshPowerReady)
+    }
+
+    func testReturningToAHostRejectsResultsFromBeforeTheSwitch() {
+        var store = RemoteHostObservationStore()
+        let old = store.begin(for: identity())
+        store.reset(to: identity(host: "another"))
+        store.reset(to: identity())
+        XCTAssertFalse(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready), for: old))
+        XCTAssertFalse(store.acceptSSHPower(true, for: old))
+        XCTAssertEqual(store.snapshot, RemoteHostObservationSnapshot())
+        let fresh = store.begin(for: identity())
+        XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(apollo: .ready), for: fresh))
+    }
+
     func testOnlyDiscoveringAnUnknownRegistrationKeepsTheSameHost() {
         XCTAssertTrue(identity().isSameHost(as: identity()))
         XCTAssertTrue(identity(uuid: "").isSameHost(as: identity()))
