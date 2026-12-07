@@ -1670,7 +1670,7 @@ struct RemoteSettingsView: View {
                     Text("기존 Moonlight Desktop host가 HomeworkHelper host와 일치하면 설정을 수정하지 않고 그대로 사용합니다. 매칭되지 않으면 Tailscale direct 등록을 준비하고, 준비된 Desktop 세션은 popover에서 바로 실행합니다.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    SidebarInfoRow(label: "상태", value: viewModel.moonlightSnapshot.readiness.label, systemImage: "moon.stars")
+                    SidebarInfoRow(label: "상태", value: viewModel.moonlightReadinessDisplay, systemImage: "moon.stars")
                     SidebarInfoRow(label: "Moonlight", value: viewModel.moonlightInstallationDisplay, systemImage: "app")
                     SidebarInfoRow(label: "손쉬운 사용", value: viewModel.macAccessibilityPermissionDisplay, systemImage: "accessibility")
                     Text(viewModel.macAccessibilityPermissionGuidance)

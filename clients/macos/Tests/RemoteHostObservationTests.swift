@@ -2,9 +2,9 @@ import XCTest
 @testable import HomeworkHelperRemote
 
 final class RemoteHostObservationTests: XCTestCase {
-    private func identity(host: String = "desktop", token: String = "stored-token") -> RemoteHostIdentity {
-        RemoteHostIdentity(baseURL: "http://\(host):8000", moonlightHostUUID: "host-id", token: token,
-            sshHost: host, sshUser: "owner", sshKeyPath: "/fixture/key", sshPort: 22)
+    private func identity(host: String = "desktop", token: String = "stored-token", uuid: String = "host-id", sshHost: String? = nil) -> RemoteHostIdentity {
+        RemoteHostIdentity(baseURL: "http://\(host):8000", moonlightHostUUID: uuid, token: token,
+            sshHost: sshHost ?? host, sshUser: "owner", sshKeyPath: "/fixture/key", sshPort: 22)
     }
 
     func testLoginScreenStreamingDoesNotRequireAppOrAppAuthentication() {
@@ -72,6 +72,16 @@ final class RemoteHostObservationTests: XCTestCase {
         XCTAssertTrue(store.accept(freshSnapshot, for: fresh))
         XCTAssertFalse(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready), for: old))
         XCTAssertEqual(store.snapshot, freshSnapshot)
+    }
+
+    func testOnlyDiscoveringAnUnknownRegistrationKeepsTheSameHost() {
+        XCTAssertTrue(identity().isSameHost(as: identity()))
+        XCTAssertTrue(identity(uuid: "").isSameHost(as: identity()))
+        XCTAssertFalse(identity().isSameHost(as: identity(uuid: "")))
+        XCTAssertFalse(identity().isSameHost(as: identity(uuid: "other-id")))
+        for changed in [identity(host: "another"), identity(token: "replacement"), identity(sshHost: "another")] {
+            XCTAssertFalse(identity(uuid: "").isSameHost(as: changed))
+        }
     }
 
     func testCredentialChangesInvalidatePendingAuthenticatedResponse() {

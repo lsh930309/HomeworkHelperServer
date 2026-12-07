@@ -10,6 +10,13 @@ struct RemoteHostIdentity: Equatable {
     let sshUser: String
     let sshKeyPath: String
     let sshPort: Int
+
+    // Discovering a previously unknown Moonlight registration is not a host change.
+    func isSameHost(as current: RemoteHostIdentity) -> Bool {
+        self == current || (moonlightHostUUID.isEmpty
+            && self == RemoteHostIdentity(baseURL: current.baseURL, moonlightHostUUID: "", token: current.token,
+                sshHost: current.sshHost, sshUser: current.sshUser, sshKeyPath: current.sshKeyPath, sshPort: current.sshPort))
+    }
 }
 
 enum RemotePCObservation: Equatable { case unknown, reachable, unreachable, unavailable }

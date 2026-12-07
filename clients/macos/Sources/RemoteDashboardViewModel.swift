@@ -495,7 +495,8 @@ final class RemoteDashboardViewModel: ObservableObject {
     @Published private(set) var moonlightPublicIPCache = RemoteClientPreferences.loadMoonlightPublicIPCache()
     @Published private(set) var moonlightSnapshot = LocalMoonlightManager.snapshot(
         baseURLHost: URL(string: RemoteClientPreferences.loadBaseURL())?.host,
-        publicIPCache: RemoteClientPreferences.loadMoonlightPublicIPCache()
+        publicIPCache: RemoteClientPreferences.loadMoonlightPublicIPCache(),
+        tailscaleReady: false
     )
     @Published private(set) var moonlightSetupInProgress = false
     @Published private(set) var moonlightPairingPIN = ""
@@ -694,9 +695,16 @@ final class RemoteDashboardViewModel: ObservableObject {
         return trimmed.isEmpty ? "미등록" : trimmed
     }
 
+    var moonlightReadinessDisplay: String {
+        if moonlightSnapshot.readiness == .needsTailscaleRegistration, localTailscale?.running != true {
+            return "Tailscale 준비 필요"
+        }
+        return moonlightSnapshot.readiness.label
+    }
+
     var moonlightSelectedHostDisplay: String {
         guard let target = moonlightSnapshot.targetHost else {
-            return moonlightSnapshot.readiness.label
+            return moonlightReadinessDisplay
         }
         return "\(target.displayTitle) · \(target.targetHostArgument)"
     }
@@ -910,7 +918,8 @@ final class RemoteDashboardViewModel: ObservableObject {
                 baseURLHost: URL(string: baseURLText)?.host,
             hostNameHints: moonlightHostNameHints(),
             publicIPHints: moonlightPublicIPHints(),
-            publicIPCache: moonlightPublicIPCache
+            publicIPCache: moonlightPublicIPCache,
+            tailscaleReady: localTailscale?.running == true
         )
         refreshMoonlightSessionSnapshot()
     }
@@ -1037,11 +1046,13 @@ final class RemoteDashboardViewModel: ObservableObject {
         let evaluation = await observeConnectionNow(trigger: "moonlight.clicked")
         moonlightSetupInProgress = false
         guard !Task.isCancelled, currentHostIdentity.baseURL == identity.baseURL else { return }
-        guard currentHostIdentity == identity, moonlightSnapshot.targetHost == target, moonlightSnapshot.installation == installation else {
+        guard identity.isSameHost(as: currentHostIdentity),
+              target == nil || moonlightSnapshot.targetHost == target,
+              moonlightSnapshot.installation == installation else {
             showMoonlightActionResult("Moonlight 등록 상태가 바뀌었습니다. 버튼을 다시 눌러 주세요.", failed: true)
             return
         }
-        guard let evaluation, evaluation.moonlightTarget == target else {
+        guard let evaluation, evaluation.moonlightTarget == moonlightSnapshot.targetHost else {
             showMoonlightActionResult("Moonlight 연결을 확인할 수 없습니다. 호스트 주소와 등록 상태를 확인하세요.", failed: true)
             return
         }
@@ -1066,7 +1077,7 @@ final class RemoteDashboardViewModel: ObservableObject {
             showMoonlightActionResult("Moonlight 등록 상태가 바뀌었습니다. 버튼을 다시 눌러 주세요.", failed: true)
             return
         }
-        let latestObservation = hostObservations
+        let latestObservation = hostObservations.apollo == .unknown ? observation : hostObservations
         if observation.apollo == .identityMismatch || latestObservation.apollo == .identityMismatch {
             showMoonlightActionResult("Apollo 서버 식별자가 Moonlight 등록과 다릅니다. Moonlight 등록을 확인하세요.", failed: true)
             return
@@ -1157,7 +1168,9 @@ final class RemoteDashboardViewModel: ObservableObject {
         guard currentHostIdentity == identity,
               moonlightSnapshot.targetHost == target, moonlightSnapshot.installation == installation else { return false }
         if !moonlightSessionSnapshot.hasDesktopSession {
-            guard hostObservationStore.identity == identity, hostObservations.canStream else {
+            // A newer overlapping check may not have an Apollo result yet; the caller's result is then the latest.
+            guard hostObservationStore.identity == identity,
+                  hostObservations.canStream || hostObservations.apollo == .unknown else {
                 showMoonlightActionResult("Moonlight 연결을 확인할 수 없습니다. 호스트 주소와 등록 상태를 확인하세요.", failed: true)
                 return false
             }
@@ -2040,6 +2053,19 @@ final class RemoteDashboardViewModel: ObservableObject {
         let connected: (status: RemoteStatus, decision: RemoteConnectionDecision)?
     }
 
+    /// Returns false when the host or registration changed while the status was being read.
+    private func refreshLocalTailscale() async -> Bool {
+        let identity = currentHostIdentity
+        let previous = localTailscale
+        let latest = await TailscaleDiscovery.status()
+        let sameHost = identity.isSameHost(as: currentHostIdentity)
+        // After the first read, keep the last known peers on failure. Never overwrite a newer change.
+        if latest.running || previous == nil, latest != previous, localTailscale == previous {
+            localTailscale = latest
+        }
+        return sameHost
+    }
+
     @discardableResult
     private func evaluateConnectivity(
         using service: RemoteDashboardService,
@@ -2047,6 +2073,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         trigger: String,
         updateMessage: Bool = true
     ) async -> ConnectivityEvaluation? {
+        guard await refreshLocalTailscale() else { return nil }
         let identity = currentHostIdentity
         let request = hostObservationStore.begin(for: identity)
         let target = moonlightSnapshot.targetHost
@@ -2065,7 +2092,11 @@ final class RemoteDashboardViewModel: ObservableObject {
         let pc = await pcProbe
         let apollo = await apolloProbe
         let ssh = await sshProbe
-        guard currentHostIdentity == identity else { return nil }
+        guard currentHostIdentity == identity else {
+            guard identity.isSameHost(as: currentHostIdentity) else { return nil }
+            // Another check found the target meanwhile; this Apollo result has no target, so observe again.
+            return await evaluateConnectivity(using: service, client: client, trigger: trigger, updateMessage: updateMessage)
+        }
         let pcObservation: RemotePCObservation
         var evaluationLog = ConnectivityEvaluationLog(trigger: trigger)
         switch pc {
@@ -2321,7 +2352,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         return trimmed.isEmpty || trimmed.contains("127.0.0.1") || trimmed.contains("localhost")
     }
 
-    private func bootstrapConnectionProgress(localTailscale snapshot: LocalTailscaleSnapshot) -> String {
+    private func bootstrapConnectionProgress() -> String {
         switch hostAvailabilityState {
         case .authRejected:
             return "호스트가 저장 토큰을 거부했습니다. 토큰은 보존했으니 Windows 앱의 원격 설정에서 디바이스 상태를 확인하세요."
@@ -2340,7 +2371,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         case .reconnecting:
             return "호스트 연결을 다시 확인하는 중입니다. 캐시 데이터는 standalone으로 유지합니다."
         case .unknown:
-            return snapshot.running
+            return localTailscale?.running == true
                 ? "Tailscale은 준비됐지만 Windows Remote Agent 상태를 아직 확정하지 못했습니다."
                 : "Tailscale 또는 Windows Remote Agent가 아직 준비되지 않았습니다. 자동 설정 점검을 실행하세요."
         }
@@ -2353,9 +2384,8 @@ final class RemoteDashboardViewModel: ObservableObject {
         }
         startLocalProgressTicker()
         setupProgress = "저장된 연결 정보와 Tailscale 후보를 확인 중..."
-        let snapshot = await TailscaleDiscovery.status()
-        localTailscale = snapshot
-        if baseURLNeedsTailnetSuggestion, let url = snapshot.suggestedBaseURLs.first {
+        _ = await refreshLocalTailscale()
+        if baseURLNeedsTailnetSuggestion, let url = localTailscale?.suggestedBaseURLs.first {
             baseURLText = url
             setupProgress = "저장된 Base URL이 없어서 Windows Desktop 후보를 적용했습니다: \(url)"
         }
@@ -2368,7 +2398,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         if !isPaired || hostAvailabilityState == .online || hostAvailabilityState == .unknown {
             await refresh()
         }
-        setupProgress = bootstrapConnectionProgress(localTailscale: snapshot)
+        setupProgress = bootstrapConnectionProgress()
         startMirroring()
     }
 
@@ -2993,14 +3023,14 @@ final class RemoteDashboardViewModel: ObservableObject {
         guard let evaluation = await evaluateConnectivity(using: service, client: client, trigger: trigger, updateMessage: false)?.connected else {
             return
         }
-        guard currentHostIdentity == identity else { return }
+        guard identity.isSameHost(as: currentHostIdentity) else { return }
         let latestStatus = evaluation.status
         let shouldRefreshSSHHealthAfterRecovery = shouldRefreshLocalSSHHealthAfterOnlineRecovery(
             previousState: previousAvailabilityState,
             decision: evaluation.decision
         )
         await applyReadiness(from: latestStatus, using: service)
-        guard currentHostIdentity == identity else { return }
+        guard identity.isSameHost(as: currentHostIdentity) else { return }
         let revisionRequiresSync = evaluation.decision.shouldForcePayloadSync || latestStatus.stateRevision != lastStateRevision || lastStateRevision == nil
         let shouldSyncPayload = revisionRequiresSync || syncScope != .revisionAware
         guard shouldSyncPayload else {
@@ -3021,11 +3051,11 @@ final class RemoteDashboardViewModel: ObservableObject {
         case .forceProcesses:
             await syncRemoteProcesses(using: service, client: client)
         }
-        guard currentHostIdentity == identity else { return }
+        guard identity.isSameHost(as: currentHostIdentity) else { return }
         if shouldRefreshSSHHealthAfterRecovery {
             await refreshLocalSSHHealthAfterOnlineRecovery(using: service)
         }
-        guard currentHostIdentity == identity else { return }
+        guard identity.isSameHost(as: currentHostIdentity) else { return }
         await resumePendingMoonlightWakeActionIfReady(trigger: trigger)
         clearPendingMoonlightWakeActionIfBlocked()
         refreshMoonlightSessionSnapshot()
@@ -3042,7 +3072,7 @@ final class RemoteDashboardViewModel: ObservableObject {
     private func refreshLocalSSHHealthAfterOnlineRecovery(using service: RemoteDashboardService) async {
         let identity = currentHostIdentity
         let received = try? await service.powerSetup()
-        guard currentHostIdentity == identity else { return }
+        guard identity.isSameHost(as: currentHostIdentity) else { return }
         powerSetup = received
         fillDefaultSSHFields()
         _ = await verifyLocalSSHHealth(updateMessage: false)
@@ -3052,7 +3082,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         let identity = currentHostIdentity
         if status.readiness == nil || status.readiness?.tailscaleReadiness.details == nil {
             let received = try? await service.readiness()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             readiness = received
         } else {
             readiness = status.readiness
@@ -3074,10 +3104,10 @@ final class RemoteDashboardViewModel: ObservableObject {
         let identity = currentHostIdentity
         do {
             let remoteProcesses = try await service.processes()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             await applyRemoteProcessSnapshot(remoteProcesses, client: client)
         } catch {
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             if processes.isEmpty {
                 processes = RemoteClientCache.loadProcesses(baseURL: URL(string: baseURLText))
             }
@@ -3093,16 +3123,16 @@ final class RemoteDashboardViewModel: ObservableObject {
         let identity = currentHostIdentity
         do {
             let receivedSummary = try await service.dashboardSummary()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             let receivedIncidents = try await service.beholderIncidents()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             dashboardSummary = receivedSummary
             beholderIncidents = receivedIncidents
             let remoteProcesses = try await service.processes()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             await applyRemoteProcessSnapshot(remoteProcesses, client: client)
         } catch {
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             if processes.isEmpty {
                 processes = RemoteClientCache.loadProcesses(baseURL: URL(string: baseURLText))
             }
@@ -3116,10 +3146,10 @@ final class RemoteDashboardViewModel: ObservableObject {
         let identity = currentHostIdentity
         do {
             let received = try await service.dashboardSummary()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             dashboardSummary = received
         } catch {
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             handlePayloadSyncFailure(
                 error,
                 fallbackMessage: "플레이 요약을 불러오지 못했습니다. 연결 상태를 확인한 뒤 새로고침하세요. (\(error.localizedDescription))"
@@ -3141,28 +3171,28 @@ final class RemoteDashboardViewModel: ObservableObject {
             lastStateRevision = latestStatus.stateRevision
             await applyReadiness(from: latestStatus, using: service)
             let receivedSummary = try await service.dashboardSummary()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             let receivedIncidents = try await service.beholderIncidents()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             let receivedLinks = try await service.gameLinks()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             let receivedSessions = try await service.activeMobileSessions()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             dashboardSummary = receivedSummary
             beholderIncidents = receivedIncidents
             gameLinks = receivedLinks
             mobileSessions = receivedSessions
             let receivedPowerSetup = try? await service.powerSetup()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             powerSetup = receivedPowerSetup
             fillDefaultSSHFields()
             _ = await verifyLocalSSHHealth(updateMessage: false)
             let remoteProcesses = try await service.processes()
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             await applyRemoteProcessSnapshot(remoteProcesses, client: client)
             if includeDevices {
                 let receivedDevices = try await service.devices()
-                guard currentHostIdentity == identity else { return }
+                guard identity.isSameHost(as: currentHostIdentity) else { return }
                 applyDevices(receivedDevices)
             }
             let hadPendingMoonlightWakeAction = pendingMoonlightWakeAction != nil
@@ -3171,7 +3201,7 @@ final class RemoteDashboardViewModel: ObservableObject {
                 message = "동기화 완료: 게임 \(processes.count)개, 연결 \(gameLinks.count)개, 모바일 세션 \(mobileSessions.count)개"
             }
         } catch {
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             handlePayloadSyncFailure(error)
             if isAuthFailure(error) {
                 setupProgress = pairingRecoveryMessage
@@ -3353,7 +3383,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         pendingStopProcessIDs.insert(processID)
         do {
             let result = try await service.stopProcess(id: process.id)
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             message = result.message
             if result.accepted {
                 startStopChase(processID: processID, refreshAfterMilliseconds: result.refreshAfterMS)
@@ -3388,7 +3418,7 @@ final class RemoteDashboardViewModel: ObservableObject {
         pendingLaunchProcessIDs.insert(processID)
         do {
             let result = try await service.launchProcess(id: process.id)
-            guard currentHostIdentity == identity else { return }
+            guard identity.isSameHost(as: currentHostIdentity) else { return }
             message = result.message
             if result.accepted {
                 startLaunchChase(processID: processID, refreshAfterMilliseconds: result.refreshAfterMS)
@@ -3434,14 +3464,14 @@ final class RemoteDashboardViewModel: ObservableObject {
             RemoteClientDesktopLogger.write("power.click", ["action": action])
         }
         if action == "wake", powerConfig.localWakeConfigured {
-            if await localWake(), currentHostIdentity == identity {
+            if await localWake(), identity.isSameHost(as: currentHostIdentity) {
                 beginPowerTransition(for: "wake")
             }
             return
         }
 
         if Self.disconnectingPowerActions.contains(action), powerConfig.localSSHConfigured {
-            if await localSSH(action), currentHostIdentity == identity {
+            if await localSSH(action), identity.isSameHost(as: currentHostIdentity) {
                 beginPowerTransition(for: action)
             }
             return
