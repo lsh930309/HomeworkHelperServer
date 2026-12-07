@@ -239,6 +239,12 @@ def _swift_source(app_path: Path, plist_path: Path) -> str:
                 expect(needsRegistration.readiness == .needsTailscaleRegistration, "identity hints without a matching Moonlight host should request Tailscale registration")
                 expect(needsRegistration.targetHost == nil, "unmatched HomeworkHelper identity hints must not auto-select an unrelated Moonlight host")
 
+                let unread = LocalMoonlightManager.snapshot(baseURLHost: "homework-host", tailscaleReady: false)
+                expect(unread.targetHost == nil && unread.message.contains("Tailscale") && !unread.message.contains("등록하세요"), "unread Tailscale information must not recommend another registration")
+                expect(needsRegistration.message.contains("등록하세요") && needsRegistration.message != unread.message, "a missing registration must keep its own guidance")
+                let addressMatch = LocalMoonlightManager.snapshot(baseURLHost: "172.30.1.34", tailscaleReady: false)
+                expect(addressMatch.readiness == .ready && addressMatch.targetHost?.uuid == "HOST-2", "a direct address match must not depend on Tailscale")
+
                 let stale = LocalMoonlightManager.snapshot(baseURLHost: "192.168.20.65", publicIPHints: ["211.216.28.65"])
                 expect(!stale.stalePublicIPWarning.isEmpty, "selected host should warn when collected public IP differs from saved remote address")
 

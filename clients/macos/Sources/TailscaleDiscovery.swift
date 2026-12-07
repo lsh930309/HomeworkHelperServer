@@ -216,8 +216,16 @@ enum TailscaleDiscovery {
         var lastError = ""
         for command in commands {
             do {
-                let data = try await run(command: command, arguments: ["status", "--json"])
-                let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                let result = try await runForResult(command: command, arguments: ["status", "--json"], hardTimeoutSeconds: 4)
+                if result.timedOut {
+                    lastError = "\(command.displayPath): tailscale status 시간 초과"
+                    break
+                }
+                guard result.status == 0 else {
+                    lastError = "\(command.displayPath): tailscale status 실패 (\(command.displayPath))"
+                    continue
+                }
+                let payload = try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any] ?? [:]
                 let selfNode = payload["Self"] as? [String: Any] ?? [:]
                 let backendState = payload["BackendState"] as? String ?? "unknown"
                 let peersDict = payload["Peer"] as? [String: Any] ?? [:]
@@ -241,6 +249,8 @@ enum TailscaleDiscovery {
                         peerRelay: item["PeerRelay"] as? String
                     )
                 }
+                // JSON object order is unstable; equal statuses must compare equal.
+                .sorted { $0.id < $1.id }
                 let selfIPs = selfNode["TailscaleIPs"] as? [String] ?? []
                 let running = backendState.lowercased() == "running" && !selfIPs.isEmpty
                 let message = messageForFoundationState(
@@ -553,40 +563,6 @@ enum TailscaleDiscovery {
             || output.contains("tailscaled")
             || output.contains("daemon")
             || output.contains("backend")
-    }
-
-    private static func run(command: TailscaleCommand, arguments: [String]) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                let pipe = Pipe()
-                let invocation = command.invocation(arguments: arguments)
-                process.executableURL = URL(fileURLWithPath: invocation.executable)
-                process.arguments = invocation.arguments
-                process.environment = command.environment(base: ProcessInfo.processInfo.environment)
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                var outputData = Data()
-                let outputGroup = DispatchGroup()
-                outputGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    outputData = pipe.fileHandleForReading.readDataToEndOfFile()
-                    outputGroup.leave()
-                }
-                do {
-                    try process.run()
-                    process.waitUntilExit()
-                    outputGroup.wait()
-                    if process.terminationStatus == 0 {
-                        continuation.resume(returning: outputData)
-                    } else {
-                        continuation.resume(throwing: NSError(domain: "TailscaleDiscovery", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "tailscale status 실패 (\(command.displayPath))"]))
-                    }
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
     }
 
     private static func run(executable: String, arguments: [String]) async throws -> Data {

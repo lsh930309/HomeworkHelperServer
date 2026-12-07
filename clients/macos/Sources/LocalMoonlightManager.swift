@@ -280,7 +280,8 @@ enum LocalMoonlightManager {
         baseURLHost: String?,
         hostNameHints: [String] = [],
         publicIPHints: [String] = [],
-        publicIPCache: LocalMoonlightPublicIPCache? = nil
+        publicIPCache: LocalMoonlightPublicIPCache? = nil,
+        tailscaleReady: Bool = true
     ) -> LocalMoonlightSnapshot {
         let installation = resolveInstallation()
         let preferencesPath = resolvePreferencesPath()
@@ -366,6 +367,14 @@ enum LocalMoonlightManager {
             )
         }
 
+        let message: String
+        if !hasHomeworkHelperIdentityHints {
+            message = "HomeworkHelper 호스트 주소를 먼저 설정하세요."
+        } else if !tailscaleReady {
+            message = "Tailscale 오류: Tailscale 정보를 읽지 못해 Moonlight 대상을 확인할 수 없습니다. Mac의 Tailscale 연결을 확인하세요."
+        } else {
+            message = "HomeworkHelper 호스트와 일치하는 Moonlight Desktop 등록이 없습니다. 해당 호스트를 Tailscale Direct로 등록하세요."
+        }
         return LocalMoonlightSnapshot(
             installation: installation,
             preferencesPath: preferencesPath,
@@ -373,9 +382,7 @@ enum LocalMoonlightManager {
             hosts: hosts,
             targetHost: nil,
             readiness: .needsTailscaleRegistration,
-            message: hasHomeworkHelperIdentityHints
-                ? "HomeworkHelper 호스트와 일치하는 Moonlight Desktop 등록이 없습니다. 해당 호스트를 Tailscale Direct로 등록하세요."
-                : "HomeworkHelper 호스트 주소를 먼저 설정하세요.",
+            message: message,
             publicIPCache: publicIPCache
         )
     }

@@ -96,6 +96,7 @@ Primary UX contract:
 - Settings opens only through explicit settings actions or the app shortcut.
 - Pairing state, host reachability, Remote Agent auth, game/process state, and Moonlight desktop-session state must update the popover immediately enough for user decisions.
 - Moonlight state is client-observed as well as app-command-observed; a visible Moonlight desktop session should be reflected even if it was launched externally.
+- Moonlight 대상은 Base URL 하나를 기준으로 정한다. 주기 확인과 `Moonlight ON`은 같은 연결 확인에서 Tailscale 상태를 다시 읽은 뒤 대상을 정하므로 앱과 Tailscale의 시작 순서에 좌우되지 않는다. Tailscale 조회가 실패하거나 실행 중이 아니면 마지막으로 읽은 정보를 유지한다.
 - `Moonlight OFF`는 설정된 호스트의 스트림을 하나로 확인한 뒤 해당 Mac 앱에 정상 종료를 요청한다. 앱이 종료됐고 다른 Moonlight 앱이 실행 중이지 않을 때 기존 호스트 종료 명령을 실행한다.
 
 Supervisor state contract:
@@ -130,6 +131,8 @@ Remote route/static checks:
 ./.venv/bin/python -m pytest tests/test_remote_macos_client_static.py
 swift build --package-path clients/macos
 ./.venv/bin/python tools/smoke_macos_remote_viewmodel.py
+# Tailscale 준비 순서나 Moonlight 대상 확인을 바꿨을 때(약 2분)
+./.venv/bin/python tools/smoke_macos_remote_viewmodel.py --flow tailscale
 ```
 
 Stateful client smoke isolation contract:

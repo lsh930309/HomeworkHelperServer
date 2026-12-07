@@ -743,7 +743,10 @@ def test_macos_popover_first_ui_preserves_remote_capabilities_contract():
     assert "viewModel.moonlightPublicIPDisplay" in app
     assert "viewModel.moonlightStalePublicIPWarning" in app
     assert "준비된 Desktop 세션은 popover에서 바로 실행합니다" in app
-    assert "viewModel.moonlightSnapshot.readiness.label" in app
+    assert 'SidebarInfoRow(label: "상태", value: viewModel.moonlightReadinessDisplay' in app
+    readiness_display = view_model.split("var moonlightReadinessDisplay: String {", 1)[1].split("var moonlightSelectedHostDisplay", 1)[0]
+    assert "moonlightSnapshot.readiness == .needsTailscaleRegistration, localTailscale?.running != true" in readiness_display
+    assert "return moonlightSnapshot.readiness.label" in readiness_display
     assert "$viewModel.selectedMoonlightHostUUID" not in app
     assert "viewModel.moonlightSelectableHosts" not in app
     assert "LocalMoonlightManager" in local_moonlight
@@ -841,19 +844,21 @@ def test_macos_popover_first_ui_preserves_remote_capabilities_contract():
     ensure_moonlight = view_model.split("private func ensureMoonlightDesktopVisible", 1)[1].split("private func stopMoonlightDesktopSession", 1)[0]
     before_moonlight_start, _ = ensure_moonlight.split("LocalMoonlightManager.startDesktopStream(", 1)
     assert "moonlightSessionSnapshot.hasUnconfirmedSession" in before_moonlight_start
-    assert "guard !moonlightSetupInProgress, moonlightBindingEnabled, observation.canStream" in before_moonlight_start
+    assert "guard !moonlightSetupInProgress, moonlightBindingEnabled, hostObservations.canStream else { return false }" in before_moonlight_start
     assert "guard hostObservationStore.identity == identity, hostObservations.canStream else" in before_moonlight_start
     assert "terminateRunningApplication" not in ensure_moonlight
-    assert "await prepareMoonlightAutoWake(action: .streamOnly, observation: observation)" in view_model
+    assert "await prepareMoonlightAutoWake(action: .streamOnly)" in view_model
     assert "hostAvailabilityState == .online" in view_model
     assert "if pendingMoonlightWakeAction != nil { return true }" in view_model
     moonlight_toggle = view_model.split("func toggleMoonlightDesktopSession(stopRequested: Bool)", 1)[1].split("private func prepareMoonlightAutoWake", 1)[0]
     assert "guard !moonlightFooterButtonDisabled else { return }" in moonlight_toggle
     assert "guard moonlightSessionSnapshot.hasDesktopSession == stopRequested else" in moonlight_toggle
     assert moonlight_toggle.index("moonlightSetupInProgress = true") < moonlight_toggle.index("await observeConnectionNow")
-    assert "evaluation.moonlightTarget == target" in moonlight_toggle
-    assert "guard observation.canStream else" in moonlight_toggle
-    assert 'ensureMoonlightDesktopVisible(trigger: "moonlight.button", observation: observation)' in moonlight_toggle
+    assert "guard identity.isSameHost(as: currentHostIdentity)," in moonlight_toggle
+    assert "target == nil || moonlightSnapshot.targetHost == target," in moonlight_toggle
+    assert "guard let evaluation, evaluation.moonlightTarget == moonlightSnapshot.targetHost else" in moonlight_toggle
+    assert "guard hostObservations.canStream else" in moonlight_toggle
+    assert 'ensureMoonlightDesktopVisible(trigger: "moonlight.button")' in moonlight_toggle
     moonlight_install = view_model.split("func installMoonlightViaHomebrew()", 1)[1].split("func registerMoonlightViaTailscaleDirect()", 1)[0]
     install_verified = moonlight_install.split("if result.succeeded, moonlightSnapshot.installation != nil {", 1)[1].split("} else", 1)[0]
     assert "moonlightCommandFeedback.action = nil" in install_verified
@@ -862,10 +867,10 @@ def test_macos_popover_first_ui_preserves_remote_capabilities_contract():
     assert "moonlightCommandFeedback.action = nil" in registration_verified
     wake_moonlight = view_model.split("private func prepareMoonlightAutoWake(", 1)[1].split("private func resumePendingMoonlightWakeActionIfReady", 1)[0]
     assert "guard hostObservationStore.identity == currentHostIdentity else" in wake_moonlight
-    assert "let latestObservation = hostObservations" in wake_moonlight
-    veto = "guard observation.shouldWake, latestObservation.shouldWake else"
+    assert "let observation = hostObservations\n" in wake_moonlight
+    veto = "guard observation.shouldWake else"
     assert wake_moonlight.index(veto) < wake_moonlight.index("await localWake()")
-    assert "observation.apollo == .identityMismatch || latestObservation.apollo == .identityMismatch" in wake_moonlight.split(veto, 1)[0]
+    assert "if observation.apollo == .identityMismatch {" in wake_moonlight.split(veto, 1)[0]
     stop_moonlight = view_model.split("private func stopMoonlightDesktopSession()", 1)[1].split("private func focusMoonlightOnPreferredScreen(", 1)[0]
     select_application, finish_stop = stop_moonlight.split("await LocalMoonlightManager.terminateRunningApplication(application)", 1)
     check_before_quit, report_quit = finish_stop.split("await LocalMoonlightManager.quit(host: target.targetHostArgument, installation: installation)", 1)
