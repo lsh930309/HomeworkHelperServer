@@ -1153,6 +1153,17 @@ struct MenuBarPopoverView: View {
                 }
                 .frame(height: RemotePopoverLayout.powerHeight)
                 Divider()
+                    .opacity(viewModel.powerActionFeedback == nil ? 1 : 0)
+                    .overlay {
+                        if let feedback = viewModel.powerActionFeedback {
+                            Text(feedback)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .help(feedback)
+                        }
+                    }
                 HStack(spacing: 8) {
                     MenuBarFooterButton(title: "설정", systemImage: "gearshape") {
                         RemoteAppDelegate.showSettingsWindow()

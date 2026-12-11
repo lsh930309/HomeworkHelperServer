@@ -2,6 +2,8 @@ import Foundation
 
 enum LocalSSHPowerManager {
     private static let connectionClosingActions: Set<String> = ["sleep", "restart", "shutdown"]
+    private static let healthConnectTimeoutSeconds = 3
+    static let healthTimeoutSeconds = healthConnectTimeoutSeconds + 5
 
     struct ServiceResponse: Decodable, Equatable {
         let accepted: Bool
@@ -41,6 +43,16 @@ enum LocalSSHPowerManager {
         let authenticated: Bool
         let stdout: String
         let stderr: String
+
+        var powerObservation: RemoteSSHPowerObservation {
+            if authenticated { return .ready }
+            if let response = LocalSSHPowerManager.serviceResponse(from: stdout),
+               response.user_session_ready == false || response.status == "denied" ||
+               (response.status == "ready" && response.capabilities?.contains("power") == false) {
+                return .blocked
+            }
+            return LocalSSHPowerManager.authenticationRejected(stderr) ? .blocked : .uncertain
+        }
     }
 
     struct PublicIPResult: Equatable {
@@ -78,7 +90,12 @@ enum LocalSSHPowerManager {
         return try? JSONDecoder().decode(ServiceResponse.self, from: data)
     }
 
-    static func run(action: String, config: RemotePowerConfigPayload) async throws -> String {
+    private static func authenticationRejected(_ output: String) -> Bool {
+        let text = output.lowercased()
+        return text.contains("permission denied") || text.contains("host key verification failed")
+    }
+
+    static func run(action: String, config: RemotePowerConfigPayload) async throws -> RemoteSSHPowerCommandOutcome {
         let command = try command(for: action)
         var extraArgs: [String] = []
         if connectionClosingActions.contains(action) {
@@ -105,14 +122,20 @@ enum LocalSSHPowerManager {
         args.append(command)
 
         let result = try await runForResult(executable: "/usr/bin/ssh", arguments: args, timeoutSeconds: 20)
-        guard serviceResponse(from: result.stdout)?.acceptsPower(action: action) == true else {
-            let detail = result.stderr.isEmpty ? result.stdout : result.stderr
-            throw NSError(domain: "LocalSSHPowerManager", code: Int(result.status), userInfo: [NSLocalizedDescriptionKey: detail.isEmpty ? "SSH 전원 명령 수락 신호를 확인하지 못했습니다." : detail])
+        if let response = serviceResponse(from: result.stdout) {
+            if response.acceptsPower(action: action) { return .accepted }
+            if !response.accepted, ["denied", "unsupported", "error"].contains(response.status ?? "") {
+                let detail = response.message ?? "호스트가 전원 명령을 거절했습니다."
+                return .rejected(detail, blocksPower: response.status == "denied")
+            }
         }
-        return "Mac에서 OpenSSH로 권한 서비스의 \(action) 명령 수락을 확인했습니다."
+        if authenticationRejected(result.stderr) {
+            return .rejected("SSH 인증 또는 호스트 키 확인에 실패했습니다.", blocksPower: true)
+        }
+        return .unconfirmed
     }
 
-    static func health(config: RemotePowerConfigPayload, timeoutSeconds: Int = 3) async -> HealthResult {
+    static func health(config: RemotePowerConfigPayload) async -> HealthResult {
         let host = config.sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let user = config.sshUser.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyPath = NSString(string: config.normalizedLocalSSHKeyPath()).expandingTildeInPath
@@ -123,7 +146,7 @@ enum LocalSSHPowerManager {
         let args = [
             "-i", keyPath,
             "-p", String(config.sshPort),
-            "-o", "ConnectTimeout=\(max(1, timeoutSeconds))",
+            "-o", "ConnectTimeout=\(healthConnectTimeoutSeconds)",
             "-o", "BatchMode=yes",
             "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=yes",
@@ -132,7 +155,7 @@ enum LocalSSHPowerManager {
         ]
 
         do {
-            let result = try await runForResult(executable: "/usr/bin/ssh", arguments: args, timeoutSeconds: max(5, timeoutSeconds + 5))
+            let result = try await runForResult(executable: "/usr/bin/ssh", arguments: args, timeoutSeconds: healthTimeoutSeconds)
             let combined = [result.stdout, result.stderr].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             let lowered = combined.lowercased()
             let response = serviceResponse(from: result.stdout)
@@ -145,7 +168,7 @@ enum LocalSSHPowerManager {
             if result.status == 0 || response != nil {
                 return HealthResult(host: host, outcome: .reachable, message: combined.isEmpty ? "SSH host는 응답했지만 권한 서비스의 전원 제어 준비를 확인하지 못했습니다." : combined, executablePath: "/usr/bin/ssh", exitStatus: result.status, authenticated: false, stdout: result.stdout, stderr: result.stderr)
             }
-            if lowered.contains("connection refused") || lowered.contains("permission denied") || lowered.contains("host key verification failed") {
+            if lowered.contains("connection refused") || authenticationRejected(result.stderr) {
                 return HealthResult(host: host, outcome: .reachable, message: combined.isEmpty ? "SSH host는 응답했지만 인증/서비스가 거부되었습니다." : combined, executablePath: "/usr/bin/ssh", exitStatus: result.status, authenticated: false, stdout: result.stdout, stderr: result.stderr)
             }
             if lowered.contains("timed out")

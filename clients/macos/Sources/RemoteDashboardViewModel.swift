@@ -564,7 +564,6 @@ final class RemoteDashboardViewModel: ObservableObject {
     @Published var pairingRecoveryMessage = ""
     @Published private var hostObservationStore = RemoteHostObservationStore()
     private var connectionScreenVisible = false
-    private var acceptedPowerTransition: String?
     var hostObservations: RemoteHostObservationSnapshot { hostObservationStore.snapshot }
     @Published var hostConnectionState = "unknown"
     @Published var hostAvailabilityState: RemoteHostAvailabilityState = .unknown
@@ -852,7 +851,6 @@ final class RemoteDashboardViewModel: ObservableObject {
         lastStateRevision = nil
         status = nil
         pendingMoonlightWakeAction = nil
-        acceptedPowerTransition = nil
         setHostAvailability(.unknown)
     }
 
@@ -876,7 +874,7 @@ final class RemoteDashboardViewModel: ObservableObject {
                 message: "SSH 전원 대상과 관측 중인 호스트가 일치하지 않습니다.", executablePath: "/usr/bin/ssh",
                 exitStatus: nil, authenticated: false, stdout: "", stderr: "")
         }
-        return await LocalSSHPowerManager.health(config: config, timeoutSeconds: 3)
+        return await LocalSSHPowerManager.health(config: config)
     }
 
     @discardableResult
@@ -1416,13 +1414,32 @@ final class RemoteDashboardViewModel: ObservableObject {
     }
 
     var localSSHHealthReady: Bool {
-        hostObservations.sshPowerReady
+        localSSHHealth?.authenticated == true
     }
 
     var localSSHHealthSummary: String {
         guard let localSSHHealth else { return "SSH health 미확인" }
         if localSSHHealthReady { return "SSH 인증 · 권한 서비스 준비됨" }
         return localSSHHealth.message
+    }
+
+    var powerActionFeedback: String? {
+        if let feedback = hostObservationStore.powerActionFeedback { return feedback }
+        guard let health = localSSHHealth, powerConfig.localSSHConfigured else { return nil }
+        switch health.powerObservation {
+        case .ready: return nil
+        case .blocked: return health.message
+        case .uncertain:
+            return hostObservationStore.canSendPower(at: Date()) ? "SSH 준비 확인 지연" : "SSH 전원 제어 준비 미확인"
+        }
+    }
+
+    private var sshPowerReadinessLifetime: TimeInterval {
+        let pollDelay = RemoteHostObservationStore.pollDelaySeconds(
+            screenVisible: connectionScreenVisible || NSApp.isActive, userBaseIntervalSeconds: mirrorPollIntervalSeconds
+        )
+        // Allow a normal check and another after a timed-out check, without extending the latest success on failure.
+        return 2 * (TimeInterval(pollDelay) + TimeInterval(LocalSSHPowerManager.healthTimeoutSeconds))
     }
 
     var hostStatusLabel: String {
@@ -1665,7 +1682,8 @@ final class RemoteDashboardViewModel: ObservableObject {
     private func applyUITestSnapshot() {
         tokenText = "ui-test-token"
         let observationRequest = hostObservationStore.begin(for: currentHostIdentity)
-        _ = hostObservationStore.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready, sshPowerReady: true), for: observationRequest)
+        _ = hostObservationStore.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready), for: observationRequest)
+        _ = hostObservationStore.acceptSSHPower(.ready, for: observationRequest, now: Date(), validFor: sshPowerReadinessLifetime)
         setHostAvailability(.online, clearPairingRecovery: true)
         pairingRecoveryMessage = ""
         message = "GUI 검수 모드: 외부 상태 접근 없이 샘플 데이터를 표시합니다."
@@ -2118,8 +2136,15 @@ final class RemoteDashboardViewModel: ObservableObject {
         case .failure(let error): appObservation = failureKind(for: error) == .authRejected ? .authRejected : .waiting
         case nil: appObservation = .notPaired
         }
-        let observed = RemoteHostObservationSnapshot(pc: pcObservation, apollo: apollo,
-            app: appObservation, sshPowerReady: ssh.authenticated)
+        let observed = RemoteHostObservationSnapshot(pc: pcObservation, apollo: apollo, app: appObservation)
+        let connectionLost = pcObservation == .unreachable && apollo != .ready && apollo != .identityMismatch &&
+            appObservation != .ready && appObservation != .authRejected && ssh.outcome == .unreachable
+        if hostObservationStore.acceptSSHPower(
+            ssh.powerObservation, for: request, connectionLost: connectionLost,
+            now: Date(), validFor: sshPowerReadinessLifetime
+        ) {
+            localSSHHealth = ssh
+        }
         // Keep overlapping evidence, but let only the latest check change connection state or trigger follow-up work.
         guard hostObservationStore.accept(observed, for: request), hostObservationStore.isLatest(request) else {
             return ConnectivityEvaluation(moonlightTarget: target, connected: nil)
@@ -2127,8 +2152,6 @@ final class RemoteDashboardViewModel: ObservableObject {
         if apollo == .identityMismatch {
             moonlightLastCommandSummary = "해당 호스트의 Apollo 서버 식별자가 기존 Moonlight 등록과 다릅니다. 서버 등록이 변경됐다면 기존 Tailscale Direct PIN 페어링으로 다시 등록하세요."
         }
-        localSSHHealth = ssh
-        if observed.appReady && hostAvailabilityState != .goingOffline { acceptedPowerTransition = nil }
         evaluationLog.ssh = ConnectivityProbeDetail(outcome: "\(ssh.outcome)", message: ssh.message, elapsedSeconds: 0, executablePath: ssh.executablePath, exitStatus: ssh.exitStatus.map(String.init) ?? "", stdout: ssh.stdout, stderr: ssh.stderr)
         let decision: RemoteConnectionDecision
         let pendingWakeSchedule = pendingMoonlightWakeAction == nil ? nil : reconnectSchedule
@@ -2220,7 +2243,6 @@ final class RemoteDashboardViewModel: ObservableObject {
     }
 
     private func beginPowerTransition(for action: String) {
-        acceptedPowerTransition = Self.disconnectingPowerActions.contains(action) ? action : nil
         consecutiveMirrorFailures = 0
         applyConnectionDecision(supervisorDecision(.powerIntentAccepted(action: action)), updateMessage: false)
         if remoteDesktopLoggingEnabled {
@@ -2477,7 +2499,12 @@ final class RemoteDashboardViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: Self.localProgressTickSeconds * 1_000_000_000)
                 guard !Task.isCancelled else { break }
                 await MainActor.run {
-                    self?.refreshLocalProcessDisplay()
+                    guard let self else { return }
+                    let now = Date()
+                    if self.hostObservationStore.powerStateNeedsRefresh(at: now) {
+                        self.hostObservationStore.expirePowerCommand(at: now)
+                    }
+                    self.refreshLocalProcessDisplay()
                 }
             }
         }
@@ -3448,42 +3475,54 @@ final class RemoteDashboardViewModel: ObservableObject {
 
     func isPowerActionEnabled(_ action: String) -> Bool {
         if action == "wake", powerConfig.localWakeConfigured { return true }
-        if Self.disconnectingPowerActions.contains(action),
-           powerConfig.localSSHConfigured,
-           localSSHHealthReady {
-            return true
-        }
-        return false
+        return Self.disconnectingPowerActions.contains(action) &&
+            powerConfig.localSSHConfigured && hostObservationStore.identity == currentHostIdentity &&
+            isSameHost(URL(string: baseURLText)?.host ?? "", powerConfig.sshHost) &&
+            hostObservationStore.canSendPower(at: Date())
     }
 
     func power(_ action: String) async {
-        await observeConnectionNow(trigger: "power.clicked")
-        let identity = currentHostIdentity
-        if action == "wake", !hostObservations.shouldWake {
-            message = "PC가 응답하거나 아직 응답 여부를 확인하지 못했습니다. Wake를 중복 전송하지 않습니다."
-            return
-        }
-        guard isPowerActionEnabled(action) else {
-            message = "전원 명령은 클라이언트의 SmartThings/OpenSSH 직접 경로가 준비되어야 사용할 수 있습니다."
-            return
-        }
-        if remoteDesktopLoggingEnabled {
-            RemoteClientDesktopLogger.write("power.click", ["action": action])
-        }
-        if action == "wake", powerConfig.localWakeConfigured {
+        guard bootstrapEnabled else { return }
+        if action == "wake" {
+            await observeConnectionNow(trigger: "power.clicked")
+            let identity = currentHostIdentity
+            guard hostObservations.shouldWake else {
+                message = "PC가 응답하거나 아직 응답 여부를 확인하지 못했습니다. Wake를 중복 전송하지 않습니다."
+                return
+            }
+            guard powerConfig.localWakeConfigured else {
+                message = "전원 명령은 클라이언트의 SmartThings/OpenSSH 직접 경로가 준비되어야 사용할 수 있습니다."
+                return
+            }
+            if remoteDesktopLoggingEnabled {
+                RemoteClientDesktopLogger.write("power.click", ["action": action])
+            }
             if await localWake(), identity.isSameHost(as: currentHostIdentity) {
                 beginPowerTransition(for: "wake")
             }
             return
         }
 
-        if Self.disconnectingPowerActions.contains(action), powerConfig.localSSHConfigured {
-            if await localSSH(action), identity.isSameHost(as: currentHostIdentity) {
-                beginPowerTransition(for: action)
-            }
+        let identity = currentHostIdentity
+        let config = powerConfig
+        guard isPowerActionEnabled(action),
+              let request = hostObservationStore.beginPowerCommand(action, for: identity, now: Date()) else {
+            message = "전원 명령은 클라이언트의 SmartThings/OpenSSH 직접 경로가 준비되어야 사용할 수 있습니다."
             return
         }
-        message = "전원 명령은 클라이언트의 SmartThings/OpenSSH 직접 경로가 준비되어야 사용할 수 있습니다."
+        if remoteDesktopLoggingEnabled {
+            RemoteClientDesktopLogger.write("power.click", ["action": action])
+        }
+        let result = await sendSSHPower(action, config: config)
+        let probeSchedule = action == "restart" ? RemoteConnectionSupervisor.restartReconnectSchedule : RemoteConnectionSupervisor.expectedOfflineProbeSchedule
+        let observeFor = TimeInterval(probeSchedule.reduce(0, +)) + TimeInterval(LocalSSHPowerManager.healthTimeoutSeconds)
+        guard hostObservationStore.finishPowerCommand(result, for: request, now: Date(), observeFor: observeFor) else { return }
+        if let feedback = powerActionFeedback { message = feedback }
+        switch result {
+        case .accepted: beginPowerTransition(for: action)
+        case .unconfirmed: requestImmediateMirror(trigger: "power.\(action).unconfirmed")
+        case .rejected: break
+        }
     }
 
     @discardableResult
@@ -3528,7 +3567,9 @@ final class RemoteDashboardViewModel: ObservableObject {
         }
         let result = await observeSSH(config: powerConfig, host: URL(string: baseURLText)?.host ?? "")
         guard currentHostIdentity == identity else { return false }
-        guard hostObservationStore.acceptSSHPower(result.authenticated, for: request) else { return false }
+        guard hostObservationStore.acceptSSHPower(
+            result.powerObservation, for: request, now: Date(), validFor: sshPowerReadinessLifetime
+        ) else { return false }
         localSSHHealth = result
         if remoteDesktopLoggingEnabled {
             RemoteClientDesktopLogger.write(
@@ -3551,34 +3592,42 @@ final class RemoteDashboardViewModel: ObservableObject {
         return result.authenticated
     }
 
-    @discardableResult
-    func localSSH(_ action: String) async -> Bool {
-        let identityStatus = powerConfig.localSSHIdentityStatus
+    private func sendSSHPower(_ action: String, config: RemotePowerConfigPayload) async -> RemoteSSHPowerCommandOutcome {
+        let identityStatus = config.localSSHIdentityStatus
         if remoteDesktopLoggingEnabled {
             RemoteClientDesktopLogger.write(
                 "power.local_ssh.started",
                 [
                     "action": action,
-                    "host": powerConfig.sshHost,
-                    "user": powerConfig.sshUser,
+                    "host": config.sshHost,
+                    "user": config.sshUser,
                     "ssh_identity": identityStatus,
                 ]
             )
         }
+        let result: RemoteSSHPowerCommandOutcome
         do {
-            message = try await LocalSSHPowerManager.run(action: action, config: powerConfig)
-            if remoteDesktopLoggingEnabled {
-                RemoteClientDesktopLogger.write("power.local_ssh", ["action": action, "host": powerConfig.sshHost, "user": powerConfig.sshUser, "status": "accepted", "ssh_identity": identityStatus, "message": message])
-            }
-            return true
+            result = try await LocalSSHPowerManager.run(action: action, config: config)
         } catch {
-            message = error.localizedDescription
-            localSSHHealth = nil
-            if remoteDesktopLoggingEnabled {
-                RemoteClientDesktopLogger.write("power.local_ssh", ["action": action, "host": powerConfig.sshHost, "user": powerConfig.sshUser, "status": "failed", "ssh_identity": identityStatus, "message": error.localizedDescription])
-            }
-            return false
+            result = .rejected(error.localizedDescription)
         }
+        if remoteDesktopLoggingEnabled {
+            let status: String
+            let detail: String
+            switch result {
+            case .accepted:
+                status = "accepted"
+                detail = ""
+            case .rejected(let reason, _):
+                status = "rejected"
+                detail = reason
+            case .unconfirmed:
+                status = "unconfirmed"
+                detail = ""
+            }
+            RemoteClientDesktopLogger.write("power.local_ssh", ["action": action, "host": config.sshHost, "user": config.sshUser, "status": status, "ssh_identity": identityStatus, "message": detail])
+        }
+        return result
     }
 
 

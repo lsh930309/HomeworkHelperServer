@@ -9,11 +9,10 @@ final class RemoteHostObservationTests: XCTestCase {
 
     func testLoginScreenStreamingDoesNotRequireAppOrAppAuthentication() {
         for app in [RemoteAppObservation.waiting, .authRejected, .notPaired] {
-            let observed = RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: app, sshPowerReady: true)
+            let observed = RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: app)
             XCTAssertTrue(observed.canStream)
             XCTAssertFalse(observed.appReady)
             XCTAssertFalse(observed.shouldWake)
-            XCTAssertTrue(observed.sshPowerReady)
             XCTAssertEqual(observed.label(), app == .authRejected ? "인증 확인 필요" : "호스트 대기")
         }
     }
@@ -57,11 +56,14 @@ final class RemoteHostObservationTests: XCTestCase {
     func testChangingHostRejectsItsLateResponsesAndClearsPowerCapability() {
         var store = RemoteHostObservationStore()
         let request = store.begin(for: identity())
-        let ready = RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready, sshPowerReady: true)
+        let now = Date(timeIntervalSince1970: 100)
+        let ready = RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: request, now: now, validFor: 10))
         store.reset(to: identity(host: "another"))
         XCTAssertFalse(store.accept(ready, for: request))
         XCTAssertFalse(store.snapshot.canStream)
-        XCTAssertFalse(store.snapshot.sshPowerReady)
+        XCTAssertFalse(store.canSendPower(at: now))
+        XCTAssertFalse(store.acceptSSHPower(.ready, for: request, now: now, validFor: 10))
     }
 
     func testNewestRequestWinsWhenReceiptsArriveInReverseOrder() {
@@ -113,17 +115,21 @@ final class RemoteHostObservationTests: XCTestCase {
 
     func testSSHUpdateKeepsApolloAndDoesNotBlockAnEarlierFullCheck() {
         var store = RemoteHostObservationStore()
+        let now = Date(timeIntervalSince1970: 100)
         let initial = store.begin(for: identity())
         XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable, app: .ready), for: initial))
         let full = store.begin(for: identity())
         let ssh = store.begin(for: identity())
-        XCTAssertTrue(store.acceptSSHPower(true, for: ssh))
-        XCTAssertEqual(store.snapshot, RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable, app: .ready, sshPowerReady: true))
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: ssh, now: now, validFor: 10))
+        XCTAssertEqual(store.snapshot, RemoteHostObservationSnapshot(pc: .reachable, apollo: .unavailable, app: .ready))
+        XCTAssertTrue(store.canSendPower(at: now))
         XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready), for: full))
         XCTAssertTrue(store.snapshot.canStream)
+        XCTAssertFalse(store.acceptSSHPower(.blocked, for: full, now: now, validFor: 10))
+        XCTAssertTrue(store.canSendPower(at: now))
         store.reset(to: identity(host: "another"))
-        XCTAssertFalse(store.acceptSSHPower(true, for: ssh))
-        XCTAssertFalse(store.snapshot.sshPowerReady)
+        XCTAssertFalse(store.acceptSSHPower(.ready, for: ssh, now: now, validFor: 10))
+        XCTAssertFalse(store.canSendPower(at: now))
     }
 
     func testReturningToAHostRejectsResultsFromBeforeTheSwitch() {
@@ -132,7 +138,7 @@ final class RemoteHostObservationTests: XCTestCase {
         store.reset(to: identity(host: "another"))
         store.reset(to: identity())
         XCTAssertFalse(store.accept(RemoteHostObservationSnapshot(pc: .reachable, apollo: .ready, app: .ready), for: old))
-        XCTAssertFalse(store.acceptSSHPower(true, for: old))
+        XCTAssertFalse(store.acceptSSHPower(.ready, for: old, now: Date(timeIntervalSince1970: 100), validFor: 10))
         XCTAssertEqual(store.snapshot, RemoteHostObservationSnapshot())
         let fresh = store.begin(for: identity())
         XCTAssertTrue(store.accept(RemoteHostObservationSnapshot(apollo: .ready), for: fresh))
@@ -162,6 +168,109 @@ final class RemoteHostObservationTests: XCTestCase {
         XCTAssertEqual(RemoteHostObservationStore.pollDelaySeconds(screenVisible: false, userBaseIntervalSeconds: 60), 15)
     }
 
+    func testTransientSSHFailuresKeepOnlyRecentReadiness() {
+        var store = RemoteHostObservationStore()
+        let now = Date(timeIntervalSince1970: 100)
+        let host = identity()
+        let initial = store.begin(for: host)
+        XCTAssertFalse(store.canSendPower(at: now))
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: initial, now: now, validFor: 10))
+
+        let missed = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.uncertain, for: missed, now: now + 3, validFor: 10))
+        let temporaryConnectionLoss = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.uncertain, for: temporaryConnectionLoss, connectionLost: true, now: now + 4, validFor: 10))
+        XCTAssertTrue(store.canSendPower(at: now + 9))
+        XCTAssertFalse(store.canSendPower(at: now + 11))
+
+        let recovered = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: recovered, now: now + 12, validFor: 10))
+        XCTAssertTrue(store.canSendPower(at: now + 12))
+
+        let late = store.begin(for: host)
+        let denied = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.blocked, for: denied, now: now + 13, validFor: 10))
+        XCTAssertFalse(store.acceptSSHPower(.ready, for: late, now: now + 14, validFor: 10))
+        XCTAssertFalse(store.canSendPower(at: now + 14))
+    }
+
+    func testAcceptedRestartRequiresNewLossAndReadinessBeforeUnlocking() throws {
+        var store = RemoteHostObservationStore()
+        let now = Date(timeIntervalSince1970: 100)
+        let host = identity()
+        let initial = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: initial, now: now, validFor: 30))
+
+        let previousProbe = store.begin(for: host)
+        let command = try XCTUnwrap(store.beginPowerCommand("restart", for: host, now: now + 1))
+        XCTAssertFalse(store.canSendPower(at: now + 1))
+        XCTAssertNil(store.beginPowerCommand("sleep", for: host, now: now + 1))
+        let sendingProbe = store.begin(for: host)
+        XCTAssertTrue(store.finishPowerCommand(.accepted, for: command, now: now + 2, observeFor: 20))
+        _ = store.acceptSSHPower(.uncertain, for: previousProbe, connectionLost: true, now: now + 3, validFor: 30)
+        _ = store.acceptSSHPower(.uncertain, for: sendingProbe, connectionLost: true, now: now + 4, validFor: 30)
+
+        let earlyReady = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: earlyReady, now: now + 5, validFor: 30))
+        XCTAssertFalse(store.canSendPower(at: now + 5))
+
+        let lost = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.uncertain, for: lost, connectionLost: true, now: now + 6, validFor: 30))
+        XCTAssertFalse(store.canSendPower(at: now + 6))
+        let restored = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: restored, now: now + 7, validFor: 30))
+        XCTAssertTrue(store.canSendPower(at: now + 7))
+    }
+
+    func testPowerCommandDeadlineUsesOnlyReadinessObservedAfterItsReply() throws {
+        var store = RemoteHostObservationStore()
+        let now = Date(timeIntervalSince1970: 100)
+        let host = identity()
+        let initial = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: initial, now: now, validFor: 60))
+        let command = try XCTUnwrap(store.beginPowerCommand("sleep", for: host, now: now + 1))
+        XCTAssertTrue(store.finishPowerCommand(.unconfirmed, for: command, now: now + 2, observeFor: 5))
+        XCTAssertNil(store.beginPowerCommand("sleep", for: host, now: now + 3))
+        store.expirePowerCommand(at: now + 8)
+        XCTAssertFalse(store.canSendPower(at: now + 8))
+
+        let fresh = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: fresh, now: now + 9, validFor: 60))
+        XCTAssertTrue(store.canSendPower(at: now + 9))
+
+        let restart = try XCTUnwrap(store.beginPowerCommand("restart", for: host, now: now + 10))
+        XCTAssertTrue(store.finishPowerCommand(.accepted, for: restart, now: now + 11, observeFor: 5))
+        let readyWithoutDisconnect = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: readyWithoutDisconnect, now: now + 12, validFor: 60))
+        XCTAssertFalse(store.canSendPower(at: now + 12))
+        store.expirePowerCommand(at: now + 17)
+        XCTAssertTrue(store.canSendPower(at: now + 17))
+    }
+
+    func testPowerCommandFailureAndTargetChangeDiscardOnlyTheAffectedIntent() throws {
+        var store = RemoteHostObservationStore()
+        let now = Date(timeIntervalSince1970: 100)
+        let host = identity()
+        let initial = store.begin(for: host)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: initial, now: now, validFor: 30))
+        let previousProbe = store.begin(for: host)
+        let sleep = try XCTUnwrap(store.beginPowerCommand("sleep", for: host, now: now + 1))
+        let changedRegistration = identity(token: "replacement", uuid: "replacement-registration")
+        store.reset(to: changedRegistration)
+        XCTAssertFalse(store.accept(RemoteHostObservationSnapshot(app: .ready), for: previousProbe))
+        XCTAssertFalse(store.canSendPower(at: now + 2))
+        XCTAssertTrue(store.finishPowerCommand(.rejected("UnsupportedS3"), for: sleep, now: now + 2, observeFor: 20))
+
+        let restart = try XCTUnwrap(store.beginPowerCommand("restart", for: changedRegistration, now: now + 3))
+        let nextHost = identity(host: "another")
+        store.reset(to: nextHost)
+        XCTAssertFalse(store.finishPowerCommand(.accepted, for: restart, now: now + 4, observeFor: 20))
+        XCTAssertFalse(store.canSendPower(at: now + 4))
+        let ready = store.begin(for: nextHost)
+        XCTAssertTrue(store.acceptSSHPower(.ready, for: ready, now: now + 5, validFor: 30))
+        XCTAssertTrue(store.canSendPower(at: now + 5))
+    }
+
     func testAnonymousPairStatusIsNotAPairingOrReadinessRequirement() {
         let xml = #"<root status_code="200"><uniqueid>HOST-ID</uniqueid><PairStatus>0</PairStatus></root>"#
         XCTAssertEqual(RemoteApolloProbe.decodeServerInfo(Data(xml.utf8), expectedUUID: "host-id"), .ready)
@@ -188,6 +297,19 @@ final class RemoteHostObservationTests: XCTestCase {
         XCTAssertFalse(accepted?.acceptsPower(action: "shutdown") == true)
         XCTAssertThrowsError(try LocalSSHPowerManager.command(for: "sleep; shutdown"))
     }
+
+    func testSSHHealthDistinguishesDeniedReadinessFromMissingEvidence() {
+        func observation(stdout: String = "", stderr: String = "") -> RemoteSSHPowerObservation {
+            LocalSSHPowerManager.HealthResult(host: "fixture", outcome: .reachable, message: "", executablePath: "", exitStatus: nil,
+                authenticated: false, stdout: stdout, stderr: stderr).powerObservation
+        }
+
+        XCTAssertEqual(observation(stdout: #"{"accepted":true,"status":"ready","user_session_ready":false,"capabilities":["status","power"]}"#), .blocked)
+        XCTAssertEqual(observation(stderr: "Permission denied (publickey)."), .blocked)
+        XCTAssertEqual(observation(stderr: "Connection timed out"), .uncertain)
+        XCTAssertEqual(observation(stdout: "incomplete response"), .uncertain)
+    }
+
     func testProcessCacheCannotMoveBetweenHostsOrAPIPorts() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let previous = ProcessInfo.processInfo.environment["HH_REMOTE_CACHE_DIR"]

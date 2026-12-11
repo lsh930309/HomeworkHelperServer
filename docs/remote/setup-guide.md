@@ -111,7 +111,7 @@ Power boundary:
 - The host reports readiness and can register SSH public keys.
 - Wake/sleep/restart/shutdown are client-local side effects.
 - Clients without a direct local power adapter must keep power buttons disabled.
-- OpenSSH automation accepts explicit success markers from the selected command path only; absence of that marker is a failed power action even when the shell exits ambiguously.
+- An explicit matching OpenSSH response confirms command acceptance. See the [Windows power-control contract](../development/windows-host-lifecycle.md#전원-제어) for request and follow-up outcomes.
 
 Connection-state scenarios that must remain covered by tests/smokes:
 

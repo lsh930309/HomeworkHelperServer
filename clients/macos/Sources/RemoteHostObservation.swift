@@ -17,17 +17,28 @@ struct RemoteHostIdentity: Equatable {
             && self == RemoteHostIdentity(baseURL: current.baseURL, moonlightHostUUID: "", token: current.token,
                 sshHost: current.sshHost, sshUser: current.sshUser, sshKeyPath: current.sshKeyPath, sshPort: current.sshPort))
     }
+
+    func isSamePowerTarget(as current: RemoteHostIdentity) -> Bool {
+        guard let host = URL(string: baseURL)?.host, let currentHost = URL(string: current.baseURL)?.host else { return false }
+        return host.caseInsensitiveCompare(currentHost) == .orderedSame &&
+            sshHost == current.sshHost && sshUser == current.sshUser && sshKeyPath == current.sshKeyPath && sshPort == current.sshPort
+    }
 }
 
 enum RemotePCObservation: Equatable { case unknown, reachable, unreachable, unavailable }
 enum RemoteApolloObservation: Equatable { case unknown, ready, unavailable, identityMismatch, notConfigured }
 enum RemoteAppObservation: Equatable { case unknown, ready, waiting, authRejected, notPaired }
+enum RemoteSSHPowerObservation { case ready, blocked, uncertain }
+enum RemoteSSHPowerCommandOutcome {
+    case accepted
+    case rejected(String, blocksPower: Bool = false)
+    case unconfirmed
+}
 
 struct RemoteHostObservationSnapshot: Equatable {
     var pc: RemotePCObservation = .unknown
     var apollo: RemoteApolloObservation = .unknown
     var app: RemoteAppObservation = .unknown
-    var sshPowerReady = false
 
     var canStream: Bool { apollo == .ready }
     var shouldWake: Bool { pc == .unreachable && apollo != .ready && app != .ready }
@@ -62,17 +73,45 @@ struct RemoteHostObservationRequest: Equatable {
 }
 
 struct RemoteHostObservationStore {
+    private enum PowerCommand {
+        case idle
+        case sending(action: String, request: RemoteHostObservationRequest)
+        case observing(action: String, accepted: Bool, until: Date, sawDisconnect: Bool)
+        case finished(String)
+
+        var feedback: String? {
+            switch self {
+            case .idle: return nil
+            case .sending: return "전원 명령 전송 중"
+            case .observing(_, let accepted, _, _):
+                return accepted ? "호스트가 수락했습니다. 전원 전환을 확인하는 중입니다." : "수락 미확인 · 호스트 상태를 확인하는 중입니다."
+            case .finished(let message): return message
+            }
+        }
+    }
+
     private(set) var identity: RemoteHostIdentity?
     private(set) var snapshot = RemoteHostObservationSnapshot()
     private var sequence: UInt64 = 0
     private var acceptedSequence: UInt64 = 0
+    private var acceptedSSHSequence: UInt64 = 0
+    private var sshReadyUntil: Date?
+    private var powerCommand = PowerCommand.idle
+
+    var powerActionFeedback: String? { powerCommand.feedback }
 
     mutating func reset(to identity: RemoteHostIdentity) {
         guard self.identity != identity else { return }
+        let samePowerTarget = self.identity?.isSamePowerTarget(as: identity) == true
         self.identity = identity
         sequence &+= 1
         acceptedSequence = sequence
+        acceptedSSHSequence = sequence
         snapshot = RemoteHostObservationSnapshot()
+        if !samePowerTarget {
+            sshReadyUntil = nil
+            powerCommand = .idle
+        }
     }
 
     mutating func begin(for identity: RemoteHostIdentity) -> RemoteHostObservationRequest {
@@ -88,11 +127,84 @@ struct RemoteHostObservationStore {
         return true
     }
 
-    // SSH alone is not a full observation, so it must not outrank a pending one.
-    mutating func acceptSSHPower(_ ready: Bool, for request: RemoteHostObservationRequest) -> Bool {
-        guard isNewer(request) else { return false }
-        snapshot.sshPowerReady = ready
+    // SSH and the full snapshot can finish independently. Neither replaces the other's evidence.
+    mutating func acceptSSHPower(
+        _ observation: RemoteSSHPowerObservation, for request: RemoteHostObservationRequest,
+        connectionLost: Bool = false, now: Date, validFor: TimeInterval
+    ) -> Bool {
+        guard request.identity == identity, request.sequence > acceptedSSHSequence else { return false }
+        acceptedSSHSequence = request.sequence
+        expirePowerCommand(at: now)
+        switch observation {
+        case .ready: sshReadyUntil = now.addingTimeInterval(validFor)
+        case .blocked: sshReadyUntil = nil
+        case .uncertain: break
+        }
+
+        if case .observing(let action, let accepted, let until, let sawDisconnect) = powerCommand {
+            if connectionLost && observation == .uncertain {
+                sshReadyUntil = nil
+                powerCommand = .observing(action: action, accepted: accepted, until: until, sawDisconnect: true)
+            } else if sawDisconnect && observation == .ready {
+                powerCommand = accepted ? .idle : .finished("명령 수락 미확인 · 호스트의 전원 제어 준비를 다시 확인했습니다.")
+            }
+        }
         return true
+    }
+
+    func canSendPower(at now: Date) -> Bool {
+        switch powerCommand {
+        case .sending: return false
+        case .observing(_, _, let until, _) where now < until: return false
+        default: return sshReadyUntil.map { now < $0 } ?? false
+        }
+    }
+
+    mutating func beginPowerCommand(_ action: String, for identity: RemoteHostIdentity, now: Date) -> RemoteHostObservationRequest? {
+        expirePowerCommand(at: now)
+        guard identity == self.identity, canSendPower(at: now) else { return nil }
+        let request = begin(for: identity)
+        powerCommand = .sending(action: action, request: request)
+        return request
+    }
+
+    @discardableResult
+    mutating func finishPowerCommand(
+        _ result: RemoteSSHPowerCommandOutcome, for request: RemoteHostObservationRequest,
+        now: Date, observeFor: TimeInterval
+    ) -> Bool {
+        guard case .sending(let action, let pending) = powerCommand, pending == request else { return false }
+        switch result {
+        case .rejected(let detail, let blocksPower):
+            if blocksPower {
+                sshReadyUntil = nil
+                acceptedSSHSequence = sequence
+            }
+            powerCommand = .finished(detail)
+        case .accepted, .unconfirmed:
+            let accepted: Bool
+            if case .accepted = result { accepted = true } else { accepted = false }
+            sshReadyUntil = nil
+            acceptedSSHSequence = sequence
+            powerCommand = .observing(action: action, accepted: accepted, until: now.addingTimeInterval(observeFor), sawDisconnect: false)
+        }
+        return true
+    }
+
+    func powerStateNeedsRefresh(at now: Date) -> Bool {
+        if let sshReadyUntil, now >= sshReadyUntil { return true }
+        if case .observing(_, _, let until, _) = powerCommand { return now >= until }
+        return false
+    }
+
+    mutating func expirePowerCommand(at now: Date) {
+        if let sshReadyUntil, now >= sshReadyUntil { self.sshReadyUntil = nil }
+        guard case .observing(let action, let accepted, let until, let sawDisconnect) = powerCommand, now >= until else { return }
+        if action != "restart" && accepted && sawDisconnect {
+            powerCommand = .idle
+        } else {
+            powerCommand = .finished(accepted ? "전원 전환을 확인하지 못했습니다." : "전원 명령 수락을 확인하지 못했습니다.")
+        }
     }
 
     func isLatest(_ request: RemoteHostObservationRequest) -> Bool {
