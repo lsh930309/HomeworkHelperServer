@@ -33,7 +33,7 @@ flowchart LR
 | ⏱️ 이용 시간·기록 확인 | 호스트 앱 · 대시보드 |
 | 📚 명조·젠존제·스타레일 가챠 백업 미리보기와 가져오기 | [호스트 소스의 명령줄 도구](docs/guides/operations-guide.md#가챠-백업-미리보기와-가져오기) |
 | 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 화면을 열면 자동 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |
-| 🗂️ 계정별로 저장한 가챠 기록과 자동 수집 설정 확인 | [호스트 로컬 조회 API](docs/data-safety-policy.md#대시보드의-가챠-기록-조회) |
+| 🗂️ 배너별 최고 등급 획득 내역과 자동 수집 상태 확인 · 품목 검색 | [호스트 통계 대시보드 → 가챠 기록](docs/data-safety-policy.md#대시보드의-가챠-기록-조회) |
 | ⚡ 게임 자원·회복 시간 확인 | Windows 메인 창 · 사이드바 · Mac 클라이언트 |
 | 📷 촬영·갤러리·음량·녹화 | Windows 사이드바 |
 | 🌙 원격 부팅·Moonlight 연결 | Mac 클라이언트 |
@@ -78,7 +78,7 @@ Spotify가 꺼져 있으면 한 번 실행을 요청하고 연결 준비 뒤 BGM
 |---|---|---|
 | Windows 호스트 | Windows 10 이상 · x64 설치본 | PySide6 + Qt Widgets · FastAPI · SQLite/SQLAlchemy · [requirements.txt](requirements.txt) |
 | Mac 원격 클라이언트 | macOS 26 이상 | SwiftUI · AppKit · [Package.swift](clients/macos/Package.swift) |
-| 이용 기록 대시보드 | 웹브라우저 | React · TypeScript · Vite · ECharts · [package.json](src/api/dashboard/frontend/package.json) · [package-lock.json](src/api/dashboard/frontend/package-lock.json) |
+| 이용 시간·가챠 기록 대시보드 | 웹브라우저 | React · TypeScript · Vite · ECharts · [package.json](src/api/dashboard/frontend/package.json) · [package-lock.json](src/api/dashboard/frontend/package-lock.json) |
 
 호스트의 주요 Python 의존성은 다음과 같습니다. 정확한 버전과 전체 목록은 `requirements.txt`를 따릅니다.
 

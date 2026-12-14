@@ -1,6 +1,8 @@
 import React from 'react';
 import * as echarts from 'echarts';
 import './style.css';
+import GachaDashboard from './GachaDashboard';
+import type { GachaHistory } from './gachaHistory';
 
 type Range = { start: string; end: string };
 type GameInsight = {
@@ -54,6 +56,46 @@ function Metric({ label, value, delta }: { label: string; value: string; delta?:
 function InsightLine({ label, value }: { label: string; value: React.ReactNode }) { return <div className="insight-line"><span>{label}</span><strong>{value}</strong></div>; }
 
 export default function App() {
+  const [history, setHistory] = React.useState(false);
+
+  return <>
+    <nav className="dashboard-switch" aria-label="대시보드 선택">
+      <button aria-pressed={!history} onClick={() => setHistory(false)}>플레이 분석</button>
+      <button aria-pressed={history} onClick={() => setHistory(true)}>가챠 기록</button>
+    </nav>
+    {history ? <HistoryPanel/> : <PlayDashboard/>}
+  </>;
+}
+
+function HistoryPanel() {
+  const [request, setRequest] = React.useState({ game: '' });
+  const [data, setData] = React.useState<GachaHistory | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const refresh = (game: string) => {
+    setData(null);
+    setError(null);
+    setRequest({ game });
+  };
+  React.useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    let active = true;
+    fetchJson('/api/dashboard/gacha-history', controller.signal)
+      .then((body) => { if (active) setData(body); })
+      .catch((e) => { if (active) setError(requestErrorText(e)); })
+      .finally(() => window.clearTimeout(timeout));
+    return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [request]);
+
+  if (data) return <GachaDashboard accounts={data.accounts} initialGame={request.game} refresh={refresh}/>;
+  return <main className="app">
+    {error ? <div className="error" role="alert">
+      가챠 기록을 불러오지 못했습니다. {error} <button onClick={() => refresh(request.game)}>다시 시도</button>
+    </div> : <div className="card loading" role="status">가챠 기록을 불러오는 중…</div>}
+  </main>;
+}
+
+function PlayDashboard() {
   const today = React.useMemo(() => new Date(), []);
   const [range, setRange] = React.useState<Range>({ start: fmtDate(addDays(today, -29)), end: fmtDate(today) });
   const [gameId, setGameId] = React.useState('all');
@@ -65,7 +107,10 @@ export default function App() {
   const [reloadKey, setReloadKey] = React.useState(0);
   const rangeRequest = React.useRef<AbortController | null>(null);
 
-  React.useEffect(() => () => rangeRequest.current?.abort(), []);
+  React.useEffect(() => () => {
+    rangeRequest.current?.abort();
+    rangeRequest.current = null;
+  }, []);
 
   React.useEffect(() => {
     rangeRequest.current?.abort();
