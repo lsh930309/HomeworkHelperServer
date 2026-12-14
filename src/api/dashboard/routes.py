@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy import func
 from contextlib import contextmanager
 
-from src.data import models
+from src.data import crud, models
+from src.data.database_coordination import DatabaseAccessUnavailable
 from src.utils.game_preset_manager import GamePresetManager
 from src.utils.icon_helper import resolve_preset_icon_path
 from .icons import extract_icon_from_exe, fallback_png_bytes, generate_fallback_svg, get_color_for_game, get_icon_for_size, safe_icon_cache_key
@@ -492,6 +493,21 @@ def get_dashboard():
 @router.get("/api/dashboard/settings")
 def get_settings():
     return JSONResponse(load_settings())
+
+
+@router.get("/api/dashboard/gacha-history")
+def get_dashboard_gacha_history():
+    """호스트 로컬에서 이미 저장된 계정별 획득 내역만 조회한다."""
+    headers = {"Cache-Control": "no-store"}
+    try:
+        with _dashboard_db_session() as db:
+            data = crud.get_dashboard_gacha_history(db)
+        return JSONResponse(data, headers=headers)
+    except DatabaseAccessUnavailable:
+        raise
+    except Exception:
+        # DB 및 시각 변환 예외는 계정이나 원본 값을 포함할 수 있다.
+        raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.", headers=headers) from None
 
 
 @router.post("/api/dashboard/settings")

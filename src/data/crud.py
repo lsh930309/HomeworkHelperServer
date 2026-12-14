@@ -785,6 +785,50 @@ def _gacha_instant(record: dict) -> str:
         raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
 
 
+def get_dashboard_gacha_history(db: Session) -> dict:
+    """저장 이력과 현재 수집 대상을 합쳐 대시보드 표시용 필드만 반환한다."""
+    targets = {
+        (game, target["server"], target["uid"])
+        for game, target in get_gacha_history_targets(db).items()
+    }
+    grouped = {owner: [] for owner in targets}
+    history = models.GachaHistory
+    # 명조는 같은 배너·시각의 원본 순번을 먼저 맞춘 뒤 안정 정렬로 유지한다.
+    rows = db.query(history.game, history.server, history.uid, history.record).order_by(
+        history.game, history.server, history.uid, history.source_key, history.position,
+    )
+    for game, server, uid, record in rows:
+        instant = datetime.fromisoformat(_gacha_instant(record))
+        grouped.setdefault((game, server, uid), []).append((instant, record))
+
+    accounts = []
+    labels = {}
+    for owner, pulls in sorted(grouped.items()):
+        game, server, uid = owner
+        masked = "••••" + (uid[-4:] if len(uid) > 4 and uid.isdecimal() else "")
+        key = game, server, masked
+        labels[key] = labels.get(key, 0) + 1
+        if labels[key] > 1:
+            masked += f" ({labels[key]})"
+        pulls.sort(key=lambda pull: pull[0], reverse=True)
+        accounts.append({
+            "game": game,
+            "server": server,
+            "uid_masked": masked,
+            "collection_enabled": owner in targets,
+            "records": [{
+                "time": instant.astimezone().isoformat(),
+                "banner_scheme": "rng.moe" if "timestamp_ms" in record else "game",
+                "banner_type": record["banner_type"],
+                "banner_id": record.get("banner_id"),
+                "item_id": record["item_id"],
+                "name": record.get("name"),
+                "rank": record.get("rank"),
+            } for instant, record in pulls],
+        })
+    return {"accounts": accounts}
+
+
 def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
     if not importing:
         return left == right
