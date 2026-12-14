@@ -16,6 +16,8 @@ _SERVERS = {
     "hmt": "919752ae5ea09c1ced910dd668a63ffb",
     "sea": "10cd7254d57e58ae560b15d51e34b4c8",
 }
+# 실측에서 유형 10~12에도 기록이 있었고, 공개 트래커들도 1~13을 조회한다. 빈 유형은 빈 목록이다.
+_POOL_TYPES = range(1, 14)
 
 
 def _same_process(runtime_token: str) -> bool:
@@ -63,7 +65,7 @@ def read_wuwa_history(link: str, active: dict, is_current: Callable[[], bool]) -
     rows = []
     with requests.Session() as session:
         session.trust_env = False
-        for pool in range(1, 9):
+        for pool in _POOL_TYPES:
             if not is_current():
                 raise ValueError
             records = _request_pool(session, {

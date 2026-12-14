@@ -500,7 +500,7 @@ def test_full_settings_client_omits_history_account(monkeypatch):
 
 
 @pytest.mark.parametrize("case, requests_expected", [
-    ("valid", 8), ("inactive", 0), ("uid", 0), ("server", 0), ("untrusted", 0),
+    ("valid", 13), ("inactive", 0), ("uid", 0), ("server", 0), ("untrusted", 0),
     ("pid_reused", 1), ("wrong_response", 1), ("expired", 2),
 ])
 def test_wuwa_explicit_input_needs_the_same_live_game_and_owner(
@@ -598,7 +598,7 @@ def wuwa_auto(client, monkeypatch):
     register_games()
     target(client, WUWA)
     state = SimpleNamespace(link=wuwa_link(), tokens=[], paths=[], calls=[], gets=[], posts=[], inserted=[],
-                            started=100, rows=True, during=None)
+                            started=100, rows=True, pools={1}, during=None)
 
     def local(path, payload=None):
         if payload is None:
@@ -625,7 +625,7 @@ def wuwa_auto(client, monkeypatch):
         state.calls.append(json["cardPoolType"])
         if state.during and json["cardPoolType"] == 1:
             state.during()
-        rows = [] if json["cardPoolType"] != 1 or not state.rows else [
+        rows = [] if json["cardPoolType"] not in state.pools or not state.rows else [
             {"resourceId": item, "name": f"품목{item}", "qualityLevel": 3,
              "cardPoolType": "공명자 이벤트", "time": "2026-01-01 12:00:00", "count": 1}
             for item in ITEMS
@@ -656,7 +656,7 @@ def test_wuwa_log_link_is_collected_once_and_repeated_link_adds_nothing(client, 
     s.run()
     assert s.tokens and set(s.tokens) == {WUWA_TOKEN}
     assert set(s.paths) == {(Path("C:/합성/명조") / "Client.log",)}
-    assert s.calls == list(range(1, 9))
+    assert s.calls == list(range(1, 14))
     assert len(s.posts) == 1
     assert {key: s.posts[0][key] for key in ("process_id", "session_id", "runtime_token")} == {
         "process_id": "wave", "session_id": 1, "runtime_token": WUWA_TOKEN,
@@ -666,6 +666,20 @@ def test_wuwa_log_link_is_collected_once_and_repeated_link_adds_nothing(client, 
     assert s.inserted == [10, 0]
     assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
     assert "PRIVATE_LOG_RECORD" not in caplog.text + str(records(client, WUWA))
+
+
+@pytest.mark.parametrize("pools", [{10, 11, 12}, {1, 10, 12}])
+def test_wuwa_collects_banner_types_10_to_12_among_empty_types(client, wuwa_auto, pools):
+    """10~12 유형에만 기록이 있거나 빈 유형이 섞여 있어도 1~13 전체를 조회해 모두 저장한다."""
+    s = wuwa_auto
+    s.pools = pools
+    open_wuwa_session()
+    s.run()
+    assert s.calls == list(range(1, 14))
+    assert len(s.posts) == 1 and s.inserted == [len(ITEMS) * len(pools)]
+    rows = records(client, WUWA)
+    assert sorted({str(r["banner_type"]) for r in rows}) == sorted(map(str, pools))
+    assert sorted(r["item_id"] for r in rows) == sorted(map(str, ITEMS * len(pools)))
 
 
 @pytest.mark.parametrize("active", ["second", "first", "unregistered"])
