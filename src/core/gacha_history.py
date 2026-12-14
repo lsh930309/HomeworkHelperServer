@@ -1,0 +1,153 @@
+"""선택한 게임 계정의 가챠 입력을 원본 순서로 읽는다. 수집·저장·병합은 하지 않는다."""
+from __future__ import annotations
+
+from datetime import datetime
+
+
+def _text(value) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError("비어 있거나 잘못된 문자열입니다.")
+    return value
+
+
+def _digits(value, *, optional=False) -> str | None:
+    if value is None and optional:
+        return None
+    if type(value) is int:
+        value = str(value)
+    if not _text(value).isascii() or not value.isdecimal():
+        raise ValueError("숫자 필드가 올바르지 않습니다.")
+    return value
+
+
+def _objects(value) -> list[dict]:
+    if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+        raise ValueError("기록 목록의 형식이 올바르지 않습니다.")
+    return value
+
+
+def _offset_minutes(raw: str, zone: int | None) -> int | None:
+    try:
+        stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+    except ValueError:
+        raise ValueError("기록 시각이 올바르지 않습니다.") from None
+    if len(raw) < 19 or raw[10] not in " T":
+        raise ValueError("기록 시각에 날짜와 시각이 필요합니다.")
+    offset = stamp.utcoffset()
+    if offset is None:
+        return None if zone is None else zone * 60
+    seconds = offset.total_seconds()
+    if seconds % 60 or (zone is not None and seconds != zone * 3600):
+        raise ValueError("시각과 시간대가 맞지 않습니다.")
+    return int(seconds // 60)
+
+
+def _wuwa_item_id(value) -> str | None:
+    if value is None or (type(value) is int and value <= 0):
+        return None
+    item_id = _digits(value)
+    return item_id if item_id.strip("0") else None
+
+
+def _record(row: dict, game: str, zone: int | None, *, raw_page: bool) -> dict:
+    wuwa = game == "wuwa"
+    raw_time = _text(row.get("time"))
+    name = row.get("name")
+    if wuwa:
+        record_id = banner_id = None
+        item_id = _wuwa_item_id(row.get("resourceId"))
+    else:
+        # UIGF의 품목·배너 ID는 문자도 쓸 수 있고, 기록 ID는 숫자 문자열이다.
+        identifier = _digits if raw_page else _text
+        record_id = _digits(_text(row.get("id")))
+        item_id = identifier(row.get("item_id"))
+        banner_id = identifier(row["gacha_id"]) if row.get("gacha_id") is not None else None
+    return {
+        "banner_type": _digits(row.get("cardPoolType" if wuwa else "gacha_type")),
+        "banner_id": banner_id,
+        "record_id": record_id,
+        "item_id": item_id,
+        "name": _text(name) if wuwa or name is not None else None,
+        "rank": _digits(row.get("qualityLevel" if wuwa else "rank_type"), optional=not wuwa),
+        "time": raw_time,
+        "offset_minutes": _offset_minutes(raw_time, zone),
+        "count": _digits(row.get("count"), optional=True),
+    }
+
+
+def _owner(value) -> str:
+    return str(value) if type(value) is int and value >= 0 else _text(value)
+
+
+def _check_owner(source: dict, server: str, uid: str) -> None:
+    if "server" in source and source["server"] != server:
+        raise ValueError("선택한 서버와 다릅니다.")
+    for key in ("playerId", "uid"):
+        if key in source and _owner(source[key]) != uid:
+            raise ValueError("선택한 계정과 다릅니다.")
+
+
+def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
+    """입력 전체가 선택과 일치할 때만 반환한다. 서버가 생략되면 검증 여부를 구분한다."""
+    _text(server)
+    _text(uid)
+    if not isinstance(data, dict) or game not in ("wuwa", "zzz"):
+        raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
+    _check_owner(data, server, uid)
+    profile = data
+    raw_page = False
+    lang = None
+    if game == "wuwa":
+        if "playerId" not in data or "nap" in data or "list" in data:
+            raise ValueError("명조 계정과 기록이 필요합니다.")
+        rows = _objects(data.get("pulls"))
+        zone = None
+    else:
+        if "pulls" in data or ("nap" in data) == ("list" in data):
+            raise ValueError("젠존제 프로필 또는 원본 페이지가 필요합니다.")
+        raw_page = "list" in data
+        if raw_page:
+            zone = data.get("region_time_zone")
+        else:
+            matches = [
+                entry for entry in _objects(data["nap"])
+                if _owner(entry.get("uid")) == uid and ("server" not in entry or entry["server"] == server)
+            ]
+            if len(matches) != 1:
+                raise ValueError("선택한 젠존제 프로필을 특정할 수 없습니다.")
+            profile = matches[0]
+            _check_owner(profile, server, uid)
+            zone = profile.get("timezone")
+            if profile.get("lang") is not None:
+                lang = _text(profile["lang"])
+        rows = _objects(profile.get("list"))
+        if raw_page and not rows:
+            raise ValueError("빈 페이지의 계정을 확인할 수 없습니다.")
+
+    if zone is not None:
+        if type(zone) is not int:
+            raise ValueError("서버 시간대는 정수여야 합니다.")
+        # 젠존제 원본의 region_time_zone은 UTC+8 기준 차이, UIGF의 timezone은 UTC 기준이다.
+        if raw_page:
+            zone += 8
+        if not -12 <= zone <= 14:
+            raise ValueError("서버 시간대가 올바르지 않습니다.")
+    records = []
+    for row in rows:
+        if raw_page and "uid" not in row:
+            raise ValueError("페이지 기록에 계정이 없습니다.")
+        _check_owner(row, server, uid)
+        records.append(_record(row, game, zone, raw_page=raw_page))
+
+    # 프로필에 서버가 없으면 모든 기록에서 일치해야 검증된 것으로 본다.
+    server_verified = "server" in data or "server" in profile
+    if not server_verified and rows:
+        server_verified = all("server" in row for row in rows)
+    return {
+        "game": game,
+        "server": server,
+        "uid": uid,
+        "lang": lang,
+        "server_verified": server_verified,
+        "records": records,
+    }
