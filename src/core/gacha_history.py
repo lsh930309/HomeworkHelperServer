@@ -1,7 +1,7 @@
 """선택한 게임 계정의 가챠 입력을 원본 순서로 읽는다. 수집·저장·병합은 하지 않는다."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 
 def _text(value) -> str:
@@ -56,13 +56,18 @@ def _record(row: dict, game: str, zone: int | None, *, raw_page: bool) -> dict:
     if wuwa:
         record_id = banner_id = None
         item_id = _wuwa_item_id(row.get("resourceId"))
+        group, is_sorted = row.get("group"), row.get("isSorted")
+        if group is not None and type(group) is not int:
+            raise ValueError("명조 기록의 묶음 값이 올바르지 않습니다.")
+        if is_sorted is not None and type(is_sorted) is not bool:
+            raise ValueError("명조 기록의 정렬 표시가 올바르지 않습니다.")
     else:
         # UIGF의 품목·배너 ID는 문자도 쓸 수 있고, 기록 ID는 숫자 문자열이다.
         identifier = _digits if raw_page else _text
         record_id = _digits(_text(row.get("id")))
         item_id = identifier(row.get("item_id"))
         banner_id = identifier(row["gacha_id"]) if row.get("gacha_id") is not None else None
-    return {
+    record = {
         "banner_type": _digits(row.get("cardPoolType" if wuwa else "gacha_type")),
         "banner_id": banner_id,
         "record_id": record_id,
@@ -73,6 +78,9 @@ def _record(row: dict, game: str, zone: int | None, *, raw_page: bool) -> dict:
         "offset_minutes": _offset_minutes(raw_time, zone),
         "count": _digits(row.get("count"), optional=True),
     }
+    if wuwa:
+        record.update(group=group, is_sorted=is_sorted)
+    return record
 
 
 def _owner(value) -> str:
@@ -87,6 +95,66 @@ def _check_owner(source: dict, server: str, uid: str) -> None:
             raise ValueError("선택한 계정과 다릅니다.")
 
 
+def _rng_records(data: dict, server: str, uid: str) -> list[dict]:
+    """rng.moe의 bindUid는 계정, 각 행의 uid는 개별 획득 기록을 식별한다."""
+    payload = data.get("data")
+    profiles = payload.get("profiles") if isinstance(payload, dict) else None
+    if not isinstance(profiles, dict) or not all(isinstance(p, dict) for p in profiles.values()):
+        raise ValueError("rng.moe 프로필 형식이 올바르지 않습니다.")
+    matches = [
+        p for p in profiles.values()
+        if type(p.get("bindUid")) is int and p["bindUid"] > 0 and str(p["bindUid"]) == uid
+    ]
+    if len(matches) != 1:
+        raise ValueError("선택한 rng.moe 계정을 특정할 수 없습니다.")
+    profile = matches[0]
+    _check_owner(profile, server, uid)
+    stores = profile.get("stores")
+    if not isinstance(stores, dict):
+        raise ValueError("rng.moe 기록 저장소가 없습니다.")
+    sources = [s for s in stores.values() if isinstance(s, dict) and "items" in s]
+    if len(sources) != 1 or sources[0].get("region") != server:
+        raise ValueError("선택한 서버의 기록 저장소를 특정할 수 없습니다.")
+    store = sources[0]
+    _check_owner(store, server, uid)
+    items = store["items"]
+    if not isinstance(items, dict):
+        raise ValueError("rng.moe 배너 목록이 올바르지 않습니다.")
+
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    records = []
+    seen = set()
+    for category, rows in items.items():
+        for row in _objects(rows):
+            if any(type(row.get(key)) is not int for key in ("gachaType", "gacha", "id", "rarity", "no")):
+                raise ValueError("rng.moe 획득 정보가 올바르지 않습니다.")
+            if category != _digits(row["gachaType"]) or type(row.get("manual")) is not bool:
+                raise ValueError("rng.moe 분류 또는 입력 방식이 올바르지 않습니다.")
+            record_id = _digits(_text(row.get("uid")))
+            if record_id in seen:
+                raise ValueError("rng.moe 기록 ID가 중복됩니다.")
+            seen.add(record_id)
+            stamp = row.get("timestamp")
+            if type(stamp) is not int or not 10**12 <= stamp < 10**13:
+                raise ValueError("rng.moe 밀리초 시각이 올바르지 않습니다.")
+            instant = epoch + timedelta(milliseconds=stamp)
+            records.append({
+                "banner_type": category,
+                "banner_id": _digits(row["gacha"]),
+                "record_id": record_id,
+                "item_id": _digits(row["id"]),
+                "name": None,
+                "rank": _digits(row["rarity"]),
+                "time": instant.isoformat(timespec="milliseconds"),
+                "timestamp_ms": stamp,
+                "offset_minutes": 0,
+                "count": None,
+                "no": row["no"],
+                "manual": row["manual"],
+            })
+    return records
+
+
 def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
     """입력 전체가 선택과 일치할 때만 반환한다. 서버가 생략되면 검증 여부를 구분한다."""
     _text(server)
@@ -94,6 +162,20 @@ def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
     if not isinstance(data, dict) or game not in ("wuwa", "zzz"):
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
     _check_owner(data, server, uid)
+    if "data" in data:
+        if (game != "zzz" or data.get("game") != "zzz"
+                or type(data.get("version")) is not int or data["version"] != 1
+                or any(k in data for k in ("nap", "list", "pulls"))):
+            raise ValueError("지원하지 않는 rng.moe 백업 형식입니다.")
+        return {
+            "format": "rng.moe",
+            "game": game,
+            "server": server,
+            "uid": uid,
+            "lang": None,
+            "server_verified": True,
+            "records": _rng_records(data, server, uid),
+        }
     profile = data
     raw_page = False
     lang = None

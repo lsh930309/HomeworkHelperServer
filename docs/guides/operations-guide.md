@@ -146,16 +146,25 @@ service.log가 있다고 추측하지 않는다.
 
 ### 명조·젠존제 가챠 기록 파일 확인
 
-인증값·쿠키·조회 링크를 제외한 로컬 JSON을 지정한다. 명조는 `playerId`와 `pulls`,
-젠존제는 `nap` 프로필 또는 각 행에 `uid`가 있는 신호 검색 원본 페이지의 `list`를 사용한다.
-원본 페이지는 게임을 자동 식별할 수 없으므로 젠존제에서 나온 자료만 지정한다.
-`region_time_zone`은 UTC+8과의 차이로, `nap`의 `timezone`은 UTC와의 차이로 해석한다. 예시의 서버와
-파일명을 실제 대상에 맞게 바꾸고 UID는 실행 후 숨김 입력창에 입력한다.
+인증값·쿠키·조회 링크를 제외한 로컬 JSON을 지정한다. 입력 형식별로 다음 사항을 확인한다.
+
+- **명조 WuWa Tracker**의 `playerId`와 `pulls`를 읽는다. 행의 `group`과 `isSorted`는 그대로
+  보존하며 고유 기록 ID로 간주하지 않는다.
+- **젠존제 rng.moe** 백업(`game=zzz`, `version=1`)은 입력한 UID와 `bindUid`가 일치하는 프로필에서
+  `items`를 가진 저장소가 하나여야 한다. `--server`에는 그 저장소의 `region` 코드를 그대로 쓴다.
+  행의 `uid`는 기록 ID다. 계정 UID가 확인되지 않으면 자동으로 연결하지 않는다.
+  원본 배너 유형과 13자리 `timestamp`를 보존한다. 밀리초를 UTC로 표현하며 게임 표시 시각과의 일치는 별도 확인한다.
+- **젠존제 UIGF**의 `nap` 프로필은 `timezone`을 UTC와의 차이로 해석한다.
+  **신호 검색 원본 페이지**는 `list`의 각 행에 계정 `uid`가 필요하며 `region_time_zone`은 UTC+8과의
+  차이로 해석한다. 원본 페이지는 게임을 자동 식별할 수 없으므로 젠존제 자료만 지정한다.
+
+예시의 서버와 파일명을 실제 대상에 맞게 바꾸고 UID는 실행 후 숨김 입력창에 입력한다.
 비대화식 실행에서는 표준 입력 한 줄로 전달한다. UID를 명령행이나 파일명에 넣지 않는다.
 
 ```bash
 python tools/gacha_history_probe.py --game wuwa --server asia --file wuwa.json
 python tools/gacha_history_probe.py --game zzz --server asia --file zzz.json
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file rngmoe.json
 ```
 
 성공 시 종료 코드 0과 함께 선택 계정의 행 수(`record_count`)와 시간대·품목 ID·개별 배너 ID·

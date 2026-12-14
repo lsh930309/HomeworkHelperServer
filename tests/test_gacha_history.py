@@ -5,6 +5,7 @@ import subprocess
 import sys
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,105 @@ def signal(**changes):
         "item_id": "007", "rank_type": "3", "name": "합성품목",
         "time": "2026-12-01 12:30:00",
     }, **changes)
+
+
+def rng_signal(**changes):
+    return dict({
+        "uid": "1000000000000000001", "id": 1420, "timestamp": 1700000000123,
+        "gachaType": 4500, "gacha": 1234567, "rarity": 3, "no": 1,
+        "pity": 1, "result": 0, "manual": False,
+    }, **changes)
+
+
+def rng_backup(*rows, owner=123, region="asia"):
+    store = {"region": region, "items": {"4500": list(rows)}}
+    profile = {"id": 7, "bindUid": owner, "stores": {"1": {}, "8": store}}
+    return {"game": "zzz", "version": 1, "data": {"curProfileId": 7, "profiles": {"7": profile}}}
+
+
+def test_smoke_rng_backup():
+    data = rng_backup(rng_signal())
+    result = read_history(data, game="zzz", server="asia", uid="123")
+    assert result["uid"] == "123" and result["server_verified"] is True
+    row, = result["records"]
+    assert (row["record_id"], row["item_id"]) == ("1000000000000000001", "1420")
+    assert (row["banner_type"], row["banner_id"], row["rank"]) == ("4500", "1234567", "3")
+    assert row["timestamp_ms"] == 1700000000123 and row["offset_minutes"] == 0
+    assert datetime.fromisoformat(row["time"].replace("Z", "+00:00")) == datetime(
+        2023, 11, 14, 22, 13, 20, 123000, tzinfo=timezone.utc,
+    )
+    assert row["no"] == 1 and row["manual"] is False
+
+
+def test_rng_preserves_selected_profile_order_and_distinct_repeated_items():
+    data = rng_backup(rng_signal(id=1001), owner=321)
+    profiles = data["data"]["profiles"]
+    target = rng_backup(rng_signal(), rng_signal(uid="1000000000000000002", no=2))
+    profiles["9"] = target["data"]["profiles"]["7"]
+    profiles["9"]["id"] = 9
+    groups = profiles["9"]["stores"]["8"]["items"]
+    groups["3100"] = [rng_signal(uid="0000000000000000003", gachaType=3100)]
+    original = deepcopy(data)
+    result = read_history(data, game="zzz", server="asia", uid="123")
+    assert data == original
+    assert [(r["record_id"], r["item_id"], r["banner_type"]) for r in result["records"]] == [
+        ("1000000000000000001", "1420", "4500"),
+        ("1000000000000000002", "1420", "4500"),
+        ("0000000000000000003", "1420", "3100"),
+    ]
+
+
+@pytest.mark.parametrize("owner, uid, server", [
+    (None, "7", "asia"), (0, "7", "asia"), (123, "7", "asia"),
+    (123, "1000000000000000001", "asia"), (123, "123", "eu"),
+])
+def test_rng_uses_linked_account_and_region_only(owner, uid, server):
+    data = rng_backup(rng_signal(), owner=owner)
+    if owner is None:
+        del data["data"]["profiles"]["7"]["bindUid"]
+    with pytest.raises(ValueError):
+        read_history(data, game="zzz", server=server, uid=uid)
+
+
+@pytest.mark.parametrize("ambiguous", ["profile", "store"])
+def test_rng_rejects_ambiguous_profile_or_store(ambiguous):
+    data = rng_backup(rng_signal())
+    profiles = data["data"]["profiles"]
+    other = rng_backup(rng_signal(uid="1000000000000000002"))["data"]["profiles"]["7"]
+    if ambiguous == "profile":
+        profiles["9"] = dict(other, id=9)
+    else:
+        profiles["7"]["stores"]["9"] = other["stores"]["8"]
+    with pytest.raises(ValueError):
+        read_history(data, game="zzz", server="asia", uid="123")
+
+
+@pytest.mark.parametrize("changes", [
+    {"uid": 1000000000000000002}, {"gachaType": 3100}, {"timestamp": 1700000000}, {"id": None},
+])
+def test_rng_rejects_invalid_row_even_after_a_valid_row(changes):
+    row = rng_signal(uid="1000000000000000002", no=2)
+    row.update(changes)
+    with pytest.raises(ValueError):
+        read_history(rng_backup(rng_signal(), row), game="zzz", server="asia", uid="123")
+
+
+def test_rng_rejects_duplicate_record_id_across_types():
+    data = rng_backup(rng_signal())
+    groups = data["data"]["profiles"]["7"]["stores"]["8"]["items"]
+    groups["3100"] = [rng_signal(gachaType=3100)]
+    with pytest.raises(ValueError):
+        read_history(data, game="zzz", server="asia", uid="123")
+
+
+@pytest.mark.parametrize("change", [
+    {"version": 2}, {"game": "hsr"}, {"nap": [{"uid": "123", "list": [signal()]}]},
+])
+def test_rng_rejects_unconfirmed_or_mixed_formats(change):
+    data = rng_backup(rng_signal())
+    data.update(change)
+    with pytest.raises(ValueError):
+        read_history(data, game="zzz", server="asia", uid="123")
 
 
 def test_smoke_wuwa():
@@ -151,6 +251,23 @@ def test_wuwa_unknown_item_markers_retain_each_pull():
     assert [r["item_id"] for r in result["records"]] == [None, None, None, None, "00101"]
 
 
+def test_wuwa_preserves_group_and_sort_flag_without_inferring_record_ids():
+    rows = [pull(group=n, isSorted=False) for n in reversed(range(10))]
+    rows += [pull(group=0, isSorted=True), pull()]
+    result = read_history({"playerId": "001", "pulls": rows}, game="wuwa", server="asia", uid="001")
+    records = result["records"]
+    assert [r["group"] for r in records] == [9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, None]
+    assert [r["is_sorted"] for r in records] == [False] * 10 + [True, None]
+    assert all(r["record_id"] is None for r in records)
+
+
+@pytest.mark.parametrize("changes", [{"group": False}, {"isSorted": 1}])
+def test_wuwa_rejects_wrong_group_or_sort_types(changes):
+    data = {"playerId": "001", "pulls": [pull(**changes)]}
+    with pytest.raises(ValueError):
+        read_history(data, game="wuwa", server="asia", uid="001")
+
+
 def test_zzz_zero_zone_is_relative_on_raw_page_and_absolute_in_uigf():
     page = {"list": [signal(uid="001")], "region_time_zone": 0}
     profile = {"uid": "001", "timezone": 0, "list": [signal()]}
@@ -190,14 +307,18 @@ def test_zzz_page_boundaries_preserve_input_order(sizes):
     assert records[-1]["banner_id"] is None
 
 
-@pytest.mark.parametrize("game, data, uid, status", [
-    ("wuwa", {"playerId": "001", "pulls": [pull(), pull(resourceId=0), pull(resourceId=-1)]}, "001", 0),
-    ("zzz", {"nap": [{"uid": "001", "list": [signal(item_id="A07", gacha_id="B05")]}]}, "001", 0),
-    ("wuwa", {"playerId": "001", "pulls": [pull()]}, "002", 2),
-    ("zzz", '{"private-example":', "001", 2),
-    ("wuwa", '{"playerId":"002","playerId":"001","pulls":[]}', "001", 2),
+@pytest.mark.parametrize("game, data, uid, expected", [
+    ("wuwa", {"playerId": "001", "pulls": [pull(), pull(resourceId=0), pull(resourceId=-1)]},
+     "001", (False, 3, 0, 3, 3, 2)),
+    ("zzz", {"nap": [{"uid": "001", "list": [signal(item_id="A07", gacha_id="B05")]}]},
+     "001", (False, 1, 1, 0, 0, 0)),
+    ("zzz", rng_backup(rng_signal()), "123", (True, 1, 0, 0, 0, 0)),
+    ("zzz", rng_backup(rng_signal()), "999", None),
+    ("wuwa", {"playerId": "001", "pulls": [pull()]}, "002", None),
+    ("zzz", '{"private-example":', "001", None),
+    ("wuwa", '{"playerId":"002","playerId":"001","pulls":[]}', "001", None),
 ])
-def test_file_probe_never_claims_automation_or_prints_private_data(tmp_path, game, data, uid, status):
+def test_file_probe_never_claims_automation_or_prints_private_data(tmp_path, game, data, uid, expected):
     script = Path(__file__).resolve().parents[1] / "tools" / "gacha_history_probe.py"
     path = tmp_path / "private-example.json"
     content = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
@@ -206,18 +327,20 @@ def test_file_probe_never_claims_automation_or_prints_private_data(tmp_path, gam
         [sys.executable, "-X", "utf8", str(script), "--game", game, "--server", "asia", "--file", str(path)],
         input=uid + "\n", capture_output=True, encoding="utf-8", cwd=tmp_path, timeout=5,
     )
-    for value in ("private-example", "합성품목", "001", uid, "asia", "A07", "B05", str(tmp_path)):
+    for value in ("private-example", "합성품목", "001", "123", uid, "asia", "A07", "B05",
+                  "1000000000000000001", "1700000000123", "1420", "1234567", str(tmp_path)):
         assert value not in result.stdout + result.stderr
-    assert result.returncode == status
-    if status == 2:
+    if expected is None:
+        assert result.returncode == 2
         assert not result.stdout
         assert result.stderr.strip() == "입력을 확인할 수 없습니다."
     else:
+        assert result.returncode == 0
         assert not result.stderr
         summary = json.loads(result.stdout)
         assert (summary["source"], summary["automation"]) == ("file", "unverified")
-        assert summary["server_verified"] is False
+        assert summary["server_verified"] is expected[0]
         assert (
             summary["record_count"], summary["missing_timezone"], summary["missing_record_id"],
             summary["missing_banner_id"], summary["missing_item_id"],
-        ) == ((3, 0, 3, 3, 2) if game == "wuwa" else (1, 1, 0, 0, 0))
+        ) == expected[1:]
