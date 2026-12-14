@@ -2,6 +2,7 @@
 
 링크는 사용자가 게임 안에서 기록 화면을 열 때 로그에 기록된다. 실행 전부터 남아 있던
 줄은 다른 실행의 링크일 수 있으므로 실행마다 파일 끝을 기준점으로 잡고 그 뒤만 읽는다.
+게임은 `Client.log`를 바이트 단위로 난독화해 저장하므로 읽은 바이트를 메모리에서만 복호한다.
 링크·경로·예외 내용은 로그에 남기지 않는다.
 """
 from __future__ import annotations
@@ -19,6 +20,11 @@ _LOGS = (
     Path("Client/Binaries/Win64/ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebView/debug.log"),
 )
 _MAX_LEVELS = 5
+# 게임이 난독화해 저장하는 로그의 파일 이름. 나머지 로그는 평문이다.
+_OBFUSCATED = _LOGS[0].name
+# 저장된 바이트의 최하위 비트에 따라 0xA5 또는 0xEF와 XOR하면 평문이 된다. 위치와 무관하고
+# 길이를 바꾸지 않으므로 읽은 위치(원시 바이트 오프셋)는 복호 전후가 같다.
+_PLAIN = bytes(b ^ (0xA5 if b & 1 else 0xEF) for b in range(256))
 # read_wuwa_history가 받는 문자만 이어 붙여 줄 안의 다른 내용이 링크에 섞이지 않게 한다.
 _LINK = re.compile(re.escape(_PAGE.encode("ascii")) + rb"[A-Za-z0-9._~=&-]*")
 
@@ -85,6 +91,8 @@ class WuwaLogTail:
             if baseline:
                 self._offsets[path] = start
                 continue
+            if path.name == _OBFUSCATED:
+                data = data.translate(_PLAIN)
             end = data.rfind(b"\n") + 1
             self._offsets[path] = start + end
             links = _LINK.findall(data[:end])

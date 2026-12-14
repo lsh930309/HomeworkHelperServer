@@ -32,15 +32,31 @@ def readable(monkeypatch):
     monkeypatch.setattr(wuwa_log, READER, ORIGINAL_READ)
 
 
+# 복호표는 저장 바이트의 최하위 비트로 상수를 고르므로 자기역원이 아니다(평문의 홀짝이 뒤집힌다).
+# 게임이 저장하는 형태는 복호표의 역표로 만든다.
+OBFUSCATE = bytes(wuwa_log._PLAIN.index(plain) for plain in range(256))
+
+
+def stored(path, text):
+    """게임이 이 로그 파일에 저장하는 바이트. Client.log만 난독화되고 나머지는 평문이다."""
+    data = text.encode("utf-8")
+    return data.translate(OBFUSCATE) if path.name == "Client.log" else data
+
+
 def make(path, text=""):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(stored(path, text))
     return path
 
 
 def append(path, text):
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(text)
+    with path.open("ab") as handle:
+        handle.write(stored(path, text))
+
+
+def append_raw(path, data):
+    with path.open("ab") as handle:
+        handle.write(data)
 
 
 def game(tmp_path, *files):
@@ -139,7 +155,7 @@ def test_truncated_file_is_read_from_the_start(tmp_path, readable):
     path = make(tmp_path / "Client.log", "x" * 4096 + "\n")
     tail = Tail()
     assert tail.latest((path,), "run") is None
-    path.write_text(line("ROTATED"), encoding="utf-8")
+    path.write_bytes(stored(path, line("ROTATED")))
     assert tail.latest((path,), "run") == link("ROTATED")
 
 
@@ -194,3 +210,51 @@ def test_file_unreadable_on_first_poll_starts_from_its_end_later(tmp_path, monke
     assert tail.latest((path,), "run") is None
     append(path, line("AFTER"))
     assert tail.latest((path,), "run") == link("AFTER")
+
+
+def test_obfuscation_table_matches_the_stored_newline():
+    # 평문 줄바꿈 0x0A는 0xAF로 저장되므로 원시 바이트에서 줄 경계를 찾으면 안 된다.
+    assert sorted(wuwa_log._PLAIN) == list(range(256))
+    assert b"\n".translate(OBFUSCATE) == b"\xaf"
+    assert b"\xaf".translate(wuwa_log._PLAIN) == b"\n"
+
+
+def test_obfuscated_client_log_yields_new_link_after_the_baseline(tmp_path, readable):
+    path = make(tmp_path / "Client.log", "\ufeffLog file open\n" + line("OLD"))
+    assert b"\n" not in path.read_bytes() and _PAGE.encode() not in path.read_bytes()
+    tail = Tail()
+    assert tail.latest((path,), "run") is None
+    append(path, line("NEW"))
+    assert tail.latest((path,), "run") == link("NEW")
+
+
+def test_obfuscated_line_waits_until_its_newline_is_stored(tmp_path, readable):
+    path = make(tmp_path / "Client.log")
+    tail = Tail()
+    assert tail.latest((path,), "run") is None
+    # "名"(E5 90 8D)의 E5는 0x0A로 저장된다. 저장 바이트의 0x0A를 줄 경계로 보지 않는다.
+    whole = "名 " + line("PENDING")
+    assert b"\n" in stored(path, whole[:-1])
+    append(path, whole[:-1])
+    assert tail.latest((path,), "run") is None
+    append(path, whole[-1:])
+    assert tail.latest((path,), "run") == link("PENDING")
+
+
+def test_plain_webview_log_is_read_without_decoding(tmp_path, readable):
+    path = make(tmp_path / "debug.log", line("OLD"))
+    assert _PAGE.encode() in path.read_bytes()
+    tail = Tail()
+    assert tail.latest((path,), "run") is None
+    append(path, line("WEBVIEW"))
+    assert tail.latest((path,), "run") == link("WEBVIEW")
+
+
+def test_plain_link_bytes_in_client_log_are_not_used(tmp_path, readable):
+    # 게임은 Client.log를 항상 난독화해 저장하므로 평문 그대로 들어간 링크는 복호하면 깨진다.
+    # 이런 바이트는 게임이 쓴 링크가 아니므로 조회하지 않는 것이 의도한 동작이다.
+    path = make(tmp_path / "Client.log")
+    tail = Tail()
+    assert tail.latest((path,), "run") is None
+    append_raw(path, line("RAW").encode("utf-8"))
+    assert tail.latest((path,), "run") is None
