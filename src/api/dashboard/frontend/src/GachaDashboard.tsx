@@ -1,4 +1,5 @@
 import React from 'react';
+import { gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, periodRange, summarize,
   type GachaAccount, type GachaFilters, type GachaPeriod, type Milestone, type Pull,
@@ -21,7 +22,18 @@ const grade = (label: string) => {
   return 'unknown';
 };
 
-function BannerArt({ index }: { index: number }) {
+function Portrait({ game, row, children }: { game: string; row: Pull; children?: React.ReactNode }) {
+  const src = itemArt(game, row.item_id);
+  return src ? <img key={src} className="portrait" src={src} alt="" loading="lazy" decoding="async"/> : children;
+}
+
+function BannerArt({ game, row, index }: { game: string; row?: Pull; index: number }) {
+  const hero = row && itemArt(game, row.item_id, 'hero');
+  const src = hero ?? (row && itemArt(game, row.item_id));
+  if (src) return <span className={'vista artwork ' + (hero ? 'illustration' : 'icon')} aria-hidden="true">
+    <img key={src} src={src} alt="" decoding="async"/>
+  </span>;
+
   const color = 'gacha-color-' + index;
   const fog = 'gacha-fog-' + index;
   const fill = 'url(#' + color + ')';
@@ -107,8 +119,13 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
           </svg>가챠 기록
         </h1>
         <div className="games" role="group" aria-label="게임">
-          {games.map(game => <button key={game} aria-pressed={account.game === game}
-            onClick={() => { if (game !== account.game) select({ account: preferred(game), period: 'all' }); }}>{gameNames[game]}</button>)}
+          {games.map(game => {
+            const logo = gameLogo(game);
+            return <button key={game} aria-pressed={account.game === game}
+              onClick={() => { if (game !== account.game) select({ account: preferred(game), period: 'all' }); }}>
+              {logo && <img className={'game-logo ' + game} src={logo} alt=""/>}{gameNames[game]}
+            </button>;
+          })}
         </div>
         <div className="owner">
           <label>계정 <select value={accounts.indexOf(account)} onChange={e => select({ account: accounts[Number(e.target.value)], period: 'all' })}>
@@ -127,7 +144,7 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
 }
 
 function Journey({ account, initialPeriod }: { account: GachaAccount; initialPeriod: GachaPeriod }) {
-  const { rows, banners, ranks, milestones } = React.useMemo(() => buildHistory(account), [account]);
+  const { rows, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
   const [filters, setFilters] = React.useState<GachaFilters>({ ...all, period: initialPeriod });
   const [page, setPage] = React.useState(0);
   const [selected, setSelected] = React.useState<Milestone | null>(null);
@@ -177,14 +194,15 @@ function Journey({ account, initialPeriod }: { account: GachaAccount; initialPer
       <div className="cards" role="group" aria-label="배너 선택">
         {banners.map((b, index) => {
           const active = b === banner;
+          const shown = b.latest ?? rows.find(row => row.pool === b.key);
           return <button key={b.key} className={'pool-card c' + index % 3}
             aria-pressed={active} onClick={() => update({ pool: active ? '' : b.key })}>
-            <BannerArt index={index}/>
+            <BannerArt game={account.game} row={shown} index={index}/>
             <span className="cardTitle">{b.label}</span>
             <span className="after">
               {b.after === null || !b.latest ? <>
                 <strong className="unavailable">확인 불가</strong>
-                {b.latest && <span>{item(b.latest)} · {day(b.latest)}</span>}
+                {shown && <span>{b.latest ? '최고 등급' : '최근 획득'} · {item(shown)} · {day(shown)}</span>}
                 <span>{b.reason}</span>
               </> : <>
                 <strong>{count(b.after)}<em>건</em></strong>
@@ -210,12 +228,13 @@ function Journey({ account, initialPeriod }: { account: GachaAccount; initialPer
         {hits.length ? <div className="trail" key={filters.pool} role="group" aria-label="최고 등급 획득 내역">
           {hits.map(hit => <button className={'stop ' + theme(hit.row.pool)} key={hit.row.index}
             aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit)}>
-            <span className="gem" aria-hidden="true">✦</span>
+            <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
             <span className="stamp"><b>{item(hit.row)}</b><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
             <small>{hit.row.poolLabel}</small>
           </button>)}
         </div> : <p className="blank">저장된 기록에서 확인할 수 있는 최고 등급 획득이 없습니다.</p>}
         {selected && <div className="detail">
+          <Portrait game={account.game} row={selected.row}/>
           <div role="status">
             <b>{selected.previous && day(selected.previous) + ' 획득 직후부터 '}
               {stamp(selected.row.time)} · {item(selected.row)}</b>
@@ -264,7 +283,9 @@ function Journey({ account, initialPeriod }: { account: GachaAccount; initialPer
         <thead><tr><th>품목</th><th>등급</th><th>배너 유형</th><th>품목 ID</th><th>획득 시각 ↓</th><th>묶음 순번</th></tr></thead>
         <tbody>{results.slice(page * pageSize, (page + 1) * pageSize).map(r =>
           <tr key={r.index} tabIndex={-1} id={'gacha-row-' + r.index}>
-            <td className={'piece ' + grade(r.rankLabel)}><i aria-hidden="true"/>{item(r)}</td>
+            <td className={'piece ' + grade(r.rankLabel)}>
+              <span><Portrait game={account.game} row={r}><i aria-hidden="true"/></Portrait>{item(r)}</span>
+            </td>
             <td className={'badge ' + grade(r.rankLabel)}>{r.rankLabel}</td>
             <td className={'banner ' + theme(r.pool)}>{r.poolLabel}</td>
             <td className="id">{r.item_id ?? '—'}</td>

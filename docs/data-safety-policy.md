@@ -100,6 +100,22 @@ UID는 4자리를 초과하는 숫자 계정만 끝 네 자리를 보인다. 같
 이름이 없는 품목은 문자열 ID로 찾을 수 있다. 저장된 건수는 게임에서 누락 없이 기록한 횟수나
 천장까지 남은 횟수를 보장하지 않는다.
 
+게임 선택 버튼에는 로고나 앱 아이콘을 표시한다. 배너 카드의 대표 그림은 해당 유형에서
+가장 최근에 획득한 최고 등급 품목이며, 이를 확인할 수 없으면 최근 획득품을 쓴다.
+여러 회차를 묶어 보여 주므로 대표 그림이나 도감으로 당시 이벤트나 픽업 여부를 판단할 수 없다.
+
+대시보드에는 명조·젠레스 존 제로의 공개 도감 스냅샷과 스타레일 도감 일부를 포함한다.
+게임과 품목 ID가 모두 일치하는 그림만 사용하며, 일러스트가 없으면 품목 아이콘을,
+그림이 없으면 기본 문양을 표시한다. 젠레스 존 제로 기록에 이름이 없고 도감에 그림과
+한국어 이름이 있으면 화면과 검색에 그 이름을 쓴다. 원본 DB는 변경하지 않으며 실행 중
+이미지나 이름을 가져오기 위해 외부 사이트에 요청하지 않는다.
+
+| 게임 | 로고·이미지 권리자 | 자료 출처 |
+|---|---|---|
+| 명조 | KURO GAMES | [공식 로고](https://wutheringwaves.kurogames.com/kr/main/) · [Encore.moe](https://encore.moe/?lang=ko)의 `RoleHeadIcon`, `Icon`, `FormationRoleCard` |
+| 젠레스 존 제로 | HoYoverse | [앱 아이콘](https://zenless.hoyoverse.com/favicon.ico) · [Starward 한국어 이름·공식 아이콘](https://starward-static.scighost.com/metadata/v1/zzz/ZZZGachaInfo.nap_global.ko-kr.json) · [Enka.Network 에이전트 일러스트·W-엔진](https://github.com/EnkaNetwork/API-docs/blob/master/docs/zzz/api.md) · [Nanoka 도감](https://zzz.nanoka.cc/) 및 [방부 목록](https://zzz.nanoka.cc/bangboo) |
+| 붕괴 스타레일 | HoYoverse | [앱 아이콘](https://hsr.hoyoverse.com/favicon.png) · [StarRailRes](https://github.com/Mar-7th/StarRailRes)의 아이콘과 미리보기 이미지 |
+
 ### 백업 파일 가져오기
 
 로컬 `POST /api/gacha-history/preview`는 선택한 프로필에 대해 게임·서버·UID와 UTC 기간,
