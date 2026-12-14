@@ -1,7 +1,7 @@
 """호스트에서 허용한 대상의 가챠 기록을 한 번 조회해 로컬 API에 전달한다."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import logging
 
 from src.api.runtime_config import resolve_local_api_base_url
@@ -31,15 +31,19 @@ def request_history(path: str, payload: dict | None = None) -> dict:
 
 
 def collect_gacha_history(
-    *, process_id: str, game: str, server: str, uid: str, is_current: Callable[[], bool],
-    log_tail: WuwaLogTail | None = None, game_paths: tuple[str | None, ...] = (),
+    *, game: str, server: str, uid: str, is_current: Callable[[], bool], process_id: str | None = None,
+    log_tail: WuwaLogTail | None = None, game_paths: Mapping[str, tuple[str | None, ...]] | None = None,
 ) -> None:
-    """한 번 확정한 대상만 사용하고 폐기된 작업의 응답은 반영하지 않는다."""
+    """한 번 확정한 대상만 사용하고 폐기된 작업의 응답은 반영하지 않는다.
+
+    젠존제는 `process_id`로 저장한다. 명조는 `game_paths`(등록 프로세스 ID → 탐색 경로) 중
+    호스트가 확인한 실행 중 프로세스를 고른다.
+    """
     if not is_current():
         return
     if game == "wuwa":
-        if log_tail is not None:
-            _collect_wuwa(process_id, server, uid, is_current, log_tail, game_paths)
+        if log_tail is not None and game_paths:
+            _collect_wuwa(server, uid, is_current, log_tail, game_paths)
         return
     if game != "zzz":
         return
@@ -66,8 +70,8 @@ def collect_gacha_history(
 
 
 def _collect_wuwa(
-    process_id: str, server: str, uid: str, is_current: Callable[[], bool],
-    log_tail: WuwaLogTail, game_paths: tuple[str | None, ...],
+    server: str, uid: str, is_current: Callable[[], bool],
+    log_tail: WuwaLogTail, game_paths: Mapping[str, tuple[str | None, ...]],
 ) -> None:
     """이번 실행의 로그에 새로 기록된 링크가 있을 때만 조회한다. 링크는 메모리에서만 쓴다."""
     try:
@@ -75,14 +79,16 @@ def _collect_wuwa(
 
         path = "/api/gacha-history/active/wuwa"
         active = request_history(path)
-        if (not active or (active.get("process_id"), active.get("server"), active.get("uid")) != (process_id, server, uid)
+        # 실행 중인 프로세스가 일정에 묶인 명조 등록 중 하나일 때만 그 프로세스의 경로로 로그를 찾는다.
+        paths = game_paths.get(active.get("process_id")) if active else None
+        if (paths is None or (active.get("server"), active.get("uid")) != (server, uid)
                 or not _same_process(active["runtime_token"])):
             return
 
         def current() -> bool:
             return is_current() and request_history(path) == active and _same_process(active["runtime_token"])
 
-        files = next((found for found in map(find_log_files, game_paths) if found), ())
+        files = next((found for found in map(find_log_files, paths) if found), ())
         link = log_tail.latest(files, active["runtime_token"])
         if link is None:
             return

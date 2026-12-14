@@ -407,7 +407,8 @@ def scheduler(monkeypatch, hoyo):
     jobs, writes = [], []
     now = SimpleNamespace(value=1000.0)
     manager = SimpleNamespace(
-        managed_processes=[SimpleNamespace(id="zen", user_preset_id="zenless_zone_zero")],
+        managed_processes=[SimpleNamespace(id="zen", user_preset_id="zenless_zone_zero",
+                                          monitoring_path="C:/합성/ZenlessZoneZero.exe", launch_path=None)],
         global_settings=SimpleNamespace(gacha_history_targets={}),
     )
 
@@ -579,11 +580,11 @@ def wuwa_link(*, uid=WUWA["uid"], server="asia", record="PRIVATE_LOG_RECORD"):
             f"&gacha_id=2&gacha_type=3&svr_area=global&record_id={record}&resources_id=1&platform=PC")
 
 
-def open_wuwa_session(session_id=1, token=WUWA_TOKEN, start=100):
+def open_wuwa_session(session_id=1, token=WUWA_TOKEN, start=100, process_id="wave"):
     from src.data import database, models
 
     with database.SessionLocal.begin() as db:
-        db.add(models.ProcessSession(id=session_id, process_id="wave", start_timestamp=start,
+        db.add(models.ProcessSession(id=session_id, process_id=process_id, start_timestamp=start,
                                      session_status="open", session_owner="process_monitor",
                                      lease_token=token))
 
@@ -639,10 +640,10 @@ def wuwa_auto(client, monkeypatch):
     monkeypatch.setattr(wuwa_history.psutil, "Process", process)
     monkeypatch.setattr(requests.Session, "post", post)
 
-    def run(is_current=lambda: True):
+    def run(is_current=lambda: True, game_paths=None):
         gacha_collection.collect_gacha_history(
-            process_id="wave", game="wuwa", **WUWA_TARGET, is_current=is_current,
-            log_tail=wuwa_log.WuwaLogTail(), game_paths=(None, "C:/없음", "C:/합성/명조"),
+            game="wuwa", **WUWA_TARGET, is_current=is_current, log_tail=wuwa_log.WuwaLogTail(),
+            game_paths=game_paths or {"wave": (None, "C:/없음", "C:/합성/명조")},
         )
 
     state.run = run
@@ -665,6 +666,31 @@ def test_wuwa_log_link_is_collected_once_and_repeated_link_adds_nothing(client, 
     assert s.inserted == [10, 0]
     assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
     assert "PRIVATE_LOG_RECORD" not in caplog.text + str(records(client, WUWA))
+
+
+@pytest.mark.parametrize("active", ["second", "first", "unregistered"])
+def test_wuwa_collects_from_whichever_registered_process_is_running(client, wuwa_auto, active):
+    """명조 등록이 둘이면 실행 중인 등록의 경로로만 찾고, 일정에 없는 실행은 조회하지 않는다."""
+    from src.data import database, models
+
+    s = wuwa_auto
+    with database.SessionLocal.begin() as db:
+        db.add(models.Process(id="wave2", name="합성2", user_preset_id="wuwa"))
+    running = "wave" if active == "first" else "wave2"
+    open_wuwa_session(token=f"fixture:{running}:3:100.000000", process_id=running)
+    paths = {"wave": ("C:/합성/명조",), "wave2": ("C:/다른/명조",)}
+    if active == "second":
+        paths = {"wave": ("C:/다른/명조",), "wave2": (None, "C:/합성/명조")}
+    elif active == "unregistered":
+        paths = {"wave": paths["wave"]}
+    s.run(game_paths=paths)
+    if active == "unregistered":
+        assert not s.posts and not s.calls and not s.paths
+        assert records(client, WUWA) == []
+        return
+    assert set(s.paths) == {(Path("C:/합성/명조") / "Client.log",)}
+    assert len(s.posts) == 1 and s.posts[0]["process_id"] == running
+    assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
 
 
 @pytest.mark.parametrize("case", [

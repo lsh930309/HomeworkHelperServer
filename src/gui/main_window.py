@@ -906,14 +906,22 @@ class MainWindow(QMainWindow):
             return
         manager = self.data_manager
         schedules = self._gacha_schedules
+
+        def registered_paths(preset: str) -> dict:
+            return {p.id: (p.monitoring_path, p.launch_path)
+                    for p in manager.managed_processes if p.user_preset_id == preset}
+
         for game, preset in GACHA_HISTORY_PRESETS.items():
             target = manager.global_settings.gacha_history_targets.get(game) or {}
-            process = next((p for p in manager.managed_processes if p.user_preset_id == preset), None)
+            registered = registered_paths(preset)
             server, uid = target.get("server"), target.get("uid")
-            if process is None or not server or not uid:
+            if not registered or not server or not uid:
                 schedules.pop(game, None)
                 continue
-            owner = (process.id, server, uid)
+            # 젠존제는 실행 없이 첫 등록 프로세스로 조회한다. 명조는 등록 전체(ID·경로)를 일정에 묶고
+            # 그중 실제로 실행 중인 프로세스를 수집 작업이 고른다.
+            identity = next(iter(registered)) if game == "zzz" else registered
+            owner = (identity, server, uid)
             previous = schedules.get(game)
             now = time.monotonic()
             if game == "zzz":
@@ -931,21 +939,21 @@ class MainWindow(QMainWindow):
             schedules[game] = schedule
 
             def is_current(game=game, preset=preset, schedule=schedule) -> bool:
-                process_id, server, uid, _ = schedule
+                identity, server, uid, _ = schedule
+                registered = registered_paths(preset)
                 return (
                     not self._lifecycle_shutdown_event.is_set()
                     and not self._shutting_down and not self._beholder_restore_runtime_suspended
                     and self._gacha_schedules.get(game) is schedule
                     and manager.global_settings.gacha_history_targets.get(game) == {"server": server, "uid": uid}
-                    and any(p.id == process_id and p.user_preset_id == preset for p in manager.managed_processes)
+                    and (identity in registered if game == "zzz" else registered == identity)
                 )
 
-            extra = {} if game == "zzz" else {
-                "log_tail": self._wuwa_log_tail,
-                "game_paths": (process.monitoring_path, process.launch_path),
+            extra = {"process_id": identity} if game == "zzz" else {
+                "log_tail": self._wuwa_log_tail, "game_paths": identity,
             }
             if self._submit_telemetry(
-                "gacha_" + game, collect_gacha_history, process_id=process.id,
+                "gacha_" + game, collect_gacha_history,
                 game=game, server=server, uid=uid, is_current=is_current, **extra,
             ) is None:
                 schedules.pop(game, None)
