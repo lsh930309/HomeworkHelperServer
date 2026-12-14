@@ -139,6 +139,7 @@ class GlobalSettings(Base):
     # Remote server mode
     remote_server_mode_enabled = Column(Boolean, default=False)
     media_auto_bgm = Column(Boolean, nullable=False, default=DEFAULT_MEDIA_AUTO_BGM)
+    gacha_history_targets = Column(JSON, nullable=False, default=dict, server_default="{}")
 
 
 class ProcessSession(Base):

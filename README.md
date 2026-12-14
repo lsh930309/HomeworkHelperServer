@@ -11,7 +11,7 @@ Windows 게임 PC와 Mac을 연결하는 개인용 보조 앱입니다.
 flowchart LR
     Mac["💻 Mac 클라이언트"] -->|"로그인 후 앱 기능"| Host["🖥️ Windows 호스트"]
     Host --> Games["🎮 게임 실행·종료"]
-    Host --> Data["📊 이용 기록·게임 자원"]
+    Host --> Data["📊 이용 기록·게임 자원·가챠 기록"]
     Host --> Sidebar["🎛️ 사이드바"]
     Sidebar --> Capture["📷 스크린샷·갤러리"]
     Sidebar --> OBS["🎬 OBS 녹화·파일 보기"]
@@ -32,6 +32,7 @@ flowchart LR
 | 🎵 Spotify BGM·게임 소리 자동 전환 | Windows 사이드바의 미디어 센터 |
 | ⏱️ 이용 시간·기록 확인 | 호스트 앱 · 대시보드 |
 | 📚 명조·젠존제·스타레일 가챠 백업 미리보기와 가져오기 | [호스트 소스의 명령줄 도구](docs/guides/operations-guide.md#가챠-백업-미리보기와-가져오기) |
+| 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 링크로 한 번 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |
 | ⚡ 게임 자원·회복 시간 확인 | Windows 메인 창 · 사이드바 · Mac 클라이언트 |
 | 📷 촬영·갤러리·음량·녹화 | Windows 사이드바 |
 | 🌙 원격 부팅·Moonlight 연결 | Mac 클라이언트 |
@@ -82,7 +83,7 @@ Spotify가 꺼져 있으면 한 번 실행을 요청하고 연결 준비 뒤 BGM
 
 - **GUI·Windows 제어:** PySide6 6.11.1, pywin32, psutil, pycaw, winshell, PyWinRT.
 - **API·데이터:** FastAPI, uvicorn, SQLAlchemy, pydantic, requests, jsonschema.
-- **촬영·OBS·게임 연동:** mss, Pillow, websocket-client, genshin, pycryptodome.
+- **촬영·OBS·게임 연동:** mss, Pillow, websocket-client, genshin 1.7.26 이상, pycryptodome.
 
 ### 기능별 외부 프로그램
 

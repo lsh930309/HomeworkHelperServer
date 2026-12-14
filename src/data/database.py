@@ -153,6 +153,7 @@ def auto_migrate_database(*, strict: bool = False):
         # Remote server mode
         ("global_settings", "remote_server_mode_enabled", "INTEGER", "0"),
         ("global_settings", "media_auto_bgm", "INTEGER NOT NULL", "0"),
+        ("global_settings", "gacha_history_targets", "JSON NOT NULL", "'{}'"),
         # Beholder incident UX / resolution metadata
         ("beholder_incidents", "user_title", "TEXT", None),
         ("beholder_incidents", "user_summary", "TEXT", None),

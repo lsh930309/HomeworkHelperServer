@@ -1,4 +1,4 @@
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from typing import List, Optional
 from src.data.data_models import DEFAULT_MEDIA_AUTO_BGM
 from src.utils.resource_tracking import resource_base_percentage, resource_definition
@@ -154,6 +154,7 @@ class GlobalSettingsSchema(BaseModel):
     # Remote server mode
     remote_server_mode_enabled: bool = False
     media_auto_bgm: bool = DEFAULT_MEDIA_AUTO_BGM
+    gacha_history_targets: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class ProcessSessionCreate(BaseModel):

@@ -14,7 +14,7 @@
 | `tools/windows_session_probe.py` | 일회성 InteractiveToken에서 비활성 데스크톱 관찰 또는 설치에 필요한 OBS 정상 종료. SYSTEM 토큰 복제·강제 종료 없음 |
 | `tools/windows_media_probe.py` | 설치 전 미디어·음량·포커스 검수와 격리된 실제 사이드바 렌더링. 운영 DB는 표시 필드만 읽고 조작은 명시한 시나리오만 수행 |
 | `tools/ssh_host_testbench.py` | 설치 패키지 shadow copy의 격리 API 시험. 운영 설치·서비스·전원·게임 시험에 사용하지 않음 |
-| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단, [가져올 기록 미리보기와 확인 후 병합](#가챠-백업-미리보기와-가져오기) |
+| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단과 [가져오기](#가챠-백업-미리보기와-가져오기), [젠존제·명조 수집 설정과 조회](#가챠-수집-대상-설정과-조회) |
 | `tools/wuwa_resource_testbench.py` | 명조 글로벌 아시아 런처 인증을 호스트 안에서만 사용해 일반·초과 자원 필드를 1회 읽고 허용한 수치·상태만 출력 |
 | `tools/verify_remote_controller.py`, `tools/smoke_*.py` | 기존 원격 계약 자동 검증. 변경 범위에 필요한 검사만 선택 |
 | `tools/diagnose_button.py` | 명시적으로 요청된 Windows 입력 이벤트 조사. 일반 진단에서 자동 실행하지 않음 |
@@ -204,6 +204,43 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
 - 보류, 충돌, 연결 오류 등으로 반영을 확인할 수 없으면 종료 코드 2를 반환한다.
   연결이 끊긴 경우 같은 파일을 다시 미리 보고 [저장 및 복원 규칙](../data-safety-policy.md#가챠-기록의-저장과-복원)에
   따라 신규·중복 건수를 확인한다. 가져온 기록을 외부 사이트에 업로드하지 않는다.
+
+### 가챠 수집 대상 설정과 조회
+
+Windows 호스트 앱과 로컬 API가 실행 중인 PC에서 해당 게임을 프리셋으로 등록한다.
+게임별로 수집할 캐릭터를 한 번 지정한다. [수집과 복원 규칙](../data-safety-policy.md#가챠-수집-대상과-갱신)에
+따라 호스트를 다시 켜도 선택이 유지된다. 스타레일은 위의 백업 가져오기를 사용한다.
+
+```bash
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --enable-auto
+python tools/gacha_history_probe.py --game wuwa --server asia --enable-auto
+```
+
+원하는 게임의 명령만 실행한다. 예시의 서버 코드를 실제 서버에 맞게 바꾸고 숨김 입력창에
+UID를 입력한 뒤 `활성화`로 확인한다. 다른 캐릭터로 변경할 때도 같은 명령을 쓴다.
+출력의 `enabled`는 해당 게임의 수집 허용 여부를 나타낸다. 이력 조회의 성공 여부는 별도로 확인한다.
+
+- **젠존제**는 기존 HoYoLAB에 연결된 캐릭터의 서버 코드를 지정한다. 호스트에서 게임이
+  꺼져 있어도 자동으로 갱신한다. 이전에 가져온 이력과 합치려면 같은 서버 코드와 UID를 쓴다.
+- **명조 글로벌 PC판**은 아시아(`asia`), 동남아시아(`sea`), 홍콩·마카오·대만(`hmt`)을 지원한다.
+  게임에서 직접 기록 화면을 열고 아래 명령을 실행한 뒤 본인의 현재 기록 링크를 숨김
+  입력창에 전달한다. 비대화식 실행은 표준 입력 한 줄을 읽는다. 링크를 명령행 인수나
+  파일, 채팅, 로그에 남기지 않는다. 게임 화면을 열기만 해서는 자동으로 수집되지 않는다.
+
+```bash
+python tools/gacha_history_probe.py --game wuwa --live
+```
+
+명조는 한 번 실행할 때 게임사 서버에서 배너 1~8을 조회하고 추가한 건수(`inserted`)를 출력한다.
+게임을 다시 실행했거나 링크가 만료됐다면 현재 실행에서 연 기록으로 다시 시도한다.
+
+수집을 중단하려면 아래에서 해당 게임의 명령을 실행하고 `해제`를 입력한다.
+해제 후에도 과거 기록은 남는다.
+
+```bash
+python tools/gacha_history_probe.py --game zzz --disable-auto
+python tools/gacha_history_probe.py --game wuwa --disable-auto
+```
 
 #### 실제 게임의 갱신 확인
 

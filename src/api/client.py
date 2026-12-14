@@ -943,6 +943,8 @@ class ApiClient:
         """전역 설정을 서버에 업데이트합니다."""
         try:
             payload = updated_settings.to_dict()
+            # 수집 계정은 로컬 전용 경로에서만 변경한다.
+            payload.pop("gacha_history_targets", None)
             request = requests.put
             if actor in {"sidebar_settings_dialog", "global_settings_dialog", "remote_settings_dialog", "media_bgm_toggle"}:
                 owned_fields = beholder.allowed_settings_fields_for_actor(actor)

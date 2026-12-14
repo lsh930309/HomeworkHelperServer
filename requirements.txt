@@ -36,7 +36,7 @@ mss
 Pillow
 
 # === HoYoLab Integration ===
-genshin>=1.6.0
+genshin>=1.7.26
 pycryptodome>=3.20.0
 
 # === Build/Dev ===

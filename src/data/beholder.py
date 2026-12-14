@@ -178,7 +178,8 @@ def allowed_settings_fields_for_actor(actor: str | None) -> set[str]:
     if actor == "media_bgm_toggle":
         return {"media_auto_bgm"}
     if actor in {"settings_full_update", "settings_migration", "api_settings_put"}:
-        return all_fields
+        # 가챠 대상은 전용 등록·해제 요청에서만 변경한다.
+        return all_fields - {"gacha_history_targets"}
     return set()
 
 

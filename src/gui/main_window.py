@@ -43,7 +43,7 @@ from src.api.client import (
     BeholderIncidentRequired,
     DatabaseFaultedResponse,
 )
-from src.data.data_models import ManagedProcess, GlobalSettings, WebShortcut
+from src.data.data_models import GACHA_HISTORY_PRESETS, ManagedProcess, GlobalSettings, WebShortcut
 from src.utils.process import get_qicon_for_file
 from src.utils.windows import (
     apply_windows_title_bar_color,
@@ -67,6 +67,7 @@ from src.core.process_progress import calculate_process_progress
 from src.core.resource_observation import resource_target
 from src.core.resource_reconcile import ResourceReconcileCoordinator
 from src.core.daily_checkin_coordinator import DailyCheckInCoordinator
+from src.core.gacha_collection import collect_gacha_history, request_history
 from src.core.process_monitor import (
     ProcessLifecycleEvent,
     ProcessScanSnapshot,
@@ -199,6 +200,7 @@ class MainWindow(QMainWindow):
         self._work_coordinator.result_ready.connect(self._on_background_work_result)
         self._work_coordinator.error_ready.connect(self._on_background_work_error)
         self._lifecycle_shutdown_event = threading.Event()
+        self._gacha_schedule: tuple[str, str, str, float] | None = None
         self._lifecycle_session_lock = threading.Lock()
         self._lifecycle_session_ids: dict[str, int] = {}
         self._beholder_dialog_active = False
@@ -538,6 +540,14 @@ class MainWindow(QMainWindow):
         value = result.value
         if result.key == "process_scan" and isinstance(value, ProcessScanSnapshot):
             self._apply_process_scan_snapshot(value)
+        elif result.key == "gacha_targets" and isinstance(value, Mapping):
+            if self._shutting_down or self._beholder_restore_runtime_suspended:
+                return
+            self.data_manager.global_settings.gacha_history_targets = {
+                game: dict(owner) for game, owner in value.items()
+                if game in GACHA_HISTORY_PRESETS and isinstance(owner, Mapping)
+            }
+            self._maybe_collect_gacha_history()
         elif result.key == "remote_readiness" and isinstance(value, Mapping):
             for key, state in value.items():
                 if isinstance(state, tuple) and len(state) == 2:
@@ -878,6 +888,48 @@ class MainWindow(QMainWindow):
     def _send_runtime_heartbeat(self):
         if self._timer_registry.is_enabled("heartbeat"):
             self._submit_telemetry("runtime_heartbeat", self._collect_runtime_heartbeat, False)
+            if any(p.user_preset_id in GACHA_HISTORY_PRESETS.values() for p in self.data_manager.managed_processes):
+                self._submit_telemetry("gacha_targets", request_history, "/api/gacha-history/targets")
+            else:
+                self._gacha_schedule = None
+
+    def _maybe_collect_gacha_history(self) -> None:
+        """기동·대상 변경 직후와 30분마다, 호스트가 수집 허용을 다시 확인한 경우만 조회한다."""
+        if self._shutting_down or self._beholder_restore_runtime_suspended:
+            return
+        manager = self.data_manager
+        target = manager.global_settings.gacha_history_targets.get("zzz")
+        preset = GACHA_HISTORY_PRESETS["zzz"]
+        process_id = next((p.id for p in manager.managed_processes if p.user_preset_id == preset), None)
+        if not process_id or not target:
+            self._gacha_schedule = None
+            return
+        server, uid = target.get("server"), target.get("uid")
+        if not server or not uid:
+            self._gacha_schedule = None
+            return
+        now = time.monotonic()
+        previous = self._gacha_schedule
+        if previous and previous[:3] == (process_id, server, uid) and now - previous[3] < 1800:
+            return
+
+        schedule = (process_id, server, uid, now)
+        self._gacha_schedule = schedule
+
+        def is_current() -> bool:
+            return (
+                not self._lifecycle_shutdown_event.is_set()
+                and not self._shutting_down and not self._beholder_restore_runtime_suspended
+                and self._gacha_schedule is schedule
+                and manager.global_settings.gacha_history_targets.get("zzz") == {"server": server, "uid": uid}
+                and any(p.id == process_id and p.user_preset_id == preset for p in manager.managed_processes)
+            )
+
+        if self._submit_telemetry(
+            "gacha_zzz", collect_gacha_history, process_id=process_id,
+            game="zzz", server=server, uid=uid, is_current=is_current,
+        ) is None:
+            self._gacha_schedule = None
 
     def _collect_runtime_heartbeat(self, shutdown: bool) -> object:
         return self._background_transport.post_json(
@@ -1003,6 +1055,7 @@ class MainWindow(QMainWindow):
             return
         self._wake_recovery_in_progress = True
         logger.info("Windows native resume 감지")
+        self._gacha_schedule = None
         self._work_coordinator.invalidate_telemetry()
         self._timer_registry.restart_desired()
         QTimer.singleShot(2000, lambda: self._submit_telemetry(

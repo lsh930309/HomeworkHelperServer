@@ -1,6 +1,6 @@
 """HoYoLab API 연동 서비스
 
-호요버스 게임 스태미나(개척력/배터리) 정보를 조회하는 서비스 클래스.
+호요버스 게임의 스태미나(개척력/배터리)와 젠레스 존 제로 신호 검색 이력을 조회합니다.
 genshin.py 라이브러리를 사용하여 HoYoLab API와 통신합니다.
 """
 import asyncio
@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:
     import genshin
@@ -453,6 +453,80 @@ class HoYoLabService:
             logger.error(f"스타레일 API 호출 실패: {e}")
             return None
     
+    def get_zzz_gacha_history(
+        self, *, server: str, uid: str, is_current: Callable[[], bool],
+    ) -> dict | None:
+        """기존 연동의 지정 계정에서 모든 채널을 읽는다. 중단·실패 시 일부만 반환하지 않는다."""
+        try:
+            if self._closed or not is_current() or not GENSHIN_AVAILABLE:
+                return None
+            account_id = int(uid)
+            if account_id <= 0 or str(account_id) != uid or genshin.utility.recognize_zzz_server(account_id) != server:
+                return None
+            deadline = self._operation_deadline()
+            with self._lock_until(self._client_lock, deadline, "client"):
+                if not is_current():
+                    return None
+                client = self._get_client_unlocked()
+                if client is None:
+                    return None
+
+            async def fetch(banner, cursor):
+                try:
+                    if banner is None:
+                        return await client.get_game_accounts()
+                    history = client.chronicle_signal_history(
+                        banner_type=banner, uid=account_id, lang="ko-kr", end_id=cursor,
+                    )
+                    return await history.next_page()
+                except Exception:
+                    # SDK 예외의 계정·요청 정보가 공용 비동기 실행 로그에 전달되지 않게 한다.
+                    return None
+
+            def request(deadline, banner=None, cursor=0):
+                with self._lock_until(self._request_lock, deadline, "request"):
+                    if self._closed or not is_current():
+                        return None
+                    return self._run_async(fetch(banner, cursor), deadline=deadline)
+
+            # 신호 행의 uid는 SDK가 요청에서 복사하므로 별도 계정 목록의 서버까지 대조한다.
+            accounts = request(deadline)
+            if accounts is None or sum(
+                a.game == genshin.Game.ZZZ and a.uid == account_id and a.server == server
+                for a in accounts
+            ) != 1:
+                return None
+
+            # 페이지마다 요청 잠금을 돌려주고 다른 자원 조회·종료가 계속 진행되게 한다.
+            rows = []
+            seen = set()
+            finish_by = time.monotonic() + 300
+            for banner in genshin.models.ZZZBannerType:
+                cursor = 0
+                while True:
+                    page = request(min(finish_by, self._operation_deadline()), banner, cursor)
+                    if page is None:
+                        return None
+                    if not page:
+                        break
+                    for signal in page:
+                        if (signal.uid != account_id or signal.banner_type != banner
+                                or signal.id <= 0 or signal.id in seen or signal.time.utcoffset() is None):
+                            return None
+                        seen.add(signal.id)
+                        rows.append({
+                            "uid": uid, "id": str(signal.id), "gacha_type": int(banner),
+                            "item_id": signal.item_id, "name": signal.name,
+                            "rank_type": signal.rarity, "time": signal.time.isoformat(),
+                        })
+                        cursor = signal.id
+            if self._closed or not is_current():
+                return None
+            return {"game": "zzz", "server": server, "uid": uid, "list": rows}
+        except Exception:
+            logger.warning("젠레스 존 제로 신호 검색 이력을 가져오지 못했습니다.")
+            return None
+
     def get_zzz_stamina(self, *, before_fetch=None) -> Optional[StaminaInfo]:
         """젠레스 존 제로 배터리 정보 조회"""
         deadline = self._operation_deadline()

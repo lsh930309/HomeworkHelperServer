@@ -5,7 +5,7 @@ from src.core.gacha_history import check_history_owner, read_history
 from src.data import models
 from src.data import schemas
 from src.data import beholder
-from src.data.data_models import normalize_sidebar_mode, SIDEBAR_MODE_DISABLED, SIDEBAR_MODE_VALUES
+from src.data.data_models import GACHA_HISTORY_PRESETS, normalize_sidebar_mode, SIDEBAR_MODE_DISABLED, SIDEBAR_MODE_VALUES
 from src.utils.app_paths import validate_capture_output_path
 from src.utils.resource_tracking import (
     STAMINA_RECOVERY_SECONDS_PER_UNIT,
@@ -56,6 +56,8 @@ def db_retry_on_lock(func):
     def wrapper(*args, **kwargs):
         max_retries = 3
         retry_delay = 0.1  # 100ms
+        # 가챠 설정의 SQL 예외에는 계정 식별자가 쿼리 인수로 포함될 수 있다.
+        private = kwargs.get("actor") == "gacha_history"
 
         for attempt in range(max_retries):
             try:
@@ -65,13 +67,13 @@ def db_retry_on_lock(func):
                     logger.warning(f"DB locked, retrying... (attempt {attempt + 1}/{max_retries})")
                     time.sleep(retry_delay * (attempt + 1))  # 지수 백오프
                 else:
-                    logger.error(f"DB operation failed after {attempt + 1} attempts: {e}")
+                    logger.error(f"DB operation failed after {attempt + 1} attempts: {type(e).__name__ if private else e}")
                     raise
             except IntegrityError as e:
-                logger.error(f"DB integrity error: {e}")
+                logger.error(f"DB integrity error: {type(e).__name__ if private else e}")
                 raise
             except Exception as e:
-                logger.error(f"Unexpected DB error: {e}")
+                logger.error(f"Unexpected DB error: {type(e).__name__ if private else e}")
                 raise
 
     return wrapper
@@ -716,6 +718,62 @@ def get_gacha_history(db: Session, *, game: str, server: str, uid: str) -> dict:
     return {"game": game, "server": server, "uid": uid, "records": [row.record for row in rows]}
 
 
+def get_gacha_history_targets(db: Session) -> dict:
+    """대상이 없는 최초 조회는 기본 설정 행을 만들지 않는다."""
+    return db.query(models.GlobalSettings.gacha_history_targets).filter_by(id=1).scalar() or {}
+
+
+def get_active_gacha_target(db: Session, game: str) -> dict:
+    """감시에서 확인한 유일한 실행과 수집 동의가 함께 있어야 한다."""
+    if game not in GACHA_HISTORY_PRESETS:
+        raise ValueError("지원하지 않는 게임입니다.")
+    target = get_gacha_history_targets(db).get(game)
+    if not target:
+        return {}
+    session = models.ProcessSession
+    active = db.query(session.id, session.process_id, session.lease_token).join(
+        models.Process, models.Process.id == session.process_id,
+    ).filter(
+        models.Process.user_preset_id == GACHA_HISTORY_PRESETS[game],
+        session.end_timestamp.is_(None),
+        session.session_status == "open",
+        session.session_owner == "process_monitor",
+    ).limit(2).all()
+    if len(active) != 1 or not active[0].lease_token:
+        return {}
+    row = active[0]
+    return {
+        "game": game, "server": target["server"], "uid": target["uid"],
+        "process_id": row.process_id, "session_id": row.id, "runtime_token": row.lease_token,
+    }
+
+
+def set_gacha_history_target(db: Session, game: str, target: dict | None) -> dict:
+    if not isinstance(game, str) or game not in GACHA_HISTORY_PRESETS:
+        raise ValueError("지원하지 않는 게임입니다.")
+    if target is not None:
+        server, uid = target.get("server"), target.get("uid")
+        check_history_owner(game=game, server=server, uid=uid)
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", server) or not re.fullmatch(r"[0-9]+", uid) or not uid.strip("0"):
+            raise ValueError("대상 서버와 계정을 확인하세요.")
+        target = {"server": server, "uid": uid}
+
+    # 게임별 변경을 한 설정에 병합하므로 다른 게임의 동시 변경과 직렬화한다.
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    # 최초 등록도 기본 설정 생성과 같은 트랜잭션에서 완료한다.
+    settings = get_settings(db, commit_default=False)
+    targets = dict(settings.gacha_history_targets)
+    if target is None:
+        targets.pop(game, None)
+    else:
+        targets[game] = target
+    patch_settings(
+        db, {"gacha_history_targets": targets}, actor="gacha_history",
+        operation_kind="gacha_history_target", allowed_fields={"gacha_history_targets"},
+    )
+    return {"enabled": target is not None}
+
+
 def _gacha_instant(record: dict) -> str:
     raw = record["time"]
     stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
@@ -863,8 +921,40 @@ def import_gacha_history(
     return {**preview, "inserted": _append_gacha_history(db, owner, additions)}
 
 
+def collect_gacha_history(
+    db: Session, *, game: str, server: str, uid: str, process_id: str,
+    session_id: int | None, runtime_token: str | None, data: dict,
+) -> dict:
+    """외부 조회가 끝난 뒤 해당 계정·실행이 여전히 유효한 경우에만 이력을 병합한다."""
+    if (not isinstance(game, str) or game not in GACHA_HISTORY_PRESETS
+            or not isinstance(process_id, str) or not process_id):
+        raise ValueError("게임 등록을 확인하세요.")
+    hoyolab = game == "zzz" and session_id is None and runtime_token is None
+    if not hoyolab and (type(session_id) is not int or not isinstance(runtime_token, str) or not runtime_token):
+        raise ValueError("실행 중인 게임의 세션이 필요합니다.")
+
+    # 최종 대상 대조와 쓰기 사이에 계정 전환이나 세션 종료가 끼어들지 않게 한다.
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    owner = {"game": game, "server": server, "uid": uid}
+    if hoyolab:
+        registered = db.query(models.Process.id).filter_by(
+            id=process_id, user_preset_id=GACHA_HISTORY_PRESETS[game],
+        )
+        if registered.first() is None or get_gacha_history_targets(db).get(game) != {"server": server, "uid": uid}:
+            raise GachaHistoryConflict("게임 등록 또는 가챠 수집 대상이 변경됐습니다.")
+    elif get_active_gacha_target(db, game) != {
+        **owner, "process_id": process_id, "session_id": session_id, "runtime_token": runtime_token,
+    }:
+        raise GachaHistoryConflict("게임 실행 또는 가챠 수집 대상이 변경됐습니다.")
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, importing=True)
+    if preview["reasons"]:
+        raise GachaHistoryConflict("확정할 수 없는 가챠 기록이 있습니다.")
+    return {"inserted": _append_gacha_history(db, owner, additions)}
+
+
 def _settings_to_dict(settings: models.GlobalSettings) -> dict[str, Any]:
     fields = beholder.allowed_settings_fields_for_actor("settings_full_update")
+    fields.add("gacha_history_targets")
     return {field: getattr(settings, field) for field in fields if hasattr(settings, field)}
 
 
@@ -1235,7 +1325,7 @@ def upsert_provider_credential_health(
 
 # global setting management functions
 @db_retry_on_lock
-def get_settings(db: Session):
+def get_settings(db: Session, *, commit_default: bool = True):
     """ GlobalSettings를 조회합니다. 없으면 기본값으로 생성하여 반환합니다. """
     db_settings = db.query(models.GlobalSettings).filter(models.GlobalSettings.id == 1).first()
 
@@ -1247,8 +1337,11 @@ def get_settings(db: Session):
         db_settings = models.GlobalSettings(id=1, **default_data)
 
         db.add(db_settings)
-        db.commit()
-        db.refresh(db_settings)
+        if commit_default:
+            db.commit()
+            db.refresh(db_settings)
+        else:
+            db.flush()
 
     return db_settings
 
@@ -1265,6 +1358,8 @@ def update_settings(
     db_settings = get_settings(db)
     if db_settings:
         update_data = _dump_schema(settings)
+        # 일반 설정 화면의 이전 사본으로 전용 경로에서 바꾼 선택을 덮어쓰지 않는다.
+        update_data.pop("gacha_history_targets", None)
         supplied_fields = _schema_fields_set(settings)
         # BGM 설정을 알지 못하는 구버전 요청은 저장된 선택을 덮지 않는다.
         if "media_auto_bgm" not in supplied_fields:
@@ -1318,6 +1413,8 @@ def patch_settings(
     update_data = {key: value for key, value in updates.items() if value is not None and hasattr(db_settings, key)}
     _normalize_sidebar_settings_update(db_settings, update_data)
     allowed = set(allowed_fields) if allowed_fields is not None else beholder.allowed_settings_fields_for_actor(actor)
+    if "gacha_history_targets" not in allowed:
+        update_data.pop("gacha_history_targets", None)
     changed = _changed_fields(db_settings, update_data)
     _validate_screenshot_directory_update(update_data, changed)
     operation = beholder.BeholderOperation(
