@@ -14,7 +14,7 @@
 | `tools/windows_session_probe.py` | 일회성 InteractiveToken에서 비활성 데스크톱 관찰 또는 설치에 필요한 OBS 정상 종료. SYSTEM 토큰 복제·강제 종료 없음 |
 | `tools/windows_media_probe.py` | 설치 전 미디어·음량·포커스 검수와 격리된 실제 사이드바 렌더링. 운영 DB는 표시 필드만 읽고 조작은 명시한 시나리오만 수행 |
 | `tools/ssh_host_testbench.py` | 설치 패키지 shadow copy의 격리 API 시험. 운영 설치·서비스·전원·게임 시험에 사용하지 않음 |
-| `tools/gacha_history_probe.py` | 명조·젠존제의 지정한 로컬 기록 JSON에서 계정을 대조하고 건수와 미확인 항목만 출력 |
+| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단, [가져올 기록 미리보기와 확인 후 병합](#가챠-백업-미리보기와-가져오기) |
 | `tools/wuwa_resource_testbench.py` | 명조 글로벌 아시아 런처 인증을 호스트 안에서만 사용해 일반·초과 자원 필드를 1회 읽고 허용한 수치·상태만 출력 |
 | `tools/verify_remote_controller.py`, `tools/smoke_*.py` | 기존 원격 계약 자동 검증. 변경 범위에 필요한 검사만 선택 |
 | `tools/diagnose_button.py` | 명시적으로 요청된 Windows 입력 이벤트 조사. 일반 진단에서 자동 실행하지 않음 |
@@ -144,9 +144,12 @@ service.log가 있다고 추측하지 않는다.
 문자열 필터는 과거 오류도 찾을 수 있다. 반환된 로그 시각을 현재 상태와 구분하고 최근 상태는
 해당 날짜를 contains로 지정하거나 현재 실행 시각 이후의 행에서 확인한다.
 
-### 명조·젠존제 가챠 기록 파일 확인
+<a id="명조젠존제-가챠-기록-파일-확인"></a>
 
-인증값·쿠키·조회 링크를 제외한 로컬 JSON을 지정한다. 입력 형식별로 다음 사항을 확인한다.
+### 명조·젠존제·스타레일 가챠 기록 파일 확인
+
+명조·젠존제·스타레일의 백업 파일을 지정한다. 인증값·쿠키·조회 링크는 입력하지 않는다.
+기본 실행은 로컬 파일 진단이다. 호스트 DB와 비교하거나 반영하려면 아래 가져오기 옵션을 쓴다.
 
 - **명조 WuWa Tracker**의 `playerId`와 `pulls`를 읽는다. 행의 `group`과 `isSorted`는 그대로
   보존하며 고유 기록 ID로 간주하지 않는다.
@@ -154,9 +157,16 @@ service.log가 있다고 추측하지 않는다.
   `items`를 가진 저장소가 하나여야 한다. `--server`에는 그 저장소의 `region` 코드를 그대로 쓴다.
   행의 `uid`는 기록 ID다. 계정 UID가 확인되지 않으면 자동으로 연결하지 않는다.
   원본 배너 유형과 13자리 `timestamp`를 보존한다. 밀리초를 UTC로 표현하며 게임 표시 시각과의 일치는 별도 확인한다.
-- **젠존제 UIGF**의 `nap` 프로필은 `timezone`을 UTC와의 차이로 해석한다.
+- **StarDB 등 [UIGF 4 계열](https://uigf.org/en/standards/uigf.html) JSON**에서는 젠존제의
+  `nap`, 스타레일의 `hkrpg` 중 지정한 게임과 UID에 맞는 프로필을 읽는다. `timezone`은
+  UTC와의 시차를 시간 단위로 나타낸다.
   **신호 검색 원본 페이지**는 `list`의 각 행에 계정 `uid`가 필요하며 `region_time_zone`은 UTC+8과의
   차이로 해석한다. 원본 페이지는 게임을 자동 식별할 수 없으므로 젠존제 자료만 지정한다.
+- **Star Rail Station DAT**는 `srs`로 시작하는 압축 백업의 워프 기록을 읽는다.
+  `--game hsr`로 실행하고 `--srs-profile`을 생략하면 선택 가능한 프로필 번호를 안내한다.
+  로컬 프로필 번호는 게임 UID와 별개다. 사용자가 해당 프로필과 연결할 실제 UID를 직접 입력하고
+  서버를 확인한다. 게임 재설치는 필요 없다.
+- **EXILIUM Tracker**의 암호화된 전체 프로필 백업은 현재 지원하지 않는다. 원본을 보존한다.
 
 예시의 서버와 파일명을 실제 대상에 맞게 바꾸고 UID는 실행 후 숨김 입력창에 입력한다.
 비대화식 실행에서는 표준 입력 한 줄로 전달한다. UID를 명령행이나 파일명에 넣지 않는다.
@@ -172,6 +182,30 @@ python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file rngmoe
 `server_verified=false`이면 파일만으로 서버를 확인할 수 없다. 파일이나 계정 확인 실패 시
 종료 코드 2와 고정 오류 문구를 반환한다. 이 검사는 통신·저장 없이 파일만 읽으므로
 전체 이력의 완전성과 자동 갱신 여부는 확인할 수 없다(`automation=unverified`).
+
+#### 가챠 백업 미리보기와 가져오기
+
+이 기능을 포함한 호스트 API가 실행 중인 PC에서 사용한다. 파일은 한 번 읽고 같은 PC의
+호스트 API에만 보낸다. 백업 파일은 최대 16 MiB이며 DAT의 압축 해제 결과에도 크기 제한이 있다.
+호스트 API의 포트는 기존 `HH_API_PORT` 설정을 따른다.
+
+```bash
+python tools/gacha_history_probe.py --game wuwa --server asia --file wuwa.json --preview
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file rngmoe.json --apply
+python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --srs-profile 1 --confirm-server --apply
+```
+
+- `--preview`는 마스킹된 UID, 게임·서버, UTC 기준 기간, 전체·신규·중복·보류 건수와 사유를 보여 준다.
+  서버가 파일에 없으면 사용자가 해당 계정의 서버를 직접 확인한 뒤 `--confirm-server`를 추가한다.
+  파일에 명시된 서버나 계정과 선택이 다르면 이 옵션을 사용해도 가져올 수 없다.
+- `--apply`도 먼저 미리보기를 표시한다. 보류가 없을 때만 확인 문구가 나온다.
+  정확히 `가져오기`를 입력하면 반영된 신규 건수(`inserted`)가 표시된다.
+  다른 입력이나 입력 종료는 취소로 처리하며 종료 코드 0을 반환한다.
+- 보류, 충돌, 연결 오류 등으로 반영을 확인할 수 없으면 종료 코드 2를 반환한다.
+  연결이 끊긴 경우 같은 파일을 다시 미리 보고 [저장 및 복원 규칙](../data-safety-policy.md#가챠-기록의-저장과-복원)에
+  따라 신규·중복 건수를 확인한다. 가져온 기록을 외부 사이트에 업로드하지 않는다.
+
+#### 실제 게임의 갱신 확인
 
 실제 연동을 시험할 때는 게임별로 아래 네 조건에서 필요한 동작과 일치 여부만 남긴다.
 기록 화면을 열기 전에 갱신 결과를 먼저 확인하고, 이후 게임의 같은 계정·서버에서

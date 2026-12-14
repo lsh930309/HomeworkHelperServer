@@ -20,18 +20,40 @@ def create_gacha_history_router(get_db) -> APIRouter:
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.") from None
 
-    @router.post("")
-    def save_history(payload: Any = Body(...), db=Depends(get_db)):
+    def submit(db, payload, action):
         # 자동 검증 오류에 계정이나 원본 백업이 포함되지 않도록 입력 전체를 돌려주지 않는다.
-        if not isinstance(payload, dict) or payload.keys() != {"game", "server", "uid", "data"}:
+        if not isinstance(payload, dict):
+            raise HTTPException(422, "기록을 객체로 지정하세요.")
+        fields = {"game", "server", "uid", "data"}
+        if action == "import":
+            fields.add("expected")
+            if not isinstance(payload.get("expected"), dict):
+                raise HTTPException(422, "확인한 미리보기 결과가 필요합니다.")
+        if action != "save" and "confirm_server" in payload:
+            fields.add("confirm_server")
+        if payload.keys() != fields:
             raise HTTPException(422, "게임과 서버, 계정, 기록을 지정하세요.")
         try:
-            return crud.save_gacha_history(db, **payload)
+            if action == "save":
+                return crud.save_gacha_history(db, **payload)
+            return crud.import_gacha_history(db, **payload)
         except crud.GachaHistoryConflict:
-            raise HTTPException(409, "기존 기록과 일치하지 않아 저장하지 않았습니다.") from None
+            raise HTTPException(409, "기록이 충돌하거나 미리보기가 변경되어 저장하지 않았습니다.") from None
         except ValueError:
             raise HTTPException(422, "가챠 기록의 형식과 대상 계정을 확인하세요.") from None
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 저장하지 못했습니다.") from None
+
+    @router.post("")
+    def save_history(payload: Any = Body(...), db=Depends(get_db)):
+        return submit(db, payload, "save")
+
+    @router.post("/preview")
+    def preview_history(payload: Any = Body(...), db=Depends(get_db)):
+        return submit(db, payload, "preview")
+
+    @router.post("/import")
+    def import_history(payload: Any = Body(...), db=Depends(get_db)):
+        return submit(db, payload, "import")
 
     return router

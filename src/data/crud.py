@@ -727,69 +727,140 @@ def _gacha_instant(record: dict) -> str:
         raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
 
 
-def _gacha_content(record: dict) -> dict:
-    # 재조회 시 표기만 다른 시각은 동일하게 비교하되 최초 입력의 표기는 유지한다.
-    return {**record, "time": _gacha_instant(record), "offset_minutes": 0}
+def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
+    if not importing:
+        return left == right
+    # 같은 계정·기록 ID(명조는 배너·시각·순번)끼리만 호출한다.
+    if left["item_id"] != right["item_id"] or left["time"] != right["time"]:
+        return False
+    # rng.moe와 UIGF는 배너 유형 코드 체계가 다르다. 같은 형식이면 유형도 일치해야 한다.
+    return (left["banner_type"] == right["banner_type"]
+            or ("timestamp_ms" in left) != ("timestamp_ms" in right))
 
 
-def save_gacha_history(db: Session, *, game: str, server: str, uid: str, data: dict) -> dict:
-    """확인된 계정의 새 묶음만 원본 순서대로 추가한다."""
-    owner = {"game": game, "server": server, "uid": uid}
+def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, importing: bool):
+    """직접 저장과 백업 미리보기 모두 같은 소유자·묶음 단위로 판정한다."""
     parsed = read_history(data, **owner)
-    if data.get("game", game) != game or not parsed["server_verified"]:
-        raise ValueError("게임과 서버를 확인할 수 없습니다.")
+    if type(confirm_server) is not bool:
+        raise ValueError("서버 확인 값이 올바르지 않습니다.")
+
+    wuwa = owner["game"] == "wuwa"
+    records = parsed["records"]
+    reasons = set()
+    if not parsed["server_verified"] and not confirm_server:
+        reasons.add("server_unconfirmed")
 
     groups: dict[str, list] = {}
     entries = []
-    for record in parsed["records"]:
-        if record["item_id"] is None or record["offset_minutes"] is None:
-            raise ValueError("품목 또는 시간대가 불확실합니다.")
+    times = []
+    for record in records:
+        if record["offset_minutes"] is None:
+            reasons.add("missing_timezone")
+            continue
+        instant = _gacha_instant(record)
+        times.append(instant)
+        if "server_unconfirmed" in reasons:
+            continue
         if parsed["lang"] is not None:
             record["lang"] = parsed["lang"]
-        content = _gacha_content(record)
-        key = record["record_id"] if game == "zzz" else f'{record["banner_type"]}/{content["time"]}'
+        key = f'{record["banner_type"]}/{instant}' if wuwa else record["record_id"]
         group = groups.setdefault(key, [])
-        if game == "zzz" and group:
-            if group[0] != content:
-                raise GachaHistoryConflict("같은 기록 ID의 내용이 다릅니다.")
-            continue
         entries.append((key, len(group), record))
-        group.append(content)
-
-    if game == "wuwa":
-        for group in groups.values():
-            if len(group) not in (1, 10) or (len(group) == 1 and group[0]["group"] not in (None, 0, 1)):
-                raise ValueError("명조 기록의 같은 시각 묶음이 불완전합니다.")
+        group.append({**record, "time": instant, "offset_minutes": 0})
 
     history = models.GachaHistory
-    try:
-        stored: dict[str, list] = {}
-        keys = list(groups)
-        for start in range(0, len(keys), 500):
-            rows = db.query(history).filter_by(**owner).filter(
-                history.source_key.in_(keys[start:start + 500])
-            ).order_by(history.position)
-            for row in rows:
-                stored.setdefault(row.source_key, []).append(_gacha_content(row.record))
-        if any(groups[key] != records for key, records in stored.items()):
-            raise GachaHistoryConflict("저장된 가챠 기록과 내용 또는 횟수가 다릅니다.")
-
-        additions = [
-            history(**owner, source_key=key, position=position, record=record)
-            for key, position, record in entries if key not in stored
-        ]
-        if additions:
-            fields = {*owner, "source_key", "position", "record"}
-            _guard_write(
-                db, table=history.__tablename__, columns=fields, allowed_fields=fields,
-                actor="gacha_history", operation_kind="gacha_history_append",
+    stored: dict[str, list] = {}
+    keys = list(groups)
+    for start in range(0, len(keys), 500):
+        rows = db.query(history).filter_by(**owner).filter(
+            history.source_key.in_(keys[start:start + 500])
+        ).order_by(history.position)
+        for row in rows:
+            stored.setdefault(row.source_key, []).append(
+                {**row.record, "time": _gacha_instant(row.record), "offset_minutes": 0}
             )
-            db.add_all(additions)
-            db.commit()
-        return {"inserted": len(additions)}
+
+    new_keys = set()
+    duplicates = 0
+    for key, group in groups.items():
+        if any(record["item_id"] is None for record in group):
+            reasons.add("missing_item")
+            continue
+        if wuwa and (len(group) not in (1, 10)
+                     or (len(group) == 1 and group[0]["group"] not in (None, 0, 1))):
+            reasons.add("incomplete_group")
+            continue
+        # 개별 ID는 같은 입력 안에서도 중복될 수 있다. 명조는 반복 획득을 그대로 비교한다.
+        if not wuwa and any(not _same_gacha_record(group[0], row, importing=importing) for row in group[1:]):
+            reasons.add("conflict")
+            continue
+        if key in stored:
+            unique = group if wuwa else group[:1]
+            if len(unique) != len(stored[key]) or any(
+                not _same_gacha_record(a, b, importing=importing) for a, b in zip(unique, stored[key])
+            ):
+                reasons.add("conflict")
+                continue
+            duplicates += len(group)
+        else:
+            new_keys.add(key)
+            if not wuwa:
+                duplicates += len(group) - 1
+
+    additions = [
+        entry for entry in entries if entry[0] in new_keys and (wuwa or entry[1] == 0)
+    ]
+    preview = {
+        **owner, "total": len(records), "new": len(additions), "duplicates": duplicates,
+        "held": len(records) - len(additions) - duplicates, "reasons": sorted(reasons),
+        "start": min(times, default=None), "end": max(times, default=None),
+    }
+    return preview, additions
+
+
+def _append_gacha_history(db: Session, owner: dict, additions: list) -> int:
+    if not additions:
+        return 0
+    try:
+        fields = {"game", "server", "uid", "source_key", "position", "record"}
+        _guard_write(
+            db, table=models.GachaHistory.__tablename__, columns=fields, allowed_fields=fields,
+            actor="gacha_history", operation_kind="gacha_history_append",
+        )
+        db.add_all([
+            models.GachaHistory(**owner, source_key=key, position=position, record=record)
+            for key, position, record in additions
+        ])
+        db.commit()
+        return len(additions)
     except Exception:
         db.rollback()
         raise
+
+
+def save_gacha_history(db: Session, *, game: str, server: str, uid: str, data: dict) -> dict:
+    """직접 저장은 입력의 서버 근거가 필요하고 기존 기록의 모든 필드를 대조한다."""
+    owner = {"game": game, "server": server, "uid": uid}
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, importing=False)
+    if "conflict" in preview["reasons"]:
+        raise GachaHistoryConflict("저장된 가챠 기록과 내용 또는 횟수가 다릅니다.")
+    if preview["reasons"]:
+        raise ValueError("서버, 품목, 시간대 또는 묶음을 확인할 수 없습니다.")
+    return {"inserted": _append_gacha_history(db, owner, additions)}
+
+
+def import_gacha_history(
+    db: Session, *, game: str, server: str, uid: str, data: dict,
+    confirm_server: bool = False, expected: dict | None = None,
+) -> dict:
+    """미리보기는 읽기 전용이다. 사용자가 확인한 집계가 여전히 맞을 때만 반영한다."""
+    owner = {"game": game, "server": server, "uid": uid}
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=confirm_server, importing=True)
+    if expected is None:
+        return preview
+    if preview["reasons"] or expected != preview:
+        raise GachaHistoryConflict("미확정 기록이 있거나 미리보기 결과가 변경됐습니다.")
+    return {**preview, "inserted": _append_gacha_history(db, owner, additions)}
 
 
 def _settings_to_dict(settings: models.GlobalSettings) -> dict[str, Any]:

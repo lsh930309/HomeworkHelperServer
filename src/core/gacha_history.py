@@ -2,6 +2,55 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+
+from src.core.star_rail_station import decompress_srs
+
+
+class SRSProfileRequired(ValueError):
+    """Star Rail Station의 로컬 탭에는 게임 계정 번호가 없다."""
+
+    def __init__(self, keys: tuple[str, ...]):
+        super().__init__("Star Rail Station 프로필을 선택하세요.")
+        self.keys = keys
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("백업에 같은 필드가 여러 번 있습니다.")
+    return fields
+
+
+def read_backup_file(path: Path, *, srs_profile: str | None = None, uid: str | None = None) -> dict:
+    """지정한 백업만 읽고 SRS는 선택한 프로필을 스타레일 교환 형식으로 변환한다."""
+    try:
+        if not path.is_file():
+            raise ValueError
+        limit = 16 * 1024 * 1024
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError
+        text = raw.decode("utf-8-sig")
+        srs = text.startswith("srs")
+        if srs:
+            text = decompress_srs(text[3:])
+        data = json.loads(text, object_pairs_hook=_unique_fields)
+        if not isinstance(data, dict):
+            raise ValueError
+        if srs:
+            return _srs_profile(data, srs_profile, uid)
+        if srs_profile is not None or not (
+            data.keys() & {"pulls", "nap", "hkrpg", "list"} or data.get("game") == "zzz"
+        ):
+            raise ValueError
+        return data
+    except SRSProfileRequired:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("손상되었거나 지원하지 않는 백업입니다. 암호화된 백업은 처리하지 않습니다.") from None
 
 
 def _text(value) -> str:
@@ -95,6 +144,59 @@ def _check_owner(source: dict, server: str, uid: str) -> None:
             raise ValueError("선택한 계정과 다릅니다.")
 
 
+def _srs_profile(data: dict, key: str | None, uid: str | None) -> dict:
+    profiles = data.get("profiles")
+    payload = data.get("data")
+    stores = payload.get("stores") if isinstance(payload, dict) else None
+    if not isinstance(profiles, dict) or not isinstance(stores, dict):
+        raise ValueError
+    keys = tuple(
+        k for k, profile in profiles.items()
+        if k.isascii() and k.isdecimal() and isinstance(profile, dict)
+        and isinstance(stores.get(f"{k}_warp-v2"), dict)
+    )
+    if not keys:
+        raise ValueError
+    if key is None:
+        raise SRSProfileRequired(keys)
+    if key not in keys:
+        raise ValueError
+    owner = _digits(uid)
+    store = stores[f"{key}_warp-v2"]
+    profile = {"uid": owner, "timezone": 0, "list": []}
+    # 명시된 대상과 다른 증거가 있으면 사용자 지정값으로 덮어쓰지 않는다.
+    for source in (data, payload, profiles[key], store):
+        for name in ("playerId", "uid", "bindUid"):
+            if name in source and _owner(source[name]) != owner:
+                raise ValueError
+        for name in ("server", "region"):
+            if name in source:
+                server = _text(source[name])
+                if profile.setdefault("server", server) != server:
+                    raise ValueError
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    for name, rows in store.items():
+        if not name.startswith("items_"):
+            continue
+        category = _digits(name[6:])
+        for row in _objects(rows):
+            stamp = row.get("timestamp")
+            if type(stamp) is not int or not 10**12 <= stamp < 10**13:
+                raise ValueError
+            instant = epoch + timedelta(milliseconds=stamp)
+            profile["list"].append({
+                "id": _digits(row.get("uid")),
+                "gacha_type": category,
+                "gacha_id": _digits(row.get("gachaId")),
+                "item_id": _digits(row.get("itemId")),
+                "rank_type": _digits(row.get("rarity"), optional=True),
+                "time": instant.isoformat(timespec="milliseconds"),
+            })
+    if not profile["list"]:
+        raise ValueError
+    return {"hkrpg": [profile]}
+
+
 def _rng_records(data: dict, server: str, uid: str) -> list[dict]:
     """rng.moe의 bindUid는 계정, 각 행의 uid는 개별 획득 기록을 식별한다."""
     payload = data.get("data")
@@ -158,20 +260,20 @@ def _rng_records(data: dict, server: str, uid: str) -> list[dict]:
 def check_history_owner(*, game: str, server: str, uid: str) -> None:
     _text(server)
     _text(uid)
-    if game not in ("wuwa", "zzz"):
+    if game not in ("wuwa", "zzz", "hsr"):
         raise ValueError("지원하지 않는 게임입니다.")
 
 
 def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
     """입력 전체가 선택과 일치할 때만 반환한다. 서버가 생략되면 검증 여부를 구분한다."""
     check_history_owner(game=game, server=server, uid=uid)
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("game", game) != game:
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
     _check_owner(data, server, uid)
     if "data" in data:
         if (game != "zzz" or data.get("game") != "zzz"
                 or type(data.get("version")) is not int or data["version"] != 1
-                or any(k in data for k in ("nap", "list", "pulls"))):
+                or any(k in data for k in ("nap", "hkrpg", "list", "pulls"))):
             raise ValueError("지원하지 않는 rng.moe 백업 형식입니다.")
         return {
             "format": "rng.moe",
@@ -186,23 +288,24 @@ def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
     raw_page = False
     lang = None
     if game == "wuwa":
-        if "playerId" not in data or "nap" in data or "list" in data:
+        if "playerId" not in data or data.keys() & {"nap", "hkrpg", "list"}:
             raise ValueError("명조 계정과 기록이 필요합니다.")
         rows = _objects(data.get("pulls"))
         zone = None
     else:
-        if "pulls" in data or ("nap" in data) == ("list" in data):
-            raise ValueError("젠존제 프로필 또는 원본 페이지가 필요합니다.")
         raw_page = "list" in data
+        section = "nap" if game == "zzz" else "hkrpg"
+        if "pulls" in data or (raw_page and (game != "zzz" or data.keys() & {"nap", "hkrpg"})):
+            raise ValueError("게임과 입력 형식이 다릅니다.")
         if raw_page:
             zone = data.get("region_time_zone")
         else:
             matches = [
-                entry for entry in _objects(data["nap"])
+                entry for entry in _objects(data.get(section))
                 if _owner(entry.get("uid")) == uid and ("server" not in entry or entry["server"] == server)
             ]
             if len(matches) != 1:
-                raise ValueError("선택한 젠존제 프로필을 특정할 수 없습니다.")
+                raise ValueError("선택한 게임 프로필을 특정할 수 없습니다.")
             profile = matches[0]
             _check_owner(profile, server, uid)
             zone = profile.get("timezone")
@@ -222,6 +325,8 @@ def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
             raise ValueError("서버 시간대가 올바르지 않습니다.")
     records = []
     for row in rows:
+        if game == "hsr" and "gacha_id" not in row:
+            raise ValueError("스타레일 워프 배너 ID가 없습니다.")
         if raw_page and "uid" not in row:
             raise ValueError("페이지 기록에 계정이 없습니다.")
         _check_owner(row, server, uid)
