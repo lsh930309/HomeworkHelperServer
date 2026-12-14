@@ -4,6 +4,25 @@ from sqlalchemy import Column, Integer, String, Boolean, Float, JSON, Index
 from src.data.data_models import DEFAULT_MEDIA_AUTO_BGM
 from src.data.database import Base
 
+
+class GachaHistory(Base):
+    """계정별 획득 한 건. 등록 게임의 경로 변경·삭제와 수명을 분리한다."""
+
+    __tablename__ = "gacha_history"
+    __table_args__ = (
+        Index("ix_gacha_history_pull", "game", "server", "uid", "source_key", "position", unique=True),
+    )
+
+    id = Column(Integer, primary_key=True)
+    game = Column(String, nullable=False)
+    server = Column(String, nullable=False)
+    uid = Column(String, nullable=False)
+    # 젠존제 기록 ID 또는 명조의 배너·UTC 시각과 묶음 내 순서
+    source_key = Column(String, nullable=False)
+    position = Column(Integer, nullable=False)
+    record = Column(JSON, nullable=False)
+
+
 class Process(Base):
     __tablename__ = "managed_processes"
 

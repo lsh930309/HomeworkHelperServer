@@ -2166,6 +2166,7 @@ def run_server_main(shutdown_event=None):
     from fastapi.staticfiles import StaticFiles
     from src.api.dashboard import router as dashboard_router
     from src.api.beholder_routes import router as beholder_router
+    from src.api.gacha_history_routes import create_gacha_history_router
     from src.api.dashboard.static_files import dashboard_static_dir
     from src.api.remote_routes import create_remote_router
     
@@ -2179,6 +2180,7 @@ def run_server_main(shutdown_event=None):
     
     app.include_router(dashboard_router)
     app.include_router(beholder_router)
+    app.include_router(create_gacha_history_router(get_db))
 
     remote_require_auth = (
         os.environ.get("HH_REMOTE_REQUIRE_AUTH", "").lower() in {"1", "true", "yes", "on"}

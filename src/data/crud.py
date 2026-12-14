@@ -1,5 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError, IntegrityError
+from datetime import datetime, timedelta, timezone
+from src.core.gacha_history import check_history_owner, read_history
 from src.data import models
 from src.data import schemas
 from src.data import beholder
@@ -701,6 +703,93 @@ def _guard_write(
     )
     beholder.guard_table_write(db, operation, table, columns)
     return operation
+
+
+class GachaHistoryConflict(ValueError):
+    """기존 기록과 상충하는 입력은 한 건도 반영하지 않는다."""
+
+
+def get_gacha_history(db: Session, *, game: str, server: str, uid: str) -> dict:
+    check_history_owner(game=game, server=server, uid=uid)
+    history = models.GachaHistory
+    rows = db.query(history).filter_by(game=game, server=server, uid=uid).order_by(history.id)
+    return {"game": game, "server": server, "uid": uid, "records": [row.record for row in rows]}
+
+
+def _gacha_instant(record: dict) -> str:
+    raw = record["time"]
+    stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone(timedelta(minutes=record["offset_minutes"])))
+    try:
+        return stamp.astimezone(timezone.utc).isoformat()
+    except OverflowError:
+        raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
+
+
+def _gacha_content(record: dict) -> dict:
+    # 재조회 시 표기만 다른 시각은 동일하게 비교하되 최초 입력의 표기는 유지한다.
+    return {**record, "time": _gacha_instant(record), "offset_minutes": 0}
+
+
+def save_gacha_history(db: Session, *, game: str, server: str, uid: str, data: dict) -> dict:
+    """확인된 계정의 새 묶음만 원본 순서대로 추가한다."""
+    owner = {"game": game, "server": server, "uid": uid}
+    parsed = read_history(data, **owner)
+    if data.get("game", game) != game or not parsed["server_verified"]:
+        raise ValueError("게임과 서버를 확인할 수 없습니다.")
+
+    groups: dict[str, list] = {}
+    entries = []
+    for record in parsed["records"]:
+        if record["item_id"] is None or record["offset_minutes"] is None:
+            raise ValueError("품목 또는 시간대가 불확실합니다.")
+        if parsed["lang"] is not None:
+            record["lang"] = parsed["lang"]
+        content = _gacha_content(record)
+        key = record["record_id"] if game == "zzz" else f'{record["banner_type"]}/{content["time"]}'
+        group = groups.setdefault(key, [])
+        if game == "zzz" and group:
+            if group[0] != content:
+                raise GachaHistoryConflict("같은 기록 ID의 내용이 다릅니다.")
+            continue
+        entries.append((key, len(group), record))
+        group.append(content)
+
+    if game == "wuwa":
+        for group in groups.values():
+            if len(group) not in (1, 10) or (len(group) == 1 and group[0]["group"] not in (None, 0, 1)):
+                raise ValueError("명조 기록의 같은 시각 묶음이 불완전합니다.")
+
+    history = models.GachaHistory
+    try:
+        stored: dict[str, list] = {}
+        keys = list(groups)
+        for start in range(0, len(keys), 500):
+            rows = db.query(history).filter_by(**owner).filter(
+                history.source_key.in_(keys[start:start + 500])
+            ).order_by(history.position)
+            for row in rows:
+                stored.setdefault(row.source_key, []).append(_gacha_content(row.record))
+        if any(groups[key] != records for key, records in stored.items()):
+            raise GachaHistoryConflict("저장된 가챠 기록과 내용 또는 횟수가 다릅니다.")
+
+        additions = [
+            history(**owner, source_key=key, position=position, record=record)
+            for key, position, record in entries if key not in stored
+        ]
+        if additions:
+            fields = {*owner, "source_key", "position", "record"}
+            _guard_write(
+                db, table=history.__tablename__, columns=fields, allowed_fields=fields,
+                actor="gacha_history", operation_kind="gacha_history_append",
+            )
+            db.add_all(additions)
+            db.commit()
+        return {"inserted": len(additions)}
+    except Exception:
+        db.rollback()
+        raise
 
 
 def _settings_to_dict(settings: models.GlobalSettings) -> dict[str, Any]:

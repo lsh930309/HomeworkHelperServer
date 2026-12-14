@@ -685,6 +685,35 @@ class ApiClient:
             print(f"provider 인증 상태 저장 실패: {e}")
             return None
 
+    def get_gacha_history(self, *, game: str, server: str, uid: str) -> dict[str, Any] | None:
+        """저장된 계정별 기록을 읽는다. 조회 실패는 빈 이력과 구별한다."""
+        try:
+            response = requests.get(
+                f"{self.base_url}/api/gacha-history",
+                params={"game": game, "server": server, "uid": uid},
+                timeout=10,
+            )
+            self._raise_for_status(response)
+            return response.json()
+        except requests.RequestException:
+            # 요청 예외에는 계정이 담긴 URL이 포함될 수 있다.
+            return None
+
+    def save_gacha_history(
+        self, *, game: str, server: str, uid: str, data: dict[str, Any],
+    ) -> dict[str, int] | None:
+        """판독 및 저장을 호스트에 맡기고 신규 건수를 돌려받는다."""
+        try:
+            response = requests.post(
+                f"{self.base_url}/api/gacha-history",
+                json={"game": game, "server": server, "uid": uid, "data": data},
+                timeout=10,
+            )
+            self._raise_for_status(response)
+            return response.json()
+        except requests.RequestException:
+            return None
+
     def get_daily_checkin_games(self) -> list[dict[str, Any]]:
         """Return registered games that support API-first daily check-in."""
         try:

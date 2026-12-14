@@ -147,6 +147,7 @@ BACKUP_SUMMARY_TABLES = {
     "managed_processes": "게임",
     "web_shortcuts": "웹 바로가기",
     "process_sessions": "플레이 기록",
+    "gacha_history": "가챠 기록",
     "global_settings": "설정",
     "beholder_incidents": "비홀더 사건",
 }
@@ -358,9 +359,11 @@ def _db_summary(path: str | Path) -> dict[str, Any]:
         counts = summary["table_counts"]
         game_count = counts.get("managed_processes", 0)
         session_count = counts.get("process_sessions", 0)
+        gacha_count = counts.setdefault("gacha_history", 0)
         shortcut_count = counts.get("web_shortcuts", 0)
         summary["user_summary"] = (
-            f"게임 {game_count}개, 웹 바로가기 {shortcut_count}개, 플레이 기록 {session_count}건이 들어 있습니다."
+            f"게임 {game_count}개, 웹 바로가기 {shortcut_count}개, 플레이 기록 {session_count}건, "
+            f"가챠 기록 {gacha_count}건이 들어 있습니다."
         )
     except Exception as exc:
         summary["integrity"] = "unreadable"

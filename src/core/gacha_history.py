@@ -155,11 +155,17 @@ def _rng_records(data: dict, server: str, uid: str) -> list[dict]:
     return records
 
 
-def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
-    """입력 전체가 선택과 일치할 때만 반환한다. 서버가 생략되면 검증 여부를 구분한다."""
+def check_history_owner(*, game: str, server: str, uid: str) -> None:
     _text(server)
     _text(uid)
-    if not isinstance(data, dict) or game not in ("wuwa", "zzz"):
+    if game not in ("wuwa", "zzz"):
+        raise ValueError("지원하지 않는 게임입니다.")
+
+
+def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
+    """입력 전체가 선택과 일치할 때만 반환한다. 서버가 생략되면 검증 여부를 구분한다."""
+    check_history_owner(game=game, server=server, uid=uid)
+    if not isinstance(data, dict):
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
     _check_owner(data, server, uid)
     if "data" in data:
