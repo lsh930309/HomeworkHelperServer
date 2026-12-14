@@ -32,7 +32,7 @@ flowchart LR
 | 🎵 Spotify BGM·게임 소리 자동 전환 | Windows 사이드바의 미디어 센터 |
 | ⏱️ 이용 시간·기록 확인 | 호스트 앱 · 대시보드 |
 | 📚 명조·젠존제·스타레일 가챠 백업 미리보기와 가져오기 | [호스트 소스의 명령줄 도구](docs/guides/operations-guide.md#가챠-백업-미리보기와-가져오기) |
-| 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 링크로 한 번 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |
+| 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 화면을 열면 자동 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |
 | ⚡ 게임 자원·회복 시간 확인 | Windows 메인 창 · 사이드바 · Mac 클라이언트 |
 | 📷 촬영·갤러리·음량·녹화 | Windows 사이드바 |
 | 🌙 원격 부팅·Moonlight 연결 | Mac 클라이언트 |

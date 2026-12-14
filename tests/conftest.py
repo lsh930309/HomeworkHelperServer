@@ -11,6 +11,20 @@ import webbrowser
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def block_wuwa_game_logs(monkeypatch):
+    """모든 검사에서 실제 명조 로그 파일을 읽지 못하게 단일 읽기 입구를 막는다.
+
+    로그 내용이 필요한 검사는 이 입구를 fake로 다시 주입한다.
+    """
+    from src.core import wuwa_log
+
+    def blocked(*args, **kwargs):
+        raise AssertionError("검사에서 실제 명조 로그 읽기를 차단했습니다")
+
+    monkeypatch.setattr(wuwa_log, "_read_from", blocked)
+
+
 @pytest.fixture
 def resource_test_isolation(monkeypatch, tmp_path):
     """명시적으로 선택한 자원 검사 모듈만 사용하는 격리 경계다.

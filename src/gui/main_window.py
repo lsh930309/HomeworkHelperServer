@@ -68,6 +68,7 @@ from src.core.resource_observation import resource_target
 from src.core.resource_reconcile import ResourceReconcileCoordinator
 from src.core.daily_checkin_coordinator import DailyCheckInCoordinator
 from src.core.gacha_collection import collect_gacha_history, request_history
+from src.core.wuwa_log import WuwaLogTail
 from src.core.process_monitor import (
     ProcessLifecycleEvent,
     ProcessScanSnapshot,
@@ -200,7 +201,10 @@ class MainWindow(QMainWindow):
         self._work_coordinator.result_ready.connect(self._on_background_work_result)
         self._work_coordinator.error_ready.connect(self._on_background_work_error)
         self._lifecycle_shutdown_event = threading.Event()
-        self._gacha_schedule: tuple[str, str, str, float] | None = None
+        # 게임별 수집 일정. 한 게임의 일정 교체가 다른 게임의 진행 중 작업을 폐기하지 않게 나눈다.
+        self._gacha_schedules: dict[str, tuple] = {}
+        # 명조 로그의 실행별 읽은 위치. 메인 창이 하나만 소유한다.
+        self._wuwa_log_tail = WuwaLogTail()
         self._lifecycle_session_lock = threading.Lock()
         self._lifecycle_session_ids: dict[str, int] = {}
         self._beholder_dialog_active = False
@@ -891,45 +895,60 @@ class MainWindow(QMainWindow):
             if any(p.user_preset_id in GACHA_HISTORY_PRESETS.values() for p in self.data_manager.managed_processes):
                 self._submit_telemetry("gacha_targets", request_history, "/api/gacha-history/targets")
             else:
-                self._gacha_schedule = None
+                self._gacha_schedules.clear()
 
     def _maybe_collect_gacha_history(self) -> None:
-        """기동·대상 변경 직후와 30분마다, 호스트가 수집 허용을 다시 확인한 경우만 조회한다."""
+        """호스트가 수집 허용을 다시 확인한 heartbeat마다 게임별 일정을 따로 판단한다.
+
+        젠존제는 기동·대상 변경 직후와 30분마다, 명조는 이전 작업이 끝났으면 매번 로그를 확인한다.
+        """
         if self._shutting_down or self._beholder_restore_runtime_suspended:
             return
         manager = self.data_manager
-        target = manager.global_settings.gacha_history_targets.get("zzz")
-        preset = GACHA_HISTORY_PRESETS["zzz"]
-        process_id = next((p.id for p in manager.managed_processes if p.user_preset_id == preset), None)
-        if not process_id or not target:
-            self._gacha_schedule = None
-            return
-        server, uid = target.get("server"), target.get("uid")
-        if not server or not uid:
-            self._gacha_schedule = None
-            return
-        now = time.monotonic()
-        previous = self._gacha_schedule
-        if previous and previous[:3] == (process_id, server, uid) and now - previous[3] < 1800:
-            return
+        schedules = self._gacha_schedules
+        for game, preset in GACHA_HISTORY_PRESETS.items():
+            target = manager.global_settings.gacha_history_targets.get(game) or {}
+            process = next((p for p in manager.managed_processes if p.user_preset_id == preset), None)
+            server, uid = target.get("server"), target.get("uid")
+            if process is None or not server or not uid:
+                schedules.pop(game, None)
+                continue
+            owner = (process.id, server, uid)
+            previous = schedules.get(game)
+            now = time.monotonic()
+            if game == "zzz":
+                if previous and previous[:3] == owner and now - previous[3] < 1800:
+                    continue
+            elif "gacha_" + game in (
+                (work := self._work_coordinator.snapshot()).running_telemetry + work.pending_telemetry
+            ):
+                # 명조: 진행 중 작업이 있으면 새로 제출하지 않는다. 대상이 바뀌었으면 일정만 교체해 폐기한다.
+                if previous and previous[:3] != owner:
+                    schedules[game] = (*owner, now)
+                continue
 
-        schedule = (process_id, server, uid, now)
-        self._gacha_schedule = schedule
+            schedule = (*owner, now)
+            schedules[game] = schedule
 
-        def is_current() -> bool:
-            return (
-                not self._lifecycle_shutdown_event.is_set()
-                and not self._shutting_down and not self._beholder_restore_runtime_suspended
-                and self._gacha_schedule is schedule
-                and manager.global_settings.gacha_history_targets.get("zzz") == {"server": server, "uid": uid}
-                and any(p.id == process_id and p.user_preset_id == preset for p in manager.managed_processes)
-            )
+            def is_current(game=game, preset=preset, schedule=schedule) -> bool:
+                process_id, server, uid, _ = schedule
+                return (
+                    not self._lifecycle_shutdown_event.is_set()
+                    and not self._shutting_down and not self._beholder_restore_runtime_suspended
+                    and self._gacha_schedules.get(game) is schedule
+                    and manager.global_settings.gacha_history_targets.get(game) == {"server": server, "uid": uid}
+                    and any(p.id == process_id and p.user_preset_id == preset for p in manager.managed_processes)
+                )
 
-        if self._submit_telemetry(
-            "gacha_zzz", collect_gacha_history, process_id=process_id,
-            game="zzz", server=server, uid=uid, is_current=is_current,
-        ) is None:
-            self._gacha_schedule = None
+            extra = {} if game == "zzz" else {
+                "log_tail": self._wuwa_log_tail,
+                "game_paths": (process.monitoring_path, process.launch_path),
+            }
+            if self._submit_telemetry(
+                "gacha_" + game, collect_gacha_history, process_id=process.id,
+                game=game, server=server, uid=uid, is_current=is_current, **extra,
+            ) is None:
+                schedules.pop(game, None)
 
     def _collect_runtime_heartbeat(self, shutdown: bool) -> object:
         return self._background_transport.post_json(
@@ -1055,7 +1074,7 @@ class MainWindow(QMainWindow):
             return
         self._wake_recovery_in_progress = True
         logger.info("Windows native resume 감지")
-        self._gacha_schedule = None
+        self._gacha_schedules.clear()
         self._work_coordinator.invalidate_telemetry()
         self._timer_registry.restart_desired()
         QTimer.singleShot(2000, lambda: self._submit_telemetry(

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import io
+from pathlib import Path
 import sys
 from threading import Event
 from types import SimpleNamespace
@@ -417,7 +418,7 @@ def scheduler(monkeypatch, hoyo):
     window = SimpleNamespace(
         _shutting_down=False, _beholder_restore_runtime_suspended=False,
         _lifecycle_shutdown_event=Event(), data_manager=manager,
-        _gacha_schedule=None, _submit_telemetry=submit,
+        _gacha_schedules={}, _submit_telemetry=submit,
     )
     monkeypatch.setattr(main_window, "time", SimpleNamespace(monotonic=lambda: now.value))
     monkeypatch.setattr(hoyolab, "get_hoyolab_service", lambda: hoyo)
@@ -563,3 +564,220 @@ def test_wuwa_explicit_input_needs_the_same_live_game_and_owner(
     assert [r["item_id"] for r in rows] == (list(map(str, ITEMS)) if case == "valid" else [])
     out, err = capsys.readouterr()
     assert marker not in out + err + caplog.text + str(writes) + str(rows)
+
+
+# --- 명조 로그 링크 자동 수집 ---------------------------------------------------------
+
+WUWA_TARGET = {"server": "asia", "uid": WUWA["uid"]}
+WUWA_TOKEN = "fixture:wave:3:100.000000"
+
+
+def wuwa_link(*, uid=WUWA["uid"], server="asia", record="PRIVATE_LOG_RECORD"):
+    from src.core import wuwa_history
+
+    return (f"{wuwa_history._PAGE}svr_id={wuwa_history._SERVERS[server]}&player_id={uid}&lang=ko"
+            f"&gacha_id=2&gacha_type=3&svr_area=global&record_id={record}&resources_id=1&platform=PC")
+
+
+def open_wuwa_session(session_id=1, token=WUWA_TOKEN, start=100):
+    from src.data import database, models
+
+    with database.SessionLocal.begin() as db:
+        db.add(models.ProcessSession(id=session_id, process_id="wave", start_timestamp=start,
+                                     session_status="open", session_owner="process_monitor",
+                                     lease_token=token))
+
+
+@pytest.fixture
+def wuwa_auto(client, monkeypatch):
+    """로그 링크·게임 프로세스·게임 서버만 합성으로 바꾸고 로컬 API는 격리 DB를 그대로 쓴다."""
+    import requests
+    from src.core import gacha_collection, wuwa_history, wuwa_log
+
+    register_games()
+    target(client, WUWA)
+    state = SimpleNamespace(link=wuwa_link(), tokens=[], paths=[], calls=[], gets=[], posts=[], inserted=[],
+                            started=100, rows=True, during=None)
+
+    def local(path, payload=None):
+        if payload is None:
+            state.gets.append(path)
+            return client.get(path).json()
+        state.posts.append(payload)
+        response = client.post(path, json=payload)
+        if response.status_code != 200:
+            raise ValueError
+        state.inserted.append(response.json()["inserted"])
+        return response.json()
+
+    def latest(_self, paths, runtime_token):
+        state.paths.append(tuple(paths))
+        state.tokens.append(runtime_token)
+        return state.link
+
+    def process(pid):
+        assert pid == 3
+        return SimpleNamespace(is_running=lambda: True, create_time=lambda: state.started)
+
+    def post(session, url, *, json, timeout, allow_redirects):
+        assert url == wuwa_history._QUERY and not allow_redirects
+        state.calls.append(json["cardPoolType"])
+        if state.during and json["cardPoolType"] == 1:
+            state.during()
+        rows = [] if json["cardPoolType"] != 1 or not state.rows else [
+            {"resourceId": item, "name": f"품목{item}", "qualityLevel": 3,
+             "cardPoolType": "공명자 이벤트", "time": "2026-01-01 12:00:00", "count": 1}
+            for item in ITEMS
+        ]
+        return SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": rows})
+
+    monkeypatch.setattr(gacha_collection, "request_history", local)
+    monkeypatch.setattr(wuwa_log.WuwaLogTail, "latest", latest)
+    found = lambda path: (Path(path) / "Client.log",) if path == "C:/합성/명조" else ()
+    for module in (wuwa_log, gacha_collection):
+        monkeypatch.setattr(module, "find_log_files", found, raising=False)
+    monkeypatch.setattr(wuwa_history.psutil, "Process", process)
+    monkeypatch.setattr(requests.Session, "post", post)
+
+    def run(is_current=lambda: True):
+        gacha_collection.collect_gacha_history(
+            process_id="wave", game="wuwa", **WUWA_TARGET, is_current=is_current,
+            log_tail=wuwa_log.WuwaLogTail(), game_paths=(None, "C:/없음", "C:/합성/명조"),
+        )
+
+    state.run = run
+    return state
+
+
+def test_wuwa_log_link_is_collected_once_and_repeated_link_adds_nothing(client, wuwa_auto, caplog):
+    s = wuwa_auto
+    open_wuwa_session()
+    s.run()
+    assert s.tokens and set(s.tokens) == {WUWA_TOKEN}
+    assert set(s.paths) == {(Path("C:/합성/명조") / "Client.log",)}
+    assert s.calls == list(range(1, 9))
+    assert len(s.posts) == 1
+    assert {key: s.posts[0][key] for key in ("process_id", "session_id", "runtime_token")} == {
+        "process_id": "wave", "session_id": 1, "runtime_token": WUWA_TOKEN,
+    }
+    assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
+    s.run()
+    assert s.inserted == [10, 0]
+    assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
+    assert "PRIVATE_LOG_RECORD" not in caplog.text + str(records(client, WUWA))
+
+
+@pytest.mark.parametrize("case", [
+    "no_link", "no_session", "two_sessions", "pid_reused", "target_released", "not_current",
+    "other_uid", "other_server", "empty", "replaced_while_querying", "query_failure",
+])
+def test_wuwa_log_collection_writes_nothing_unless_same_run_and_owner(client, wuwa_auto, caplog, case):
+    import requests
+    from src.data import database, models
+
+    s = wuwa_auto
+    if case != "no_session":
+        open_wuwa_session()
+    is_current = lambda: True
+    if case == "no_link":
+        s.link = None
+    elif case == "two_sessions":
+        open_wuwa_session(2, "fixture:wave:4:150.000000", 150)
+    elif case == "pid_reused":
+        s.started = 101
+    elif case == "target_released":
+        target(client, {"game": "wuwa"})
+    elif case == "not_current":
+        is_current = lambda: False
+    elif case == "other_uid":
+        s.link = wuwa_link(uid="999")
+    elif case == "other_server":
+        s.link = wuwa_link(server="sea")
+    elif case == "empty":
+        s.rows = False
+    elif case == "replaced_while_querying":
+        def replace():
+            with database.SessionLocal.begin() as db:
+                previous = db.get(models.ProcessSession, 1)
+                previous.end_timestamp, previous.session_status = 200, "closed"
+            open_wuwa_session(2, "fixture:wave:3:300.000000", 300)
+        s.during = replace
+    elif case == "query_failure":
+        def fail():
+            raise requests.ConnectionError("PRIVATE_LOG_RECORD " + s.link)
+        s.during = fail
+    s.run(is_current)
+    assert not s.posts
+    assert records(client, WUWA) == []
+    if case in ("no_link", "no_session", "two_sessions", "pid_reused", "target_released",
+                "not_current", "other_uid", "other_server"):
+        assert not s.calls
+    assert "PRIVATE_LOG_RECORD" not in caplog.text
+    assert "aki-gm-resources" not in caplog.text
+
+
+@pytest.fixture
+def both_games(scheduler):
+    """두 게임이 함께 등록된 창에서 제출된 작업 키와 실행 순서를 기록한다."""
+    from src.core.wuwa_log import WuwaLogTail
+
+    s = scheduler
+    s.manager.managed_processes.append(
+        SimpleNamespace(id="wave", user_preset_id="wuwa", monitoring_path="C:/합성/Wuthering Waves.exe",
+                        launch_path=None))
+    s.manager.global_settings.gacha_history_targets = {"zzz": ACCOUNT, "wuwa": WUWA_TARGET}
+    s.keys, s.pending = [], {}
+
+    def submit(key, function, *args, **kwargs):
+        s.keys.append(key)
+        s.pending[key] = lambda: function(*args, **kwargs)
+        return len(s.keys)
+
+    s.window._submit_telemetry = submit
+    s.window._api_backoff_until, s.window._api_backoff_failures = {}, {}
+    s.window._wuwa_log_tail = WuwaLogTail()
+    s.window._work_coordinator = SimpleNamespace(snapshot=lambda: SimpleNamespace(
+        accepting=True, running_telemetry=tuple(sorted(s.pending)), pending_telemetry=(),
+        running_lifecycle=(), pending_lifecycle={},
+    ))
+    return s
+
+
+def finish(s, key):
+    """제출된 작업의 완료를 알린다. 실제 조회 결과는 이 일정 검사의 대상이 아니다."""
+    from src.gui import main_window
+    from src.gui.work_coordinator import WorkResult
+
+    s.pending.pop(key)
+    result = WorkResult("telemetry", key, 1, None)
+    main_window.MainWindow._on_background_work_result(s.window, result)
+
+
+def test_wuwa_heartbeat_schedule_does_not_disturb_zzz(both_games, monkeypatch):
+    from src.gui import main_window
+
+    s = both_games
+    s.tick()
+    assert sorted(s.keys) == ["gacha_wuwa", "gacha_zzz"]
+    s.tick()
+    assert sorted(s.keys) == ["gacha_wuwa", "gacha_zzz"]
+    finish(s, "gacha_wuwa")
+    s.now.value += 60
+    s.tick()
+    assert s.keys.count("gacha_wuwa") == 2 and s.keys.count("gacha_zzz") == 1
+    finish(s, "gacha_wuwa")
+    s.now.value += 1740
+    s.tick()
+    assert s.keys.count("gacha_zzz") == 2 and s.keys.count("gacha_wuwa") == 3
+
+
+@pytest.mark.parametrize("change", ["wuwa_released", "wuwa_unregistered"])
+def test_wuwa_is_not_submitted_without_target_or_game_and_zzz_keeps_running(both_games, change):
+    s = both_games
+    if change == "wuwa_released":
+        s.manager.global_settings.gacha_history_targets = {"zzz": ACCOUNT}
+    else:
+        s.manager.managed_processes[:] = [p for p in s.manager.managed_processes if p.id != "wave"]
+    s.tick()
+    s.tick()
+    assert s.keys == ["gacha_zzz"]

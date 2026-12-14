@@ -5,6 +5,7 @@ from collections.abc import Callable
 import logging
 
 from src.api.runtime_config import resolve_local_api_base_url
+from src.core.wuwa_log import WuwaLogTail, find_log_files
 
 
 logger = logging.getLogger(__name__)
@@ -31,9 +32,16 @@ def request_history(path: str, payload: dict | None = None) -> dict:
 
 def collect_gacha_history(
     *, process_id: str, game: str, server: str, uid: str, is_current: Callable[[], bool],
+    log_tail: WuwaLogTail | None = None, game_paths: tuple[str | None, ...] = (),
 ) -> None:
     """한 번 확정한 대상만 사용하고 폐기된 작업의 응답은 반영하지 않는다."""
-    if game != "zzz" or not is_current():
+    if not is_current():
+        return
+    if game == "wuwa":
+        if log_tail is not None:
+            _collect_wuwa(process_id, server, uid, is_current, log_tail, game_paths)
+        return
+    if game != "zzz":
         return
     try:
         from src.services.hoyolab import get_hoyolab_service
@@ -55,3 +63,33 @@ def collect_gacha_history(
     except Exception:
         # 작업 큐의 오류 메시지로 계정·응답·SDK 예외가 전파되지 않게 한다.
         logger.warning("가챠 기록 갱신에 실패했습니다. 다음 주기에 다시 확인합니다.")
+
+
+def _collect_wuwa(
+    process_id: str, server: str, uid: str, is_current: Callable[[], bool],
+    log_tail: WuwaLogTail, game_paths: tuple[str | None, ...],
+) -> None:
+    """이번 실행의 로그에 새로 기록된 링크가 있을 때만 조회한다. 링크는 메모리에서만 쓴다."""
+    try:
+        from src.core.wuwa_history import _same_process, read_wuwa_history
+
+        path = "/api/gacha-history/active/wuwa"
+        active = request_history(path)
+        if (not active or (active.get("process_id"), active.get("server"), active.get("uid")) != (process_id, server, uid)
+                or not _same_process(active["runtime_token"])):
+            return
+
+        def current() -> bool:
+            return is_current() and request_history(path) == active and _same_process(active["runtime_token"])
+
+        files = next((found for found in map(find_log_files, game_paths) if found), ())
+        link = log_tail.latest(files, active["runtime_token"])
+        if link is None:
+            return
+        data = read_wuwa_history(link, active, current)
+        if not current() or not data["pulls"]:
+            return
+        request_history("/api/gacha-history/collect", {**active, "data": data})
+    except Exception:
+        # 링크·계정·응답·예외 내용을 남기지 않는다. 다음에 기록 화면을 열면 다시 조회한다.
+        logger.warning("명조 가챠 기록 갱신에 실패했습니다. 게임에서 기록 화면을 다시 열면 재시도합니다.")
