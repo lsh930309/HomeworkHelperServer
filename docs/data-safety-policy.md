@@ -258,12 +258,12 @@ UID는 4자리를 초과하는 숫자 계정만 끝 네 자리를 보인다. 같
 저장된 이력을 확인한다. 장애 복구 모드로 시작했다면 복구 후 정상 재시작할 때 확인한다.
 이력 저장은 도감 조회를 기다리지 않는다. 미리보기와 중복 기록만 있는 요청은 보완을 시작하지 않는다.
 
-호스트는 게임·품목 ID별로 반복 획득을 합치고 내장 품목과 정상 등록된 자료는 건너뛴다.
+호스트는 게임·품목 ID별로 반복 획득을 합치고 내장 품목과 등록이 끝난 품목은 건너뛴다.
 내장 목록을 읽지 못한 게임은 자동 등록을 보류한다. 같은 품목에 기록된 등급 중 하나라도 공개 도감과
 일치하거나 모든 기록의 등급이 비어 있으면 등록한다. 화면에서는 계정별로 등급을 다시 대조하며
 원본의 빈 등급은 그대로 둔다.
 공개 도감에 아직 품목이 없거나 통신이 끊기면 15분 간격의 정기 점검에서 다시 시도한다.
-캐릭터의 큰 그림이 늦게 공개되면 먼저 등록한 아이콘을 유지하고 큰 그림이 나중에 제공되는지 확인한다.
+등록한 캐릭터에 큰 그림이 없으면 기존 이름·종류·등급과 아이콘을 유지하고 큰 그림만 다시 찾는다.
 외부 조회 중에는 DB를 점유하지 않는다. 등록 직전에 현재 이력과 도감을 다시 대조해
 복원으로 사라진 품목이나 그사이 바뀐 자료에 늦게 도착한 결과를 적용하지 않는다.
 
@@ -272,18 +272,34 @@ UID는 4자리를 초과하는 숫자 계정만 끝 네 자리를 보인다. 같
 1~20자리 숫자 문자열)만 지정한다. 품목의 자동 보완과 직접 등록 모두 지정된 공개 도감과 이미지 서버에만
 HTTPS GET 요청을 보낸다. 외부 주소를 입력받거나 리디렉션을 따르지 않으며 계정·이력·인증 정보를 전송하지 않는다.
 
-명조는 Encore.moe에서 공명자·무기를 찾고 젠레스 존 제로는 Starward와 Enka.Network의
-에이전트·W-엔진 ID와 등급을 대조한다. 소녀전선2는 EXILIUM 한국어판의
-[인형](https://exilium.xyz/ko/doll)·[장비](https://exilium.xyz/ko/weapon) ID로 이름과 그림을 찾는다.
-한 종류의 한 품목으로 확인되면 이름·종류·등급과 아이콘, 제공되는 큰 그림을 검사하고
-호스트 앱 데이터의 `gacha_catalog/{game}/{item_id}.zip`에 저장한다. 재등록 시 완성된 파일로
-한 번에 교체한다. 조회나 검사가 실패하면 기존 파일을 유지한다. 이 파일은 계정 간에 공유하며
-호스트 DB 백업·복원 대상에서 제외된다.
+**자동 보완과 직접 등록에 쓰는 공개 도감**
+
+같은 게임·품목 ID에 대해 아래 순서로 한국어 이름·종류·등급을 먼저 확인하고, 부족한 그림만 다음
+출처에서 찾는다. 종류나 등급이 다르거나 출처에서 제공한 한국어 이름이 다르면 그 자료는 건너뛴다.
+등록에는 아이콘이 필요하며 캐릭터의 큰 그림(LD)은 없어도 된다.
+
+| 품목 | 한국어 이름·종류·등급 | 아이콘 | 큰 그림 |
+|---|---|---|---|
+| 명조 공명자 | [Encore.moe](https://encore.moe/?lang=ko) → [쿠로 공식 공략](https://guide-server.aki-game.net/role/avatar/list) → [WuWa Tracker](https://wuwatracker.com/ko/characters) | 이름과 같은 순서 | 이름과 같은 순서 |
+| 명조 무기 | Encore.moe → [WuWa Tracker](https://wuwatracker.com/ko/weapons) | Encore.moe → WuWa Tracker → [Wuthering Wiki](https://wuthering.wiki/weapon_21010016.html) | 해당 없음 |
+| 젠레스 존 제로 에이전트 | [Enka.Network](https://github.com/EnkaNetwork/API-docs/tree/master/store/zzz) | HoYoverse 공식 초상화 → Enka.Network | Enka.Network → [Nanoka](https://zzz.nanoka.cc/) |
+| 젠레스 존 제로 W-엔진 | Enka.Network | Enka.Network | 해당 없음 |
+| 소녀전선2 인형 | [EXILIUM](https://exilium.xyz/ko/doll) → [gf2kr](https://github.com/gf2kr/gf2kr.github.io) | EXILIUM → gf2kr → [공식 인형 명부](https://gf2.haoplay.com/kr/roleinfo/allroles.html) | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/dolls) |
+| 소녀전선2 장비 | [EXILIUM](https://exilium.xyz/ko/weapon) 필수 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/weapons) → [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) | 해당 없음 |
+
+명조 무기는 한국어 이름과 등급을 확인한 뒤 Wuthering Wiki의 게임 ID와 등급을 대조해 그림을 보완한다.
+젠레스 존 제로의 공식 초상화는 게임 ID로 찾고 Nanoka의 큰 그림은 Enka.Network의 그림 번호로 찾는다.
+소녀전선2의 공식 명부는 그림의 게임 ID와 한국어 이름을 함께 확인한다. TsunCloud의 인형 반신상은
+gf2kr의 인형 식별자와 영문 이름으로 대조한다. 장비는 EXILIUM에 한국어 이름이 없으면 등록을 보류한다.
+
+검사를 마친 자료는 호스트 앱 데이터의 `gacha_catalog/{game}/{item_id}.zip`에 저장한다.
+직접 재등록하면 품목 전체를 한 번에 교체한다. 조회나 검사가 실패하거나 새 자료에 기존 큰 그림이
+빠지면 기존 파일을 유지한다. 이 파일은 계정 간에 공유하며 호스트 DB 백업·복원 대상에서 제외된다.
 
 등록 결과와 루프백 `GET /api/dashboard/gacha-art/{game}/{item_id}`는 `name`, `kind`
 (`character` 또는 `weapon`), `rank`, `hero`(큰 그림 유무)를 반환한다. 같은 경로 뒤에 `/icon` 또는
 `/hero`를 붙이면 PNG나 WebP 그림을 읽는다. 요청한 자료가 없거나 읽을 수 없으면 404를 반환한다.
-소녀전선2는 공개 도감 등록과 조회를 지원하며 발주 이력 입력은 지원하지 않는다.
+소녀전선2는 공개 도감 직접 등록과 조회만 지원한다. 한국판 발주 이력 입력과 실제 이력 ID 대조는 지원 범위에서 제외된다.
 **가챠 기록** 탭이 열려 있으면 현재 계정에서 빠진 도감 자료와 캐릭터의 큰 그림만 로컬 도감 API로
 다시 확인한다. 자료가 준비되면 표시 중인 과거 기록에도 자동으로 반영하고 누락이 없으면 확인을 마친다.
 이 과정은 외부 도감 등록이나 게임 이력 수집을 시작하지 않는다. 새로 저장된 뽑기 기록까지 보려면
@@ -298,6 +314,10 @@ HTTPS GET 요청을 보낸다. 외부 주소를 입력받거나 리디렉션을 
 원래 이름이 비어 있고 내장 이름과 그림이 있을 때 이름을 채운다. 스타레일은 원래 이름을 유지한다.
 게임과 품목 ID가 모두 일치하는 그림만 사용한다. 배너 카드에는 큰 그림을 우선하고 큰 그림이 없으면
 품목 아이콘을, 그림이 없으면 기본 문양을 표시한다.
+
+**기존 내장 자료의 출처**
+
+Starward는 젠레스 존 제로의 내장 자료에만 사용한다. 방부도 내장 자료만 표시한다.
 
 | 게임 | 로고·이미지 권리자 | 자료 출처 |
 |---|---|---|

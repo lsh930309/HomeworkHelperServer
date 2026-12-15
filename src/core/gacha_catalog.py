@@ -54,12 +54,14 @@ def _fetch_item(game: str, item_id: str, **options):
 
     try:
         item = fetch_catalog_item(game, item_id, **options)
-        images = {"icon": item["icon"]}
+        # 원격 그림은 제공처를 선택할 때 검사한다. 큰 그림만 보완할 때는 로컬 아이콘을 재사용한다.
+        icon = item["icon"]
+        if icon is None:
+            icon, _ = read_catalog_item(game, item_id, "icon")
+        images = {"icon": icon}
         if item.get("hero") is not None:
             images["hero"] = item["hero"]
         metadata = _metadata(item, "hero" in images)
-        for raw in images.values():
-            _check_image(raw)
     except Exception:
         raise LookupError("공개 도감에서 품목을 확인하지 못했습니다.") from None
     return metadata, images
@@ -91,7 +93,10 @@ def _write_item(path: Path, game: str, item_id: str, metadata: dict, images: dic
 def register_catalog_item(game: str, item_id: str) -> dict:
     """원본 크기의 아이콘과 선택적 일러스트를 검증한 뒤 품목 전체를 한 번에 교체한다."""
     path = _item_path(game, item_id)
-    return _write_item(path, game, item_id, *_fetch_item(game, item_id))
+    metadata, images = _fetch_item(game, item_id)
+    if not metadata["hero"] and read_catalog_item(game, item_id, "hero", check_files=True):
+        raise LookupError("기존 큰 그림을 유지합니다.")
+    return _write_item(path, game, item_id, metadata, images)
 
 
 def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, check_files=False):
@@ -167,7 +172,7 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
             current = read_catalog_item(*key, check_files=True) if original else None
             if current and (current["kind"] != "character" or current["hero"]):
                 continue
-            metadata, images = _fetch_item(*key, catalogs=catalogs, require_hero=bool(current))
+            metadata, images = _fetch_item(*key, catalogs=catalogs, existing=current)
             if stopped():
                 return
             # 등급이 다른 계정이 있어도 일치하는 계정에는 자료를 제공한다.

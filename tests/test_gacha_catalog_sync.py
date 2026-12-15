@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from test_dashboard_gacha_history import DASHBOARD, dashboard
-from test_gacha_catalog import ART, catalog_dir, catalog_pages, png, register
+from test_gacha_catalog import ART, catalog_dir, catalog_pages, png, register, replace_responses, reply
 from test_gacha_history_import import apply_preview, preview
 from test_gacha_history_storage import PATH, WUWA, ZZZ, client, pulls, records, save, signals
 
@@ -354,6 +354,43 @@ def test_late_hero_does_not_overwrite_refreshed_icon(dashboard, monkeypatch):
     sync()
     assert dashboard.get(url + "/icon").content == png("blue")
     assert dashboard.get(url + "/hero").status_code == 404
+
+
+def test_enka_art_outage_recovers_on_retry_without_new_pulls(dashboard, catalog_pages, monkeypatch):
+    from src.core import gacha_catalog
+
+    # 출시 전 묶음에 앨리스가 없었던 호스트를 재현한다.
+    monkeypatch.setattr(gacha_catalog, "_bundled_items", lambda game: set())
+    save(dashboard, ZZZ, entries("1401", "1401"), 2)
+    raw = records(dashboard, ZZZ)
+    enka = "https://enka.network/ui/zzz/IconRole46.png"
+    nanoka = "https://static.nanoka.cc/assets/zzz/IconRole46.webp"
+    failures = {enka: reply(status=503), nanoka: reply(b"broken")}
+    calls = replace_responses(monkeypatch, failures)
+    deferred = set()
+    sync(deferred=deferred)
+    url = f"{ART}/zzz/1401"
+    assert dashboard.get(url + "/icon").content == png("pink")
+    assert dashboard.get(url + "/hero").status_code == 404
+    calls.clear()
+    sync(deferred=deferred)
+    assert not calls
+    del failures[nanoka]
+    # 기존 아이콘과 다른 인물의 그림을 합치지 않는다.
+    names = catalog_pages["/zzz/locs.json"]["ko"]
+    names["Alice"] = "다른 인물"
+    sync()
+    assert dashboard.get(url + "/hero").status_code == 404
+    assert not any(path.endswith((".png", ".webp")) for path in calls)
+    names["Alice"] = "앨리스"
+    sync()
+    assert dashboard.get(url + "/hero").content == png("lime")
+    assert dashboard.get(url + "/icon").content == png("pink")
+    assert [p for p in calls if p.endswith((".png", ".webp"))] == [enka, nanoka]
+    calls.clear()
+    sync()
+    assert not calls
+    assert records(dashboard, ZZZ) == raw
 
 
 def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, catalog_pages, monkeypatch):
