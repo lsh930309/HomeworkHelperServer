@@ -174,7 +174,7 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.ok(cards.some(c => c.includes('미등록') && c.includes('<svg') && !c.includes('<img')));
   assert.ok(html.includes(gameLogo('zzz')));
   assert.equal(html.match(/<button class="stop /g).length, 2);
-  assert.equal(html.match(/<tr /g).length, 3);
+  assert.equal(html.match(/<tbody>.*?<\/tbody>/s)[0].match(/<tr /g).length, 3);
   assert.ok(html.match(/<button class="stop .*?<\/button>/s)?.[0].includes(itemArt('zzz', '1091')));
   assert.ok(html.match(/<tbody>.*?<\/tbody>/s)?.[0].includes(itemArt('zzz', '1091')));
   assert.doesNotMatch(html.match(/<tbody>.*?<\/tbody>/s)[0], /무기 전용|상시 전용/);
@@ -193,6 +193,7 @@ test('최고 등급을 판정할 수 없는 계정은 카드 없이 미확인 �
   assert.equal(cardsIn(html).length, 0);
   assert.doesNotMatch(html, /aria-label="배너 선택"|이전 배너|다음 배너/);
   assert.doesNotMatch(html, /aria-label="획득 보기"/);
+  assert.doesNotMatch(html, /luck-comparison|luck-summary/);
   const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
   assert.equal(table.match(/<tr /g).length, 2);
   assert.ok(table.includes('리나') && table.includes(itemArt('zzz', '1211')));
@@ -279,6 +280,37 @@ test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 �
   assert.match(hit, /aria-label="반천장 성공"/);
   assert.doesNotMatch(hit, /최소|미확인/);
   assert.match(html, /0스택/);
+});
+
+test('계정의 두 이론 위치와 비교 인원별 관측 비율의 표준편차를 구분한다', () => {
+  const html = render([account('wuwa', Array.from({ length: 74 }, (_, i) =>
+    pull(i ? '21050076' : '1404', {
+      rank: i ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+    })))]);
+  const stats = html.match(/<section class="account-stats".*?<\/section>/s)[0];
+  const summaries = [...stats.matchAll(/<dd class="luck-summary">(.*?)<\/dd>/gs)].map(m => m[1]);
+  assert.equal(summaries.length, 2);
+  assert.match(summaries[0], /기대 55\.6회.*이론 하위 22\.4%/s);
+  assert.match(summaries[1], /기대 50\.0%.*이론 상위 15\.9%/s);
+  assert.match(stats, /<summary>비교 인원과 운<\/summary>/);
+  const table = stats.match(/<tbody class="luck-values">(.*?)<\/tbody>/s)[1];
+  const rows = [...table.matchAll(/<tr>(.*?)<\/tr>/gs)].map(m =>
+    [...m[1].matchAll(/<t[hd][^>]*>([^<]+)</g)].map(c => c[1]));
+  assert.deepEqual(rows, [
+    ['미지정', '—', '—'],
+    ['1천 명', '±1.3186%p', '±1.1554%p'],
+    ['10만 명', '±0.1319%p', '±0.1155%p'],
+    ['1천만 명', '±0.0132%p', '±0.0116%p'],
+    ['1억 명', '±0.0042%p', '±0.0037%p'],
+    ['무한대', '±0%p', '±0%p'],
+  ]);
+});
+
+test('픽업 경쟁이 없는 무기는 비교자 수가 무한대여도 반천 운을 표시하지 않는다', () => {
+  const html = render([account('wuwa', [pull('21020015', { banner_type: '2', rank: '5' })])]);
+  assert.equal(html.match(/class="luck-summary"/g).length, 1);
+  assert.match(html, /무한대<\/th><td>±0%p<\/td><td>—<\/td>/);
+  assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
 test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {
