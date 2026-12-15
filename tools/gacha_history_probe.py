@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""가챠 백업을 진단하거나 로컬 호스트에서 이력 가져오기, 자동 수집 설정, 공개 도감 등록을 한다."""
+"""가챠 백업을 진단하거나 로컬 호스트에서 이력 가져오기, StarDB 대조, 자동 수집 설정, 도감 등록을 한다."""
 from __future__ import annotations
 
 import argparse
@@ -30,6 +30,12 @@ _REASONS = {
     "missing_item": "품목 ID를 확인할 수 없습니다.",
     "incomplete_group": "일부만 있는 획득 묶음입니다.",
     "conflict": "같은 기록의 내용이 다릅니다.",
+    "missing_lang": "저장 기록에 언어 정보가 없습니다.",
+    "missing_count": "저장 기록에서 획득 수량을 확인할 수 없습니다.",
+    "manual": "수동 입력한 기록입니다.",
+    "unknown_banner": "배너 유형을 확인할 수 없습니다.",
+    "precision_loss": "획득 시각을 초 단위로 정확히 표현할 수 없습니다.",
+    "language_mismatch": "기록의 언어가 일치하지 않습니다.",
 }
 
 
@@ -60,6 +66,17 @@ def _import_history(payload: dict, *, apply: bool) -> int:
         return 0
     result = _post_history("/api/gacha-history/import", {**payload, "expected": summary})
     print(json.dumps({"inserted": result["inserted"]}))
+    return 0
+
+
+def _stardb_preview(payload: dict) -> int:
+    summary = _post_history("/api/gacha-history/stardb/preview", payload)
+    display = {key: summary[key] for key in ("total", "matched", "ready", "held")}
+    if any(type(n) is not int or n < 0 for n in display.values()):
+        raise ValueError
+    display["reasons"] = [_REASONS.get(reason, "판정 보류") for reason in summary["reasons"]]
+    print(json.dumps(display, ensure_ascii=False))
+    print("로컬 대조만 완료했습니다. 외부로 전송하지 않았습니다. StarDB에 올린 기록은 공개될 수 있습니다.", file=sys.stderr)
     return 0
 
 
@@ -126,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--confirm-server", action="store_true", help="파일에 없는 서버를 직접 확인했을 때 지정")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="호스트 DB와 비교만 하기")
+    mode.add_argument("--stardb-preview", action="store_true", help="젠존제 호스트 기록과 StarDB 내보내기 파일 대조")
     mode.add_argument("--apply", action="store_true", help="미리보기 후 확인한 기록 가져오기")
     mode.add_argument("--enable-auto", action="store_true", help="게임별 자동 수집 계정 지정 또는 변경")
     mode.add_argument("--disable-auto", action="store_true", help="게임별 자동 수집 해제")
@@ -134,7 +152,9 @@ def main(argv: list[str] | None = None) -> int:
     args = None
     try:
         args = parser.parse_args(argv)
-        if args.confirm_server and not (args.preview or args.apply):
+        if args.confirm_server and not (args.preview or args.apply or args.stardb_preview):
+            raise ValueError
+        if args.stardb_preview and (args.game != "zzz" or args.srs_profile is not None):
             raise ValueError
         if args.catalog_item is not None:
             if (args.game not in ("wuwa", "zzz", "gfl2") or args.server is not None
@@ -167,10 +187,19 @@ def main(argv: list[str] | None = None) -> int:
         uid = _read_private()
         data = read_backup_file(args.file, srs_profile=args.srs_profile, uid=uid)
         owner = {"game": args.game, "server": args.server, "uid": uid}
+        if args.stardb_preview:
+            try:
+                return _stardb_preview({**owner, "data": data, "confirm_server": args.confirm_server})
+            except (Exception, KeyboardInterrupt):
+                print("StarDB 내보내기 파일과 계정, 로컬 호스트 연결을 확인하세요.", file=sys.stderr)
+                return 2
         if args.preview or args.apply:
             return _import_history({**owner, "data": data, "confirm_server": args.confirm_server}, apply=args.apply)
         history = read_history(data, **owner)
     except SRSProfileRequired as exc:
+        if args and args.stardb_preview:
+            print("StarDB의 젠존제 내보내기 파일을 지정하세요.", file=sys.stderr)
+            return 2
         print("--srs-profile 선택 가능 번호 " + ", ".join(exc.keys), file=sys.stderr)
         return 2
     except (OSError, ValueError, TypeError, KeyError, RecursionError, EOFError, getpass.GetPassWarning):

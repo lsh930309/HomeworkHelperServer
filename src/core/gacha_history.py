@@ -91,6 +91,17 @@ def _offset_minutes(raw: str, zone: int | None) -> int | None:
     return int(seconds // 60)
 
 
+def gacha_instant(record: dict) -> str:
+    raw = record["time"]
+    stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone(timedelta(minutes=record["offset_minutes"])))
+    try:
+        return stamp.astimezone(timezone.utc).isoformat()
+    except OverflowError:
+        raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
+
+
 def _wuwa_item_id(value) -> str | None:
     if value is None or (type(value) is int and value <= 0):
         return None

@@ -345,6 +345,26 @@ Starward는 젠레스 존 제로의 내장 자료에만 사용한다. 방부도 
 거절한다. 미리보기 집계만으로 원본의 모든 내용이 같은지 증명할 수는 없다.
 반영은 직접 저장과 동일한 CRUD/Beholder 경로에서 한 번에 처리한다.
 
+### 젠존제 기록과 StarDB 내보내기 파일 대조
+
+루프백 전용 `POST /api/gacha-history/stardb/preview`는 `game=zzz`, `server`, `uid`로 지정한
+호스트 이력을 [StarDB 내보내기](https://stardb.gg/api-doc/openapi.json) 파일(`data`, UIGF 4.1)의
+젠존제 프로필(`nap`)과 대조한다. 파일에 서버가 없으면 사용자가 서버를 확인해
+`confirm_server=true`로 지정하기 전까지 판정을 보류한다. 다른 UID나 명시된 서버와 충돌하는
+선택은 거절한다. 이 옵션은 대조에만 쓰며 외부 전송 권한을 부여하지 않는다.
+
+호스트 기록 전체(`total`)를 일치(`matched`), 파일에 없는 후보(`ready`), 보류(`held`)로 나눈다.
+기록 ID는 문자열로 유지하고 배너 유형·품목 ID·UTC 시각을 함께 대조한다. 이미 일치한 기록은
+후보에서 뺀다. 새 후보를 판단할 때는 StarDB의 **내보내기** 형식에 맞춰 언어(`lang`)와
+수량(`count`)의 근거를 요구한다. 자동 수집이나 rng.moe 백업에 이 정보가 없으면 추정하지 않고
+보류한다. 이 기준은 사이트에서 실제로 받아들이는 모든 입력의 필수 조건을 뜻하지 않는다.
+
+응답에는 집계와 보류 사유(`reasons`)만 담고 `Cache-Control: no-store`를 지정한다. 대조 과정에서
+파일과 DB를 변경하지 않으며 사이트 로그인·조회·업로드도 실행하지 않는다.
+[StarDB 가져오기 안내](https://stardb.gg/en/uigf-import)는 사전 계정 연결을 요구하며
+[개인정보 처리방침](https://stardb.gg/en/privacy-policy)에 따르면 업로드한 기록이 다른 사용자에게
+공개될 수 있다.
+
 ### 가챠 수집 대상과 갱신
 
 기본값은 모든 게임에서 꺼짐이다. 호스트 DB의 `global_settings.gacha_history_targets`에

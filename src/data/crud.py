@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError, IntegrityError
-from datetime import datetime, timedelta, timezone
-from src.core.gacha_history import check_history_owner, read_history
+from datetime import datetime
+from src.core.gacha_history import check_history_owner, gacha_instant, read_history
 from src.data import models
 from src.data import schemas
 from src.data import beholder
@@ -790,17 +790,6 @@ def set_gacha_history_target(db: Session, game: str, target: dict | None) -> dic
     return {"enabled": target is not None}
 
 
-def _gacha_instant(record: dict) -> str:
-    raw = record["time"]
-    stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone(timedelta(minutes=record["offset_minutes"])))
-    try:
-        return stamp.astimezone(timezone.utc).isoformat()
-    except OverflowError:
-        raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
-
-
 def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bool]:
     """같은 시각의 순번이 모두 확인될 때만 최신순으로 나열한다."""
     if len(batch) == 1:
@@ -831,7 +820,7 @@ def get_dashboard_gacha_history(db: Session) -> dict:
         history.game, history.server, history.uid, history.source_key, history.position,
     )
     for game, server, uid, record in rows:
-        instant = datetime.fromisoformat(_gacha_instant(record))
+        instant = datetime.fromisoformat(gacha_instant(record))
         # 명조는 배너 유형별로 순번을 매기고, 호요버스는 계정 안에서 기록 ID를 구분한다.
         batch_key = instant, record["banner_type"] if game == "wuwa" else ""
         batches = grouped.setdefault((game, server, uid), {})
@@ -901,7 +890,7 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, i
         if record["offset_minutes"] is None:
             reasons.add("missing_timezone")
             continue
-        instant = _gacha_instant(record)
+        instant = gacha_instant(record)
         times.append(instant)
         if "server_unconfirmed" in reasons:
             continue
@@ -921,7 +910,7 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, i
         ).order_by(history.position)
         for row in rows:
             stored.setdefault(row.source_key, []).append(
-                {**row.record, "time": _gacha_instant(row.record), "offset_minutes": 0}
+                {**row.record, "time": gacha_instant(row.record), "offset_minutes": 0}
             )
 
     new_keys = set()
