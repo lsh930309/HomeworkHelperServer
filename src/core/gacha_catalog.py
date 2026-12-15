@@ -11,14 +11,19 @@ from zipfile import ZIP_STORED, BadZipFile, ZipFile
 from PIL import Image
 
 from src.utils.app_paths import get_gacha_catalog_dir
+from src.utils.common import get_bundle_resource_path
 
 
 _MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
 
+def _supported(game, item_id) -> bool:
+    return (game in ("wuwa", "zzz", "gfl2") and isinstance(item_id, str)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", item_id) is not None)
+
+
 def _item_path(game: str, item_id: str) -> Path:
-    if (game not in ("wuwa", "zzz", "gfl2") or not isinstance(item_id, str)
-            or not re.fullmatch(r"[1-9][0-9]{0,19}", item_id)):
+    if not _supported(game, item_id):
         raise ValueError("게임과 품목 ID를 확인하세요.")
     return get_gacha_catalog_dir() / game / f"{item_id}.zip"
 
@@ -43,13 +48,11 @@ def _check_image(raw: bytes) -> str:
         return Image.MIME[image.format]
 
 
-def register_catalog_item(game: str, item_id: str) -> dict:
-    """원본 크기의 아이콘과 선택적 일러스트를 검증한 뒤 품목 전체를 한 번에 교체한다."""
+def _fetch_item(game: str, item_id: str, **options):
     from src.core.gacha_catalog_sources import fetch_catalog_item
 
-    path = _item_path(game, item_id)
     try:
-        item = fetch_catalog_item(game, item_id)
+        item = fetch_catalog_item(game, item_id, **options)
         images = {"icon": item["icon"]}
         if item.get("hero") is not None:
             images["hero"] = item["hero"]
@@ -58,7 +61,18 @@ def register_catalog_item(game: str, item_id: str) -> dict:
             _check_image(raw)
     except Exception:
         raise LookupError("공개 도감에서 품목을 확인하지 못했습니다.") from None
+    return metadata, images
 
+
+def _file_identity(path):
+    try:
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _write_item(path: Path, game: str, item_id: str, metadata: dict, images: dict, *, stopped=None, original=None):
     # 압축된 그림을 재압축하지 않는다. 같은 폴더에서 교체해 동시 조회에도 완성된 파일만 보인다.
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as tmp:
@@ -67,11 +81,19 @@ def register_catalog_item(game: str, item_id: str) -> dict:
             for variant, raw in images.items():
                 archive.writestr(variant, raw)
         tmp.close()
+        if stopped is not None and (stopped() or _file_identity(path) != original):
+            return
         os.replace(tmp.name, path)
     return metadata
 
 
-def read_catalog_item(game: str, item_id: str, variant: str | None = None):
+def register_catalog_item(game: str, item_id: str) -> dict:
+    """원본 크기의 아이콘과 선택적 일러스트를 검증한 뒤 품목 전체를 한 번에 교체한다."""
+    path = _item_path(game, item_id)
+    return _write_item(path, game, item_id, *_fetch_item(game, item_id))
+
+
+def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, check_files=False):
     """미등록·손상된 자료는 표시에서 제외한다. 목록 조회에서는 그림을 디코딩하지 않는다."""
     try:
         path = _item_path(game, item_id)
@@ -87,6 +109,8 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None):
             if item["game"] != game or item["item_id"] != item_id:
                 return None
             metadata = _metadata(item, "hero" in names)
+            if check_files and archive.testzip() is not None:
+                return None
             if variant is None:
                 return metadata
             if variant in ("icon", "hero"):
@@ -95,6 +119,72 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None):
     except (BadZipFile, KeyError, OSError, ValueError, TypeError, RuntimeError, SyntaxError,
             Image.DecompressionBombError):
         return None
+
+
+def _bundled_items(game: str):
+    if game == "gfl2":
+        return set()
+    try:
+        path = get_bundle_resource_path(f"src/api/dashboard/frontend/src/assets/gacha/{game}/{game}-labels.json")
+        labels = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(labels, dict) and labels and all(
+            _supported(game, key) and isinstance(name, str) and name.strip()
+            for key, name in labels.items()
+        ):
+            return labels.keys()
+    except (OSError, ValueError):
+        pass
+    # 내장 목록을 판독하지 못한 게임 전체를 미등록으로 간주하지 않는다.
+    return None
+
+
+def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str]], *, changed=None) -> None:
+    """이력 저장과 분리해 고유 품목만 보완한다. 네트워크 대기 중에는 DB를 점유하지 않는다."""
+    from src.data.crud import get_gacha_catalog_items
+
+    if stopped():
+        return
+    with database_session("gacha_catalog") as db:
+        rows = get_gacha_catalog_items(db)
+    needed = {}
+    for game, item_id, rank in rows:
+        if _supported(game, item_id):
+            needed.setdefault((game, item_id), set()).add(rank)
+
+    bundled = {game: _bundled_items(game) for game in {key[0] for key in needed}}
+    catalogs = {}
+    for key, ranks in needed.items():
+        # 저장 신호는 진행 중인 응답을 버리지 않고 다음 품목부터 새 이력을 읽게 한다.
+        if stopped() or (changed is not None and changed()):
+            return
+        game, item_id = key
+        if key in deferred or bundled[game] is None or item_id in bundled[game]:
+            continue
+        try:
+            path = _item_path(*key)
+            original = _file_identity(path)
+            current = read_catalog_item(*key, check_files=True) if original else None
+            if current and (current["kind"] != "character" or current["hero"]):
+                continue
+            metadata, images = _fetch_item(*key, catalogs=catalogs, require_hero=bool(current))
+            if stopped():
+                return
+            # 등급이 다른 계정이 있어도 일치하는 계정에는 자료를 제공한다.
+            if (ranks != {None} and metadata["rank"] not in ranks) or (current and not metadata["hero"]):
+                deferred.add(key)
+                continue
+            # 복원으로 이력이 교체되거나 그 사이 수동 등록된 자료가 있으면 늦은 응답을 버린다.
+            with database_session("gacha_catalog") as db:
+                observed = get_gacha_catalog_items(db, game=game, item_id=item_id)
+                if {rank for _, _, rank in observed} != ranks or stopped():
+                    continue
+                saved = _write_item(path, *key, metadata, images, stopped=stopped, original=original)
+            if saved and metadata["kind"] == "character" and not metadata["hero"]:
+                deferred.add(key)
+        except (LookupError, OSError):
+            if stopped():
+                return
+            deferred.add(key)
 
 
 def attach_catalog(accounts: list[dict]) -> None:

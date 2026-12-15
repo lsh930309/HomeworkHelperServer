@@ -2166,7 +2166,7 @@ def run_server_main(shutdown_event=None):
     from fastapi.staticfiles import StaticFiles
     from src.api.dashboard import router as dashboard_router
     from src.api.beholder_routes import router as beholder_router
-    from src.api.gacha_history_routes import create_gacha_history_router
+    from src.api.gacha_history_routes import create_gacha_history_router, run_catalog_sync
     from src.api.dashboard.static_files import dashboard_static_dir
     from src.api.remote_routes import create_remote_router
     
@@ -2201,8 +2201,21 @@ def run_server_main(shutdown_event=None):
         uvicorn.Config(app, host=api_host, port=api_port, log_level="warning")
     )
 
+    catalog_wakeup = None
+    if (not is_testbench_mode() and "--testbench-server" not in sys.argv
+            and database_coordinator.snapshot().mode == "normal"):
+        catalog_wakeup = app.state.gacha_catalog_wakeup = threading.Event()
+        threading.Thread(
+            target=run_catalog_sync,
+            args=(catalog_wakeup, shutdown_event, database_coordinator, _database_session),
+            name="gacha-catalog-sync",
+            daemon=True,
+        ).start()
+
     def watch_shutdown_request() -> None:
         shutdown_event.wait()
+        if catalog_wakeup is not None:
+            catalog_wakeup.set()
         logger.info("API graceful shutdown Event 수신")
         server.should_exit = True
 

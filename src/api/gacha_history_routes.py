@@ -1,12 +1,46 @@
 """로컬 호스트의 가챠 수집 대상과 이력을 관리한다. 게임사 조회는 시작하지 않는다."""
 
+import logging
+import time
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.gacha_catalog import register_catalog_item
 from src.data import crud
+
+
+def wake_catalog_sync(request: Request) -> None:
+    """저장된 이력이 바뀌었다는 신호만 보낸다. 요청의 DB 세션은 넘기지 않는다."""
+    wakeup = getattr(request.app.state, "gacha_catalog_wakeup", None)
+    if wakeup is not None:
+        wakeup.set()
+
+
+def run_catalog_sync(wakeup, shutdown_event, database_coordinator, database_session, *, retry_seconds=900):
+    """기동·저장·복원 신호를 한 작업에서 처리하고 실패한 품목은 정기 점검 때 다시 시도한다."""
+    from src.core.gacha_catalog import sync_missing_catalog
+
+    def stopped():
+        return shutdown_event.is_set() or database_coordinator.snapshot().mode != "normal"
+
+    deferred = set()
+    retry_at = time.monotonic() + retry_seconds
+    while not shutdown_event.is_set():
+        # 정본을 읽기 전에만 비워 조회 중 도착한 변경 신호를 다음 회차에 처리한다.
+        wakeup.clear()
+        now = time.monotonic()
+        if now >= retry_at:
+            deferred.clear()
+            retry_at = now + retry_seconds
+        if not stopped():
+            try:
+                sync_missing_catalog(database_session, stopped, deferred, changed=wakeup.is_set)
+            except Exception:
+                logging.getLogger(__name__).warning("가챠 도감 점검을 다음 시도로 연기합니다.")
+        if not shutdown_event.is_set():
+            wakeup.wait(max(0, retry_at - time.monotonic()))
 
 
 def create_gacha_history_router(get_db) -> APIRouter:
@@ -62,7 +96,7 @@ def create_gacha_history_router(get_db) -> APIRouter:
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.") from None
 
-    def submit(db, payload, action):
+    def submit(request, db, payload, action):
         # 자동 검증 오류에 계정이나 원본 백업이 포함되지 않도록 입력 전체를 돌려주지 않는다.
         if not isinstance(payload, dict):
             raise HTTPException(422, "기록을 객체로 지정하세요.")
@@ -79,31 +113,35 @@ def create_gacha_history_router(get_db) -> APIRouter:
             raise HTTPException(422, "게임과 서버, 계정, 기록을 지정하세요.")
         try:
             if action == "save":
-                return crud.save_gacha_history(db, **payload)
-            if action == "collect":
-                return crud.collect_gacha_history(db, **payload)
-            return crud.import_gacha_history(db, **payload)
+                result = crud.save_gacha_history(db, **payload)
+            elif action == "collect":
+                result = crud.collect_gacha_history(db, **payload)
+            else:
+                result = crud.import_gacha_history(db, **payload)
         except crud.GachaHistoryConflict:
             raise HTTPException(409, "기록이 충돌하거나 대상 또는 미리보기가 변경되어 저장하지 않았습니다.") from None
         except ValueError:
             raise HTTPException(422, "가챠 기록의 형식과 대상 계정을 확인하세요.") from None
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 저장하지 못했습니다.") from None
+        if result.get("inserted", 0) > 0:
+            wake_catalog_sync(request)
+        return result
 
     @router.post("")
-    def save_history(payload: Any = Body(...), db=Depends(get_db)):
-        return submit(db, payload, "save")
+    def save_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):
+        return submit(request, db, payload, "save")
 
     @router.post("/preview")
-    def preview_history(payload: Any = Body(...), db=Depends(get_db)):
-        return submit(db, payload, "preview")
+    def preview_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):
+        return submit(request, db, payload, "preview")
 
     @router.post("/import")
-    def import_history(payload: Any = Body(...), db=Depends(get_db)):
-        return submit(db, payload, "import")
+    def import_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):
+        return submit(request, db, payload, "import")
 
     @router.post("/collect")
-    def collect_history(payload: Any = Body(...), db=Depends(get_db)):
-        return submit(db, payload, "collect")
+    def collect_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):
+        return submit(request, db, payload, "collect")
 
     return router

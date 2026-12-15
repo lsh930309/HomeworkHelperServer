@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -474,7 +474,7 @@ def _prepare_restore_runtime() -> bool:
 
 
 @router.post("/backups/restore")
-def restore_backup(payload: RestoreRequest) -> Any:
+def restore_backup(payload: RestoreRequest, request: Request) -> Any:
     files = {item["slot"]: item for item in _backup_files()}
     if payload.slot not in files:
         raise HTTPException(status_code=404, detail="선택한 백업을 찾을 수 없습니다.")
@@ -620,4 +620,6 @@ def restore_backup(payload: RestoreRequest) -> Any:
         for temporary in (restore_tmp, rollback_tmp):
             _cleanup_temporary_database(temporary)
 
+    from src.api.gacha_history_routes import wake_catalog_sync
+    wake_catalog_sync(request)
     return {"ok": True, "restored_from": source, "previous_snapshot": before_path}

@@ -718,6 +718,22 @@ def get_gacha_history(db: Session, *, game: str, server: str, uid: str) -> dict:
     return {"game": game, "server": server, "uid": uid, "records": [row.record for row in rows]}
 
 
+def get_gacha_catalog_items(
+    db: Session, *, game: str | None = None, item_id: str | None = None,
+) -> list[tuple[str, str, str | None]]:
+    """계정과 시각은 읽지 않고 도감 대조에 필요한 고유 품목과 등급만 반환한다."""
+    history = models.GachaHistory
+    item = history.record["item_id"].as_string()
+    rows = db.query(history.game, item, history.record["rank"].as_string()).filter(
+        history.game.in_(("wuwa", "zzz", "gfl2")), item.is_not(None),
+    )
+    if game is not None:
+        rows = rows.filter(history.game == game)
+    if item_id is not None:
+        rows = rows.filter(item == item_id)
+    return [tuple(row) for row in rows.distinct()]
+
+
 def get_gacha_history_targets(db: Session) -> dict:
     """대상이 없는 최초 조회는 기본 설정 행을 만들지 않는다."""
     return db.query(models.GlobalSettings.gacha_history_targets).filter_by(id=1).scalar() or {}

@@ -207,8 +207,11 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
 
 ### 가챠 품목의 공개 도감 등록
 
-도감 등록 기능이 있는 호스트 API를 실행한 PC에서 원하는 품목 하나를 지정한다. 다음은 순서대로
-명조 기염, 젠존제 엘렌, 소녀전선2 보이마스티나의 예다. 계정 연결이나 게임 실행은 필요 없다.
+명조와 젠존제는 저장된 가챠 기록을 기준으로 [품목 이름과 그림](../data-safety-policy.md#품목-이름과-그림)을
+호스트가 자동으로 보완한다. 평소에는 따로 실행할 명령이 없다.
+
+특정 품목을 직접 등록하거나 갱신하려면 호스트 API를 실행한 PC에서 다음 명령 중 하나를 사용한다.
+순서대로 명조 기염, 젠존제 엘렌, 소녀전선2 보이마스티나의 예다. 계정 연결이나 게임 실행은 필요 없다.
 
 ```bash
 python tools/gacha_history_probe.py --game wuwa --catalog-item 1404
@@ -222,7 +225,6 @@ python tools/gacha_history_probe.py --game gfl2 --catalog-item 1066
 성공하면 한국어 이름(`name`), 종류(`kind`), 등급 코드(`rank`), 큰 그림 유무(`hero`)를 출력한다.
 명조와 젠존제는 대시보드를 새로고침하면 해당 품목의 과거 기록에도 반영된다. 종료 코드 2가 나오면
 호스트 연결과 공개 도감의 품목 ID를 확인하고 같은 명령으로 다시 등록할 수 있다.
-저장 위치와 로컬 조회 방법은 [품목 이름과 그림](../data-safety-policy.md#품목-이름과-그림)을 따른다.
 
 ### 가챠 수집 대상 설정과 조회
 

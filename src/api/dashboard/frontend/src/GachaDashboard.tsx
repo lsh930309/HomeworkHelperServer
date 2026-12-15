@@ -1,5 +1,5 @@
 import React from 'react';
-import { catalogArt, gameLogo, itemArt, withItemNames } from './gachaArt';
+import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
@@ -280,11 +280,17 @@ function BannerStats({ stats, game, scope }: {
 }
 
 function Journey({ account }: { account: GachaAccount }) {
-  const { rows, groups, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
+  const [catalog, setCatalog] = React.useState(account.catalog);
+  React.useEffect(() => watchCatalog(account, items => {
+    setCatalog(previous => ({ ...previous, ...items }));
+  }), [account]);
+  const { rows, groups, banners, ranks, milestones } = React.useMemo(
+    () => buildHistory(withItemNames({ ...account, catalog })), [account, catalog]);
   const visible = banners.filter((b): b is BannerCard => b.latest !== null);
   const [filters, setFilters] = React.useState<GachaFilters>({ ...all, pool: visible[0]?.group ?? '' });
   const [page, setPage] = React.useState(0);
-  const [selected, setSelected] = React.useState<Milestone | null>(null);
+  const [selectedIndex, setSelected] = React.useState<number | null>(null);
+  const selected = selectedIndex === null ? null : milestones.find(hit => hit.row.index === selectedIndex);
   const [grid, setGrid] = React.useState(false);
   const trail = React.useRef<HTMLDivElement>(null);
   const destination = React.useRef<number | null>(null);
@@ -366,7 +372,7 @@ function Journey({ account }: { account: GachaAccount }) {
       // 양 끝에서는 브라우저의 실제 스크롤 범위까지만 이동한다.
       row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
     }
-  }, [grid, selected]);
+  }, [grid, selectedIndex]);
   React.useLayoutEffect(() => {
     if (destination.current === null) return;
     const target = document.getElementById('gacha-row-' + destination.current);
@@ -466,7 +472,7 @@ function Journey({ account }: { account: GachaAccount }) {
         {hits.length ? <div className={grid ? 'trail grid' : 'trail'} key={filters.pool} ref={trail} role="group" aria-label="최고 등급 획득 내역">
           {hits.map(hit => <React.Fragment key={hit.row.index}>
             <button className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')}
-              aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit)}>
+              aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit.row.index)}>
               <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
               <PullCount row={hit.row}/>
               <span className="stamp"><ItemName row={hit.row}/><time dateTime={hit.row.time}>{day(hit.row)}</time></span>

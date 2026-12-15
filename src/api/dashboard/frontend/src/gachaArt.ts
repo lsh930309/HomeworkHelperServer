@@ -21,10 +21,94 @@ export function itemArt(game: string, id: string | null, kind: 'item' | 'hero' =
 }
 
 // 호스트 도감 주소에는 이력의 이름이나 외부 URL을 사용하지 않는다.
-export function catalogArt(game: string, id: string | null, variant: 'icon' | 'hero' = 'icon') {
+function catalogPath(game: string, id: string | null) {
   if (!['wuwa', 'zzz', 'gfl2'].includes(game) || typeof id !== 'string' || !/^[1-9]\d{0,19}$/.test(id)) return;
+  return `/api/dashboard/gacha-art/${game}/${id}`;
+}
+
+export function catalogArt(game: string, id: string | null, variant: 'icon' | 'hero' = 'icon') {
   if (variant !== 'icon' && variant !== 'hero') return;
-  return `/api/dashboard/gacha-art/${game}/${id}/${variant}`;
+  const path = catalogPath(game, id);
+  return path && `${path}/${variant}`;
+}
+
+type Catalog = NonNullable<GachaAccount['catalog']>;
+
+// 열린 계정에서 누락된 품목만 로컬로 확인한다. 이력 전체를 다시 받지 않는다.
+export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (items: Catalog) => void) {
+  if (game !== 'wuwa' && game !== 'zzz') return () => {};
+  const labels = game === 'wuwa' ? wuwaLabels : zzzLabels;
+  const ranks = new Map<string, Set<string>>();
+  for (const { item_id: id, rank } of records) {
+    if (!id || Object.prototype.hasOwnProperty.call(labels, id) || !catalogPath(game, id)) continue;
+    const item = catalog?.[id];
+    if (item && (item.kind !== 'character' || item.hero)) continue;
+    if (!ranks.has(id)) ranks.set(id, new Set());
+    if (rank !== null) ranks.get(id)!.add(rank);
+  }
+  const slow = 15 * 60_000;
+  const now = Date.now();
+  const pending = [...ranks].filter(([, seen]) => seen.size <= 1).map(([id, seen]) => {
+    const delay = catalog?.[id] ? slow : 2_000;
+    return { id, seen, delay, due: now + delay, heroOnly: !!catalog?.[id] };
+  });
+  if (!pending.length) return () => {};
+
+  let timer: number;
+  let active: AbortController | undefined;
+  function schedule() {
+    if (!pending.length || document.hidden) return;
+    pending.sort((a, b) => a.due - b.due);
+    timer = window.setTimeout(check, Math.max(0, pending[0].due - Date.now()));
+  }
+  async function check() {
+    if (document.hidden) return;
+    const controller = active = new AbortController();
+    const due = Math.max(Date.now(), pending[0].due);
+    const batch = pending.slice(0, 4).filter(job => job.due <= due);
+    const updates: Catalog = {};
+    timer = window.setTimeout(() => controller.abort(), 10_000);
+    const responses = await Promise.all(batch.map(async ({ id }) => {
+      try {
+        const response = await fetch(catalogPath(game, id)!, { signal: controller.signal, redirect: 'error' });
+        if (response.ok) return await response.json() as Catalog[string];
+      } catch { /* 로컬 API가 다시 준비될 때까지 기존 표시를 유지한다. */ }
+    }));
+    if (active !== controller) return;
+    window.clearTimeout(timer);
+    active = undefined;
+    pending.splice(0, batch.length);
+    batch.forEach((job, i) => {
+      const { id, seen } = job;
+      const item = !controller.signal.aborted && responses[i];
+      if (item && typeof item.name === 'string' && item.name.trim() && typeof item.hero === 'boolean'
+          && (item.kind === 'weapon' || item.kind === 'character') && typeof item.rank === 'string') {
+        if (seen.size && !seen.has(item.rank)) return;
+        if (!job.heroOnly || item.hero) updates[id] = item;
+        if (item.kind === 'weapon' || item.hero) return;
+        job.heroOnly = true;
+      }
+      job.delay = job.heroOnly ? slow : Math.min(slow, job.delay * 2);
+      job.due = Date.now() + job.delay;
+      pending.push(job);
+    });
+    if (Object.keys(updates).length) apply(updates);
+    schedule();
+  }
+  function visibility() {
+    window.clearTimeout(timer);
+    active?.abort();
+    active = undefined;
+    schedule();
+  }
+  document.addEventListener('visibilitychange', visibility);
+  schedule();
+  return () => {
+    document.removeEventListener('visibilitychange', visibility);
+    window.clearTimeout(timer);
+    active?.abort();
+    active = undefined;
+  };
 }
 
 // 도감은 표시·검색에만 사용한다. 이력에 없는 등급은 도감으로 채우지 않는다.

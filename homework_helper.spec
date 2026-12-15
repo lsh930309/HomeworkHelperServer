@@ -45,6 +45,9 @@ a = Analysis(
             '**/*.pyc',
             '**/tsconfig.tsbuildinfo',
         )),
+        # 도감 보완 시 웹과 동일한 품목 ID를 사용한다. 같은 그림은 Vite에서 합쳐질 수 있다.
+        *[(f'src/api/dashboard/frontend/src/assets/gacha/{game}/{game}-labels.json',
+           f'src/api/dashboard/frontend/src/assets/gacha/{game}') for game in ('wuwa', 'zzz')],
         *collect_tree('build/dashboard-static', 'src/api/dashboard/static'),
     ],
     hiddenimports=[

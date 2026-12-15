@@ -38,7 +38,7 @@ const { output } = await build({
 });
 // 스택 트레이스에는 번들 전체 대신 짧은 파일명을 남긴다.
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
-const { gameLogo, itemArt, catalogArt, withItemNames, buildHistory, filterHistory, render } = await import(
+const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory, render } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -149,6 +149,147 @@ test('새 품목 도감이 등급이나 픽업 여부를 추정하지 않으며 
     assert.match(html, /원문/);
     assert.doesNotMatch(html, /새 공명자|gacha-art/);
   }
+});
+
+// 외부 통신이나 실제 대기 없이 열린 탭의 요청·타이머·취소 경계를 확인한다.
+function catalogTab(t, respond) {
+  const timers = new Map();
+  const calls = [];
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  globalThis.document = document;
+  globalThis.window = {
+    setTimeout(callback, delay) { timers.set(callback, delay); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
+  };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, ...options });
+    const item = await respond(url, calls.length);
+    return { ok: Boolean(item), json: async () => item };
+  });
+  return {
+    timers, calls,
+    hide(hidden) {
+      document.hidden = hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    },
+    async next() {
+      assert.equal(timers.size, 1, '다음 조회를 한 번만 예약한다');
+      const [[callback, delay]] = timers;
+      timers.delete(callback);
+      now += delay;
+      callback();
+      await new Promise(resolve => setImmediate(resolve));
+      return delay;
+    },
+  };
+}
+
+test('열린 기록에서 빠진 도감만 한 번씩 읽고 일시 장애에서 회복하면 조회를 끝낸다', async t => {
+  const item = { name: '새 공명자', kind: 'character', rank: '5', hero: true };
+  const source = account('wuwa', [
+    pull('60001', { rank: '5', name: 'Original' }), pull('60001', { rank: null }),
+    pull('1404'), pull('060001'), pull('../1'), pull(null),
+  ]);
+  const snapshot = structuredClone(source);
+  const tab = catalogTab(t, (_, n) => {
+    if (n === 1) throw new Error('오프라인');
+    return n === 2 ? null : item;
+  });
+  const updates = [];
+  const stop = watchCatalog(source, patch => updates.push(patch));
+  const first = await tab.next();
+  assert.ok(await tab.next() > first);
+  assert.deepEqual(updates, []);
+  await tab.next();
+  assert.deepEqual(updates, [{ 60001: item }]);
+  assert.equal(tab.timers.size, 0);
+  assert.equal(tab.calls.length, 3);
+  for (const call of tab.calls) {
+    assert.equal(call.url, '/api/dashboard/gacha-art/wuwa/60001');
+    assert.equal(call.method ?? 'GET', 'GET');
+    assert.equal(call.redirect, 'error');
+  }
+  stop();
+  const enriched = { ...source, catalog: updates[0] };
+  const { rows } = buildHistory(withItemNames(enriched));
+  assert.equal(filterHistory(rows, { search: 'Original', period: 'all', pool: '', rank: '' }).length, 1);
+  assert.match(cardsIn(render([enriched]))[0], /gacha-art\/wuwa\/60001\/hero/);
+  assert.equal(statsIn(render([enriched])), statsIn(render([source])));
+  assert.deepEqual(source, snapshot);
+});
+
+test('내장·미지원·등록 완료 품목은 재조회하지 않고 다른 등급의 도감은 연결하지 않는다', async t => {
+  const item = { name: '새 엔진', kind: 'weapon', rank: '4', hero: false };
+  const tab = catalogTab(t, () => item);
+  const updates = [];
+  const watch = source => watchCatalog(source, patch => updates.push(patch));
+  for (const source of [
+    account('zzz', [pull('1191')]), account('hsr', [pull('60001')]),
+    account('zzz', [pull('60001', { rank: '4' }), pull('60001', { rank: '3' })]),
+    { ...account('zzz', [pull('60001', { rank: '4' })]), catalog: { 60001: item } },
+  ]) {
+    const stop = watch(source);
+    assert.equal(tab.timers.size, 0);
+    stop?.();
+  }
+  assert.equal(tab.calls.length, 0);
+  const stop = watch(account('zzz', [pull('60001', { rank: '3' })]));
+  await tab.next();
+  stop();
+  assert.deepEqual(updates, []);
+});
+
+test('새 품목을 먼저 연결한 뒤 큰 그림만 기다리는 캐릭터는 15분 시점에 보완한다', async t => {
+  const weapon = { name: '새 엔진', kind: 'weapon', rank: '4', hero: false };
+  const icon = { name: '새 에이전트', kind: 'character', rank: '4', hero: false };
+  const hero = { ...icon, hero: true };
+  const tab = catalogTab(t, url => url.endsWith('/60001') ? weapon : hero);
+  const updates = [];
+  const source = {
+    ...account('zzz', [pull('60002', { rank: '4' }), pull('60001', { rank: '4' })]),
+    catalog: { 60002: icon },
+  };
+  const stop = watchCatalog(source, patch => updates.push(patch));
+  const start = Date.now();
+  await tab.next();
+  assert.deepEqual(tab.calls.map(call => call.url), ['/api/dashboard/gacha-art/zzz/60001']);
+  assert.deepEqual(updates, [{ 60001: weapon }]);
+  await tab.next();
+  assert.equal(Date.now() - start, 15 * 60_000);
+  assert.deepEqual(updates[1], { 60002: hero });
+  assert.equal(tab.timers.size, 0);
+  assert.equal(source.catalog[60002].hero, false);
+  stop();
+});
+
+test('탭 숨김과 계정 전환이 진행 중인 조회를 취소하고 뒤늦게 도착한 그림을 버린다', async t => {
+  const pending = [];
+  const tab = catalogTab(t, () => new Promise(resolve => pending.push(resolve)));
+  const updates = [];
+  const icon = { name: '아이콘', kind: 'character', rank: '4', hero: false };
+  const source = { ...account('zzz', [pull('60002', { rank: '4' })]), catalog: { 60002: icon } };
+  const stop = watchCatalog(source, patch => updates.push(patch));
+  await tab.next();
+  tab.hide(true);
+  assert.ok(tab.calls[0].signal.aborted);
+  assert.equal(tab.timers.size, 0);
+  tab.hide(false);
+  await tab.next();
+  pending[0]({ ...icon, hero: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(updates, []);
+  stop();
+  assert.ok(tab.calls[1].signal.aborted);
+  pending[1]({ ...icon, hero: true });
+  await new Promise(resolve => setImmediate(resolve));
+  tab.hide(true);
+  tab.hide(false);
+  assert.deepEqual(updates, []);
+  assert.equal(tab.timers.size, 0);
+  assert.equal(tab.calls.length, 2);
 });
 
 test('이미지가 있는 젠존제의 빈 이름만 보완하고 검색·원본·다른 계정을 구분한다', () => {

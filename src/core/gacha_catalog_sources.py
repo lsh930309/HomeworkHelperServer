@@ -86,15 +86,25 @@ def _wuwa(item_id):
     return row["WeaponName"], kind, row["QualityId"], f"{_ENCORE}/resource/Data{path}.webp", None
 
 
-def _zzz(item_id):
-    response = _json(_STARWARD)
+def _catalog(catalogs, load, key):
+    # 자동 보완 한 회차에서만 공용 목록을 공유한다. 미응답 원천에도 연속 요청하지 않는다.
+    if key not in catalogs:
+        catalogs[key] = None
+        catalogs[key] = load(key)
+    if catalogs[key] is None:
+        raise ValueError("도감 목록을 확인할 수 없습니다.")
+    return catalogs[key]
+
+
+def _zzz(item_id, catalogs):
+    response = _catalog(catalogs, _json, _STARWARD)
     data = response["data"]
     if response["retcode"] != 0 or data["game"] != "nap" or data["lang"] != "ko-kr":
         raise ValueError("젠레스 존 제로 한국어 도감이 아닙니다.")
     row = _one([entry for entry in data["list"] if str(entry["id"]) == item_id])
     matches = []
     for kind, collection in (("character", "avatars"), ("weapon", "weapons")):
-        catalog = _json(f"{_ENKA}/{collection}.json")
+        catalog = _catalog(catalogs, _json, f"{_ENKA}/{collection}.json")
         if item_id in catalog:
             matches.append((kind, catalog[item_id]))
     kind, entry = _one(matches)
@@ -119,26 +129,34 @@ def _exilium_data(collection):
     return field(f"{collection}sData"), field("messages")
 
 
-def _gfl2(item_id):
+def _gfl2(item_id, catalogs):
     matches = []
     for collection in ("doll", "weapon"):
-        rows, messages = _exilium_data(collection)
+        rows, messages = _catalog(catalogs, _exilium_data, collection)
         for row in rows:
             if str(row["id"]) == item_id:
-                matches.append((collection, row, messages[f"{collection.upper()}_{item_id}"]))
+                key = f"{collection.upper()}_{item_id}"
+                if messages[key] == key:
+                    raise ValueError("도감 이름이 아직 제공되지 않았습니다.")
+                matches.append((collection, row, messages[key]))
     collection, row, name = _one(matches)
     if collection == "doll":
         return name, "character", row["rarity"], row["avatar_rate_up"], row.get("avatar_half")
     return name, "weapon", row["rarity"], "https://cdn.exilium.xyz/" + row["image"], None
 
 
-def fetch_catalog_item(game: str, item_id: str) -> dict:
+def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, require_hero=False) -> dict:
     """품목을 확정할 수 없으면 ValueError, 통신 실패 시 RequestException을 올린다."""
     if not isinstance(item_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", item_id):
         raise ValueError("잘못된 품목 ID입니다.")
     try:
-        lookup = {"wuwa": _wuwa, "zzz": _zzz, "gfl2": _gfl2}[game]
-        name, kind, rank, icon, hero = lookup(item_id)
+        if game == "wuwa":
+            name, kind, rank, icon, hero = _wuwa(item_id)
+        else:
+            lookup = {"zzz": _zzz, "gfl2": _gfl2}[game]
+            name, kind, rank, icon, hero = lookup(item_id, {} if catalogs is None else catalogs)
+        if require_hero and not hero:
+            raise ValueError("도감의 큰 그림이 아직 제공되지 않았습니다.")
         if not isinstance(name, str) or not name.strip() or str(rank) not in ("1", "2", "3", "4", "5"):
             raise ValueError("품목 이름이나 등급을 확인할 수 없습니다.")
         icon_prefix, hero_prefix = _IMAGES[game]

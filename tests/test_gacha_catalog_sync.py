@@ -1,0 +1,380 @@
+"""격리된 저장·복원 API와 도감 작업을 연결하고 공개 자료만 합성한다."""
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+from threading import Event, Thread
+from types import SimpleNamespace
+
+import pytest
+
+from test_dashboard_gacha_history import DASHBOARD, dashboard
+from test_gacha_catalog import ART, catalog_dir, catalog_pages, png, register
+from test_gacha_history_import import apply_preview, preview
+from test_gacha_history_storage import PATH, WUWA, ZZZ, client, pulls, records, save, signals
+
+
+@contextmanager
+def session(route):
+    from src.api import beholder_routes
+    from src.data import database
+
+    with beholder_routes.database_coordinator.acquire_request(route), database.SessionLocal() as db:
+        yield db
+
+
+def sync(*, stopped=lambda: False, deferred=None):
+    from src.core.gacha_catalog import sync_missing_catalog
+
+    sync_missing_catalog(session, stopped, deferred if deferred is not None else set())
+
+
+def entries(*items, owner=ZZZ):
+    data = signals(*(str(i) for i in range(1, len(items) + 1)), owner=owner)
+    for row, item in zip(data["list"], items):
+        row.update(item_id=item, rank_type="4")
+    return data
+
+
+def art(name="새 품목", rank="4"):
+    return dict(name=name, rank=rank, kind="weapon", icon=png("green"), hero=None)
+
+
+@pytest.fixture
+def wakeup(dashboard):
+    dashboard.app.state.gacha_catalog_wakeup = Event()
+    return dashboard.app.state.gacha_catalog_wakeup
+
+
+@pytest.mark.parametrize("overlap", [False, True], ids=["single-save", "save-during-fetch"])
+def test_saved_item_is_completed_in_background_without_blocking_history(dashboard, monkeypatch, overlap):
+    from src.api import beholder_routes, gacha_history_routes
+    from src.core import gacha_catalog_sources
+
+    busy, release, idle, shutdown = Event(), Event(), Event(), Event()
+
+    class Wakeup(Event):
+        def wait(self, timeout=None):
+            if not self.is_set():
+                idle.set()
+            return super().wait(timeout)
+
+    wakeup = dashboard.app.state.gacha_catalog_wakeup = Wakeup()
+    calls = []
+
+    def fetch(game, item_id, **options):
+        calls.append((game, item_id))
+        busy.set()
+        if not release.wait(5):
+            raise TimeoutError
+        return art()
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    worker = Thread(target=gacha_history_routes.run_catalog_sync, daemon=True,
+                    args=(wakeup, shutdown, beholder_routes.database_coordinator, session))
+    worker.start()
+    try:
+        assert idle.wait(3)
+        idle.clear()
+        save(dashboard, ZZZ, entries("60001", "60001"), 2)
+        assert busy.wait(3)
+        expected = [("zzz", "60001")]
+        if overlap:
+            # 첫 공개 응답이 아직 도착하지 않아도 새 이력이 저장되며 조회 요청은 중복되지 않는다.
+            save(dashboard, ZZZ, entries("60001", "60001", "60002"), 1)
+            expected.append(("zzz", "60002"))
+        original = records(dashboard, ZZZ)
+        before = dashboard.get(DASHBOARD).json()["accounts"][0]
+        assert len(original) == (3 if overlap else 2) and "catalog" not in before
+        release.set()
+        assert idle.wait(3)
+        after = dashboard.get(DASHBOARD).json()["accounts"][0]
+        assert {item_id: item["name"] for item_id, item in after.pop("catalog").items()} == {
+            item_id: "새 품목" for _, item_id in expected
+        }
+        assert after == before and records(dashboard, ZZZ) == original
+        assert calls == expected
+    finally:
+        shutdown.set()
+        release.set()
+        wakeup.set()
+        worker.join(3)
+        assert not worker.is_alive()
+
+
+def test_only_committed_new_history_wakes_catalog(dashboard, wakeup):
+    from src.data import database, models
+
+    payload = {**ZZZ, "data": entries("60001")}
+    summary = preview(dashboard, payload)
+    assert records(dashboard, ZZZ) == [] and not wakeup.is_set()
+    apply_preview(dashboard, payload, summary)
+    assert wakeup.is_set()
+    wakeup.clear()
+    apply_preview(dashboard, payload, preview(dashboard, payload))
+    save(dashboard, ZZZ, payload["data"], 0)
+    assert dashboard.get(DASHBOARD).status_code == 200
+    assert dashboard.post(PATH, json={**ZZZ, "data": entries("60002")}).status_code == 409
+    assert not wakeup.is_set()
+    with database.SessionLocal.begin() as db:
+        db.add(models.Process(id="zen", name="합성", user_preset_id="zenless_zone_zero"))
+    collected = {**ZZZ, "data": entries("60001", "60002"), "process_id": "zen",
+                 "session_id": None, "runtime_token": None}
+    assert dashboard.post(PATH + "/collect", json=collected).status_code == 409
+    assert dashboard.post(PATH + "/target", json=ZZZ).status_code == 200
+    assert not wakeup.is_set()
+    assert dashboard.post(PATH + "/collect", json=collected).json() == {"inserted": 1}
+    assert wakeup.is_set()
+    wakeup.clear()
+    with database.engine.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER fail BEFORE INSERT ON gacha_history
+            BEGIN SELECT RAISE(ABORT, 'synthetic'); END
+        """)
+    assert dashboard.post(PATH, json={**WUWA, "data": pulls()}).status_code == 500
+    assert records(dashboard, WUWA) == [] and not wakeup.is_set()
+
+
+@pytest.mark.parametrize("game", ["wuwa", "zzz"])
+def test_bundled_catalog_matches_source_icons(game):
+    directory = Path("src/api/dashboard/frontend/src/assets/gacha") / game
+    labels = json.loads((directory / f"{game}-labels.json").read_text(encoding="utf-8"))
+    icons = {path.stem.split("-")[-1] for path in directory.glob(f"{game}-item-*")}
+    assert icons and icons == labels.keys()
+
+
+def test_deduplicates_across_accounts_not_games_and_preserves_history(dashboard, monkeypatch):
+    from src.api import beholder_routes
+    from src.core import gacha_catalog_sources
+
+    data = pulls()
+    data["pulls"] = [dict(data["pulls"][0], resourceId=60001, group=1)]
+    save(dashboard, WUWA, data, 1)
+    other = {**ZZZ, "uid": "002"}
+    save(dashboard, other, entries("60001", owner=other), 1)
+    save(dashboard, ZZZ, entries("60001", "60001", "1191", "007", "60002"), 5)
+    original = dashboard.get(DASHBOARD).json()["accounts"]
+    calls = []
+
+    def fetch(game, item_id, **options):
+        calls.append((game, item_id, beholder_routes.database_coordinator.snapshot().active_requests))
+        return art("명조 무기", "3") if game == "wuwa" else art()
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    register(dashboard, "zzz", "60002")
+    calls.clear()
+    sync()
+    sync()  # 새 프로세스가 빈 재시도 목록으로 시작하는 경우
+    assert sorted(calls) == [("wuwa", "60001", 0), ("zzz", "60001", 0)]
+    accounts = dashboard.get(DASHBOARD).json()["accounts"]
+    assert len(accounts) == 3
+    for account in accounts:
+        name = "명조 무기" if account["game"] == "wuwa" else "새 품목"
+        assert account.pop("catalog")["60001"]["name"] == name
+    assert accounts == original
+
+
+def test_future_gfl2_rows_and_damaged_images(dashboard, catalog_dir, catalog_pages, monkeypatch):
+    from src.core import gacha_catalog_sources
+    from src.data import database, models
+
+    # 소전2 판독기가 아직 없으므로 도감 판단에 필요한 저장 열만 넣는다.
+    with database.SessionLocal.begin() as db:
+        for game, item_id in [("gfl2", "1066"), ("gfl2", "10002"), ("hsr", "1066")]:
+            db.add(models.GachaHistory(game=game, server="asia", uid="001", source_key=item_id,
+                                       position=0, record={"item_id": item_id, "rank": "5"}))
+    get = gacha_catalog_sources._get
+    calls = []
+
+    def count(url, **options):
+        calls.append(url)
+        return get(url, **options)
+
+    monkeypatch.setattr(gacha_catalog_sources, "_get", count)
+    sync()
+    assert dashboard.get(f"{ART}/gfl2/1066").json()["name"] == "보이마스티나"
+    assert dashboard.get(f"{ART}/gfl2/10002").json()["name"] == "극비 문서"
+    assert sorted(url for url in calls if not url.endswith(".webp")) == [
+        "https://exilium.xyz/ko/doll", "https://exilium.xyz/ko/weapon",
+    ]
+    path = catalog_dir / "gfl2" / "1066.zip"
+    path.write_bytes(path.read_bytes().replace(png("yellow"), b"x" * len(png("yellow"))))
+    assert dashboard.get(f"{ART}/gfl2/1066/hero").status_code == 404
+    sync()
+    assert dashboard.get(f"{ART}/gfl2/1066/hero").content == png("yellow")
+
+
+def test_missing_bundle_never_starts_mass_download(dashboard, monkeypatch, tmp_path):
+    from src.core import gacha_catalog, gacha_catalog_sources
+
+    save(dashboard, WUWA, pulls(), 10)
+    save(dashboard, ZZZ, entries("60001"), 1)
+    path = gacha_catalog.get_bundle_resource_path
+    monkeypatch.setattr(gacha_catalog, "get_bundle_resource_path",
+                        lambda name: tmp_path / "missing" if "wuwa" in str(name) else path(name))
+    calls = []
+
+    def fetch(game, item_id, **options):
+        calls.append((game, item_id))
+        return art()
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    sync()
+    assert calls == [("zzz", "60001")]
+    assert dashboard.get(f"{ART}/zzz/60001").status_code == 200
+
+
+def test_startup_and_timed_retry_do_not_starve_other_items(dashboard, monkeypatch, caplog):
+    from src.api import beholder_routes, gacha_history_routes
+    from src.core import gacha_catalog_sources
+
+    save(dashboard, ZZZ, entries("60001", "60002"), 2)
+    calls = []
+    clock = SimpleNamespace(now=0)
+    shutdown = Event()
+
+    def fetch(game, item_id, **options):
+        calls.append((clock.now, item_id))
+        if len(calls) == 1:
+            raise OSError("private-offline")
+        return art()
+
+    class Wakeup(Event):
+        def wait(self, timeout=None):
+            if clock.now == 0:
+                clock.now = 1  # 정기 점검 전에 새 이력 신호가 겹쳐도 실패 항목은 기다린다.
+                self.set()
+            elif clock.now == 1:
+                assert timeout == 29
+                clock.now += timeout
+            else:
+                shutdown.set()
+            return self.is_set()
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    monkeypatch.setattr(gacha_history_routes, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    gacha_history_routes.run_catalog_sync(Wakeup(), shutdown, beholder_routes.database_coordinator,
+                                          session, retry_seconds=30)
+    assert sorted(calls[:2]) == [(0, "60001"), (0, "60002")]
+    assert calls[2:] == [(30, calls[0][1])]
+    assert "private-offline" not in caplog.text
+    assert set(dashboard.get(DASHBOARD).json()["accounts"][0]["catalog"]) == {"60001", "60002"}
+
+
+def test_restore_discards_pending_result_and_reloads_backup(dashboard, wakeup, monkeypatch):
+    from src.api import beholder_routes
+    from src.core import gacha_catalog_sources
+    from src.data import database, models
+
+    save(dashboard, ZZZ, entries("60001"), 1)
+    assert database.prepare_database_startup(beholder_routes.database_coordinator)
+    # 복원 전 DB에서는 백업과 다른 품목만 보이도록 한다.
+    with database.SessionLocal.begin() as db:
+        db.query(models.GachaHistory).delete()
+    save(dashboard, ZZZ, entries("60002"), 1)
+    wakeup.clear()
+    endpoint = "/api/beholder/backups/restore"
+    assert dashboard.post(endpoint + "-preview", json={"slot": 1}).status_code == 200
+    assert dashboard.post(endpoint, json={"slot": 999}).status_code == 404
+    assert not wakeup.is_set()
+    calls = []
+
+    def fetch(game, item_id, **options):
+        calls.append(item_id)
+        if item_id == "60002":
+            assert dashboard.post(endpoint, json={"slot": 1}).json()["ok"]
+        return art()
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    sync()
+    assert wakeup.is_set() and [r["item_id"] for r in records(dashboard, ZZZ)] == ["60001"]
+    assert dashboard.get(f"{ART}/zzz/60002").status_code == 404
+    sync()
+    assert calls == ["60002", "60001"]
+    assert dashboard.get(f"{ART}/zzz/60001").status_code == 200
+
+
+def test_stopped_or_conflicting_sources_do_not_publish(dashboard, monkeypatch):
+    from src.core import gacha_catalog_sources
+
+    data = entries("60001", "60002", "60003")
+    del data["list"][2]["rank_type"]
+    save(dashboard, ZZZ, data, 3)
+    other = {**ZZZ, "uid": "002"}
+    mismatch = entries("60001", owner=other)
+    mismatch["list"][0]["rank_type"] = "3"
+    save(dashboard, other, mismatch, 1)
+    stop = Event()
+    calls = []
+
+    def fetch(game, item_id, **options):
+        calls.append(item_id)
+        if len(calls) == 1:
+            stop.set()
+        return art(rank="3" if item_id == "60002" else "4")
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    sync(stopped=stop.is_set)
+    assert len(calls) == 1
+    assert dashboard.get(f"{ART}/zzz/{calls[0]}").status_code == 404
+    sync()
+    accounts = dashboard.get(DASHBOARD).json()["accounts"]
+    assert set(accounts[0]["catalog"]) == {"60001", "60003"}
+    assert "catalog" not in accounts[1]
+    assert dashboard.get(f"{ART}/zzz/60002").status_code == 404
+
+
+def test_late_hero_does_not_overwrite_refreshed_icon(dashboard, monkeypatch):
+    from src.core import gacha_catalog_sources
+
+    save(dashboard, ZZZ, entries("60001"), 1)
+    initial = dict(art(), kind="character")
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", lambda *a, **kw: initial)
+    sync()
+    url = f"{ART}/zzz/60001"
+    assert dashboard.get(url + "/icon").content == initial["icon"]
+
+    def fetch(game, item_id, **options):
+        if not options:
+            return dict(initial, icon=png("blue"))
+        register(dashboard, game, item_id)
+        return dict(initial, hero=png("yellow"))
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    sync()
+    assert dashboard.get(url + "/icon").content == png("blue")
+    assert dashboard.get(url + "/hero").status_code == 404
+
+
+def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, catalog_pages, monkeypatch):
+    from src.core import gacha_catalog_sources
+    from src.data import database, models
+
+    with database.SessionLocal.begin() as db:
+        db.add(models.GachaHistory(game="gfl2", server="asia", uid="001", source_key="1",
+                                   position=0, record={"item_id": "1066", "rank": "5"}))
+    data = catalog_pages["/ko/doll"]
+    data["messages"]["DOLL_1066"] = "DOLL_1066"
+    doll = data["dollsData"][0]
+    full = doll.pop("avatar_half")
+    url = f"{ART}/gfl2/1066"
+    sync()
+    assert dashboard.get(url).status_code == 404
+    data["messages"]["DOLL_1066"] = "보이마스티나"
+    sync()
+    assert dashboard.get(url + "/icon").content == png("purple")
+    assert dashboard.get(url + "/hero").status_code == 404
+    get = gacha_catalog_sources._get
+    calls = []
+
+    def count(url, **options):
+        if options.get("image"):
+            calls.append(url)
+        return get(url, **options)
+
+    monkeypatch.setattr(gacha_catalog_sources, "_get", count)
+    sync()
+    assert not calls
+    doll["avatar_half"] = full
+    sync()
+    assert dashboard.get(url + "/hero").content == png("yellow")
