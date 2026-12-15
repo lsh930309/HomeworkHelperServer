@@ -24,6 +24,7 @@ type Pity = {
   count: number | null;
   minimum: boolean;
   tone: 'early' | 'middle' | 'late' | null;
+  label: '비틱' | '확률업' | '천장급' | '천장' | null;
   result: 'win' | 'loss' | 'guaranteed' | 'unknown' | null;
 };
 export type Pull = NamedRecord & {
@@ -35,6 +36,7 @@ export type Pull = NamedRecord & {
   top: boolean;
   position: number | null;
   batchSize: number;
+  copy: string | null;
   pity: Pity | null;
 };
 export type Banner = {
@@ -172,6 +174,67 @@ function resultFor(game: GachaAccount['game'], row: Pull, previous: Pull | null,
   return prior === null ? 'unknown' : prior ? 'win' : 'guaranteed';
 }
 
+// 배너와 무관하게 품목 번호로 구분한다. 같은 상시 배너에도 캐릭터와 무기가 섞인다.
+const characterIds = { wuwa: /^1[1-6]\d{2}$/, zzz: /^1\d{2}1$/, hsr: /^1\d{3}$/ };
+
+function markCharacterCopies(game: GachaAccount['game'], rows: Pull[]) {
+  const characters = new Map<string, Pull[]>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    const id = row.item_id;
+    if (!id || row.group === 'bangboo' || row.group === 'other' || !characterIds[game].test(id)) continue;
+    if (!row.top && row.rank !== (game === 'zzz' ? '3' : '4')) continue;
+    const copies = characters.get(id);
+    if (copies) copies.push(row);
+    else characters.set(id, [row]);
+  }
+  for (const copies of characters.values()) {
+    for (let start = 0; start < copies.length;) {
+      let end = start + 1;
+      while (end < copies.length && copies[end].time === copies[start].time) end++;
+      // 한 시각에 같은 캐릭터가 여러 번 나온 경우만 순번 근거가 필요하다.
+      // 명조 순번은 같은 배너 안에서만 유효하다. 순서가 모호해도 다음 획득 차수에는 모두 센다.
+      if (end - start === 1 || copies.slice(start, end).every(row =>
+        row.order_known && (game !== 'wuwa' || row.pool === copies[start].pool))) {
+        for (let i = start; i < end; i++) {
+          copies[i].copy = i === 0 ? '명함' : i <= 6 ? `${i}돌` : `${i + 1}번째 획득`;
+        }
+      }
+      start = end;
+    }
+  }
+}
+
+// 한국 일반 충전 묶음 기준의 재화 가치다. 실제 결제 금액이나 최초 충전 보너스를 추정하지 않는다.
+export const charge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
+
+function accountStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[]) {
+  let intervals = 0, total = 0, wins = 0, attempts = 0;
+  for (const { row, segment } of milestones) {
+    if (segment && row.group !== 'other') {
+      intervals++;
+      total += segment.length;
+    }
+    const result = row.pity?.result;
+    if (result === 'win') wins++;
+    if (result === 'win' || result === 'loss') attempts++;
+  }
+  let pricedPulls = 0, excludedPulls = 0, discountedPulls = 0;
+  for (const { key, group, total } of banners) {
+    if (group === 'bangboo' || group === 'ticket' || group === 'other') excludedPulls += total;
+    else pricedPulls += total;
+    // 초보자 전용 10회 뽑기만 8회분으로 계산한다. 젠존제 상시의 할인 사용 여부는 알 수 없다.
+    if ((game === 'wuwa' && key === 'game:5') || (game === 'hsr' && key === 'game:2')) discountedPulls += total;
+  }
+  const currency = (pricedPulls - discountedPulls) * charge.perPull + discountedPulls * charge.discounted;
+  return {
+    intervals, average: intervals ? total / intervals : null,
+    wins, attempts, winRate: attempts ? wins * 100 / attempts : null,
+    pricedPulls, excludedPulls, discountedPulls, currency,
+    won: pricedPulls ? Math.round(currency * charge.won / charge.currency) : null,
+  };
+}
+
 export function buildHistory(account: GachaAccount) {
   const { game, records } = account;
   const labels = game === 'zzz' ? signals : stars;
@@ -194,12 +257,13 @@ export function buildHistory(account: GachaAccount) {
     const row: Pull = {
       ...record, index, group: banner.group, pool, poolLabel: banner.label, rankLabel,
       top: banner.knownRanks && rank === (game === 'zzz' ? '4' : '5'),
-      position: null, batchSize: 1, pity: null,
+      position: null, batchSize: 1, copy: null, pity: null,
     };
     banner.pulls.push(row);
     return row;
   });
 
+  markCharacterCopies(game, rows);
   const banners: Banner[] = [];
   const milestones: Milestone[] = [];
   const unknown = (row: Pull) => row.rank === null || !labels[row.rank];
@@ -263,10 +327,14 @@ export function buildHistory(account: GachaAccount) {
         : segment.some(unknown) ? '등급 미상 기록 포함'
         : cap && segment.length > cap ? '보장 횟수 초과' : '';
       const reason = uncertain || (!previous ? '이전 최고 등급 기록 없음' : '');
+      const tone = reason || !soft || !late ? null
+        : segment.length < soft ? 'early' : segment.length < late ? 'middle' : 'late';
       row.pity = {
         count: uncertain ? null : segment.length,
         minimum: !previous && !uncertain,
-        tone: reason || !soft || !late ? null : segment.length < soft ? 'early' : segment.length < late ? 'middle' : 'late',
+        tone,
+        label: !tone ? null : segment.length === cap ? '천장'
+          : tone === 'early' ? '비틱' : tone === 'middle' ? '확률업' : '천장급',
         result: resultFor(game, row, reason ? null : previous, pickup, rerun),
       };
       milestones.push({
@@ -286,7 +354,7 @@ export function buildHistory(account: GachaAccount) {
   const present = new Set(rows.map(row => row.rankLabel));
   const order = new Set([...Object.values(labels).reverse(), ...present]);
   const ranks = [...order].filter(label => present.has(label));
-  return { rows, groups, banners, ranks, milestones };
+  return { rows, groups, banners, ranks, milestones, stats: accountStats(game, banners, milestones) };
 }
 
 function localDay() {

@@ -108,9 +108,36 @@ test('명조 공명자는 한국어로 표시하고 영어 원문·한국어·�
   assert.deepEqual(source, original);
 });
 
-test('무기·미등록·잘못된 ID 및 다른 게임에는 명조 공명자 도감의 이름을 붙이지 않는다', () => {
+test('명조 도감 무기에는 한국어 이름을 붙이고 원문·한국어·품목 번호로 같은 기록을 찾는다', () => {
+  const ids = readdirSync(join(assets, 'wuwa')).flatMap(name => {
+    const id = name.match(/^wuwa-item-(2\d{7})\./)?.[1];
+    return id ? [id] : [];
+  });
+  const catalog = withItemNames(account('wuwa', ids.map(id => pull(id))));
+  assert.ok(ids.length >= 125);
+  for (const row of catalog.records) assert.match(row.name, /[가-힣]/, row.item_id);
   const source = account('wuwa', [
-    pull('21050076', { name: '원래 무기명' }), pull(missing, { name: '미등록' }),
+    pull('21050076', { name: 'Original weapon', banner_type: '2', rank: '5' }),
+    pull('21020015', { name: 'Emerald of Genesis', banner_type: '4', rank: '5' }),
+  ]);
+  const original = structuredClone(source);
+  const { rows } = buildHistory(withItemNames(source));
+  assert.deepEqual(rows.map(row => row.name), ['위조된 작은별', '천년의 회류']);
+  rows.forEach((row, i) => {
+    for (const search of [row.name, source.records[i].name.toLowerCase(), row.item_id]) {
+      assert.deepEqual(filterHistory(rows, { period: 'all', pool: '', rank: '', search }), [row]);
+    }
+  });
+  const html = render([source]);
+  assert.match(cardsIn(html)[0], /위조된 작은별/);
+  assert.match(cardsIn(html)[1], /천년의 회류/);
+  assert.doesNotMatch(html, /Original weapon|Emerald of Genesis|class="copy"/);
+  assert.deepEqual(source, original);
+});
+
+test('미등록·잘못된 ID 및 다른 게임에는 명조 도감의 이름을 붙이지 않는다', () => {
+  const source = account('wuwa', [
+    pull('021050076', { name: '원래 무기명' }), pull(missing, { name: '미등록' }),
     pull('01211'), pull(1211), pull(null), pull('toString'), pull('1211 '),
   ]);
   const original = structuredClone(source);
@@ -165,6 +192,7 @@ test('최고 등급을 판정할 수 없는 계정은 카드 없이 미확인 �
   assert.match(html, /class="pool-scope"[^>]*>계정 전체 · 2건/);
   assert.equal(cardsIn(html).length, 0);
   assert.doesNotMatch(html, /aria-label="배너 선택"|이전 배너|다음 배너/);
+  assert.doesNotMatch(html, /aria-label="획득 보기"/);
   const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
   assert.equal(table.match(/<tr /g).length, 2);
   assert.ok(table.includes('리나') && table.includes(itemArt('zzz', '1211')));
@@ -224,6 +252,9 @@ test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배�
   }));
   const html = render([source]);
   const stops = [...html.matchAll(/<button class="stop .*?<\/button>/gs)].map(m => m[0]);
+  const toggle = html.match(/<div [^>]*aria-label="획득 보기".*?<\/div>/s)[0];
+  assert.match(toggle, /aria-pressed="true".*?라인.*?aria-pressed="false".*?그리드/s);
+  assert.match(html, /class="trail"[^>]*aria-label="최고 등급 획득 내역"/);
   assert.equal(stops.length, 4);
   ['early', 'middle', 'late', 'partial'].forEach((tone, i) => {
     assert.ok(stops[i].match(/class="([^"]+)"/)[1].split(' ').includes(tone));
@@ -249,6 +280,38 @@ test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에
     assert.match(area, /최소 1회/);
   }
   assert.match(stops[0], /aria-label="반천장 성공"/);
-  assert.match(stops[1], /확정/);
+  assert.match(stops[0], /item-name character-win">기염/);
+  assert.match(stops[0], /class="copy">1돌/);
+  assert.match(stops[3], /class="copy">명함/);
+  assert.doesNotMatch(stops.slice(1).join(''), /character-win/);
+  assert.match(stops[1], /class="guarantee">확천</);
+  assert.match(table, /class="guarantee">확천</);
   assert.match(stops[2], /픽뚫/);
+  const stats = html.match(/<section class="account-stats".*?<\/section>/s)[0];
+  assert.match(stats, /최고 등급 평균 스택.*?1\.0회.*?완결 구간 3개/s);
+  assert.match(stats, /통합 반천 성공률.*?50\.0%.*?성공 1 \/ 2회/s);
+  assert.match(stats, /누적 원화 환산.*?9,426원.*?실결제액과 다름/s);
+});
+
+test('다른 배너에서 동시 획득한 캐릭터는 돌파 순번이 불명이어도 각 반천 성공을 강조한다', () => {
+  const featured = (id, banner_type, day) => pull(id, { rank: '5', banner_type, time: day + 'T00:00:00Z' });
+  const html = render([account('wuwa', [
+    featured('1404', '1', '2026-01-03'), featured('1404', '12', '2026-01-03'),
+    featured('1603', '1', '2026-01-02'), featured('1105', '12', '2026-01-01'),
+  ])]);
+  const stops = [...html.matchAll(/<button class="stop .*?<\/button>/gs)].map(m => m[0]);
+  const wins = stops.filter(stop => stop.includes('기염'));
+  assert.equal(wins.length, 2);
+  for (const win of wins) {
+    assert.match(win, /item-name character-win">기염/);
+    assert.match(win, /aria-label="반천장 성공"/);
+    assert.doesNotMatch(win, /class="copy"/);
+  }
+});
+
+test('한정 무기의 반천 성공은 왕관으로 표시하지만 캐릭터 금색 이름과 돌파 표기를 붙이지 않는다', () => {
+  const html = render([account('zzz', ['2026-01-02', '2026-01-01'].map(day =>
+    pull('14119', { banner_type: '3', rank: '4', time: day + 'T00:00:00Z' })))]);
+  assert.match(cardsIn(html)[0], /aria-label="반천장 성공"/);
+  assert.doesNotMatch(html, /character-win|class="copy"/);
 });

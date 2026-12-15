@@ -1,7 +1,7 @@
 import React from 'react';
 import { gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
-  buildHistory, filterHistory, gameNames, matchesPool, periodRange, summarize,
+  buildHistory, charge, filterHistory, gameNames, matchesPool, periodRange, summarize,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
@@ -27,7 +27,7 @@ function Portrait({ game, row, children }: { game: string; row: Pull; children?:
   return src ? <img key={src} className="portrait" src={src} alt="" loading="lazy" decoding="async"/> : children;
 }
 
-const tones = { early: '빠른 획득', middle: '확률 상승 구간', late: '후반 구간' };
+const tones = { early: '비틱', middle: '확률업', late: '천장급 · 천장' };
 const outcomes = { win: '반천장 성공', loss: '픽뚫', guaranteed: '확정 획득', unknown: '픽업 판정 미확인' };
 
 function WinIcon() {
@@ -37,16 +37,33 @@ function WinIcon() {
   </svg>;
 }
 
-function PullCount({ row }: { row: Pull }) {
+function ItemName({ row }: { row: Pull }) {
+  const win = row.group === 'character' && row.pity?.result === 'win';
+  return <span>
+    <b className={win ? 'item-name character-win' : 'item-name'}>{item(row)}</b>
+    {row.copy && <span className="copy">{row.copy}</span>}
+  </span>;
+}
+
+function PullCount({ row, detail }: { row: Pull; detail?: boolean }) {
   if (!row.pity) return null;
   const { count: pulls, minimum, tone, result } = row.pity;
   const label = pulls === null ? '횟수 미상' : (minimum ? '최소 ' : '') + count(pulls) + '회';
-  const hint = [label, tone && tones[tone], result && outcomes[result]].filter(Boolean).join(' · ');
+  const hint = [label, row.pity.label, result && outcomes[result]].filter(Boolean).join(' · ');
+  if (detail) return <>
+    <span className={'stack-badge ' + (tone ?? 'partial')}>
+      {label}{row.pity.label && ' · ' + row.pity.label}
+    </span>
+    <span className={'outcome-badge ' + (result ?? 'none')}>
+      {result === 'win' ? <><WinIcon/>반천</> : result === 'guaranteed' ? '확천'
+        : result === 'loss' ? '픽뚫' : result === 'unknown' ? '판정 미상' : '픽업 경쟁 없음'}
+    </span>
+  </>;
   return <span className="pull-count" title={hint}>
     <span className={'pity ' + (tone ?? 'partial')}>{label}</span>
     {result === 'win' && <WinIcon/>}
     {result === 'loss' && <span className="miss">{outcomes.loss}</span>}
-    {result === 'guaranteed' && <span className="guarantee">확정</span>}
+    {result === 'guaranteed' && <span className="guarantee">확천</span>}
   </span>;
 }
 
@@ -182,20 +199,53 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
   </main>;
 }
 
-// 양 끝 항목도 중앙에 올 수 있도록 확보한 여백을 첫 화면에서는 건너뛴다.
-function startTrail(row: HTMLDivElement | null) {
-  const first = row?.querySelector('button');
-  if (!row || !first) return;
-  const left = Math.min(first.offsetLeft, (row.scrollWidth - row.clientWidth) / 2);
-  row.scrollTo({ left, behavior: 'instant' });
+const currencyNames = {
+  wuwa: ['별의 소리', '달빛'], zzz: ['폴리크롬', '모노크롬'], hsr: ['성옥', '오래된 꿈'],
+};
+
+function AccountStats({ stats, game }: { stats: ReturnType<typeof buildHistory>['stats']; game: GachaAccount['game'] }) {
+  const [unit, paid] = currencyNames[game];
+  const excluded = game === 'zzz' ? '방부 및 미확인 배너' : game === 'wuwa' ? '선택권 및 미확인 배너' : '미확인 배너';
+  return <section className="account-stats" aria-label="계정 전체 통계">
+    <h3>계정 전체 통계</h3>
+    <dl>
+      <div>
+        <dt>최고 등급 평균 스택</dt>
+        <dd>{stats.average === null ? '—' : stats.average.toFixed(1) + '회'}</dd>
+        <dd>완결 구간 {count(stats.intervals)}개</dd>
+      </div>
+      <div>
+        <dt>통합 반천 성공률</dt>
+        <dd>{stats.winRate === null ? '—' : stats.winRate.toFixed(1) + '%'}</dd>
+        <dd>성공 {count(stats.wins)} / {count(stats.attempts)}회</dd>
+      </div>
+      <div>
+        <dt>누적 원화 환산</dt>
+        <dd>{stats.won === null ? '—' : count(stats.won) + '원'}</dd>
+        <dd>{count(stats.pricedPulls)}회 환산 · 실결제액과 다름</dd>
+      </div>
+    </dl>
+    <details>
+      <summary>계산 기준</summary>
+      <p>이 계정의 모든 배너와 기간을 합산합니다. 평균 스택은 같은 배너 유형에서 직전 최고 등급부터 다음 최고 등급까지 횟수가 확인되는 구간만 사용합니다.</p>
+      <p>반천 성공률은 캐릭터와 무기의 반천 성공 수를 반천 성공과 픽뚫의 합으로 나눕니다. 확천, 판정 미상, 픽업 경쟁이 없는 획득은 제외합니다.</p>
+      <p>명함과 돌파 표시는 저장된 캐릭터 획득 순서 기준이며 실제 보유·육성 상태와 다를 수 있습니다.</p>
+      <p>뽑기 1회당 {unit} {charge.perPull}개를 적용합니다. {paid} 1개를 {unit} 1개로 바꿀 때 한국 일반 충전 묶음인 {paid} {count(charge.currency)}개의 가격은 {count(charge.won)}원입니다. 무료로 얻은 재화와 뽑기권도 포함한 환산액입니다.</p>
+      <p>{game === 'zzz' ? '상시 채널의 첫 10연 할인 여부는 확인할 수 없어 일반 단가를 적용합니다.'
+        : '초보자 할인 배너 ' + count(stats.discountedPulls) + '회는 1회당 ' + charge.discounted + '개로 계산합니다.'}
+        {' '}{excluded} {count(stats.excludedPulls)}회를 제외한 {unit} {count(stats.currency)}개 기준입니다.</p>
+    </details>
+  </section>;
 }
 
 function Journey({ account }: { account: GachaAccount }) {
-  const { rows, groups, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
+  const { rows, groups, banners, ranks, milestones, stats } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
   const visible = banners.filter((b): b is BannerCard => b.latest !== null);
   const [filters, setFilters] = React.useState<GachaFilters>({ ...all, pool: visible[0]?.group ?? '' });
   const [page, setPage] = React.useState(0);
   const [selected, setSelected] = React.useState<Milestone | null>(null);
+  const [grid, setGrid] = React.useState(false);
+  const trail = React.useRef<HTMLDivElement>(null);
   const destination = React.useRef<number | null>(null);
   const cards = React.useRef<HTMLDivElement>(null);
 
@@ -258,6 +308,22 @@ function Journey({ account }: { account: GachaAccount }) {
     setSelected(null);
   };
   React.useLayoutEffect(() => {
+    // 긴 그리드에서 라인으로 접을 때만 위로 벗어난 라인을 다시 보여 준다.
+    const row = trail.current;
+    if (!grid && row && row.getBoundingClientRect().top < 0) row.scrollIntoView({ block: 'center' });
+  }, [grid]);
+  React.useLayoutEffect(() => {
+    const row = trail.current;
+    const target = row?.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]');
+    if (!row || !target) return;
+    if (grid) {
+      row.querySelector('.detail')?.scrollIntoView({ block: 'nearest' });
+    } else {
+      // 양 끝에서는 브라우저의 실제 스크롤 범위까지만 이동한다.
+      row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
+    }
+  }, [grid, selected]);
+  React.useLayoutEffect(() => {
     if (destination.current === null) return;
     const target = document.getElementById('gacha-row-' + destination.current);
     destination.current = null;
@@ -270,7 +336,23 @@ function Journey({ account }: { account: GachaAccount }) {
     <p>선택한 계정의 첫 기록이 저장되면 새로고침으로 확인할 수 있습니다.</p>
   </div>;
 
+  const detail = selected && <div className="detail">
+    <Portrait game={account.game} row={selected.row}/>
+    <div role="status">
+      <div className="detail-hit">
+        <ItemName row={selected.row}/><PullCount row={selected.row} detail/>
+      </div>
+      <p>{selected.previous && stamp(selected.previous.time) + ' 획득 직후부터 '}{stamp(selected.row.time)}</p>
+      <p>{selected.row.poolLabel} · {selected.segment
+        ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
+          .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
+        : '구간 확인 불가 · ' + selected.reason}</p>
+    </div>
+    <button className="jump" onClick={() => jump(selected)}>전체 기간에서 획득 위치 보기 ↓</button>
+  </div>;
+
   return <div className="wrap journey">
+    <AccountStats stats={stats} game={account.game}/>
     <section aria-label="배너별 기록">
       <div className="sectiontitle card-heading">
         <h2>배너별 여정</h2>
@@ -304,7 +386,7 @@ function Journey({ account }: { account: GachaAccount }) {
               <time dateTime={shown.time}>{day(shown)}</time>
             </span>
             <span className="recent">
-              <span>최근 {shown.rankLabel} · {item(shown)}</span>
+              <span>최근 {shown.rankLabel} · <ItemName row={shown}/></span>
               <PullCount row={shown}/>
             </span>
             <Stack banner={b} active={active}/>
@@ -323,7 +405,7 @@ function Journey({ account }: { account: GachaAccount }) {
           <p>반천장에서는 픽업과 그 외 품목이 모두 나올 수 있습니다. 픽뚫 뒤에는 다음 최고 등급이 픽업으로 확정됩니다. 왕관은 확정 보장 없이 픽업에 성공했을 때만 표시합니다.</p>
           {account.game === 'wuwa' && <p>명조 무기는 픽뚫이 없습니다. 콜라보 기록은 같은 캠페인에서만 스택을 공유합니다.</p>}
           {account.game === 'zzz' && <p>복각은 일반 한정과 별도로 누적하며, 회차마다 첫 S급은 선택 대상이 확정됩니다.</p>}
-          <p>저장 기록이 누락되면 실제 스택과 다를 수 있습니다. 횟수의 색은 커뮤니티 통계에서 추정한 확률 상승 시점을 참고했습니다.</p>
+          <p>커뮤니티 통계를 참고해 확률이 오르기 전은 비틱, 상승 초반은 확률업, 후반은 천장급으로 표시합니다. 최고 등급 보장 상한에 정확히 도달하면 천장입니다. 저장 기록이 누락되면 실제 스택과 다를 수 있습니다.</p>
           {banners.map(b => b.soft && b.late && b.cap && <p className="ranges" key={b.key}>{b.label}
             <span className="early">1~{b.soft - 1}회</span>
             <span className="middle">{b.soft}~{b.late - 1}회</span>
@@ -332,40 +414,36 @@ function Journey({ account }: { account: GachaAccount }) {
         </details>
       </div>}
       <div className="milestones">
-        <div className="sectiontitle">
+        <div className="sectiontitle trail-heading">
           <h3>최고 등급 획득 · {banner?.label ?? group?.label ?? '전체 배너'}</h3>
-          {!!hits.length && <span className="sub">최신순 · 선택하면 구간을 볼 수 있습니다.</span>}
-        </div>
-        {hits.length ? <div className="trail" key={filters.pool} ref={startTrail} role="group" aria-label="최고 등급 획득 내역">
-          {hits.map(hit => <button className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')} key={hit.row.index}
-            aria-pressed={selected === hit} onClick={event => {
-              const target = event.currentTarget;
-              const row = target.parentElement;
-              if (row) row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
-              setSelected(selected === hit ? null : hit);
-            }}>
-            <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
-            <PullCount row={hit.row}/>
-            <span className="stamp"><b>{item(hit.row)}</b><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
-          </button>)}
-        </div> : <p className="blank">저장된 기록에서 확인할 수 있는 최고 등급 획득이 없습니다.</p>}
-        {selected && <div className="detail">
-          <Portrait game={account.game} row={selected.row}/>
-          <div role="status">
-            <div className="detail-hit">
-              <b>{item(selected.row)}</b><PullCount row={selected.row}/>
-              {selected.row.pity?.tone && tones[selected.row.pity.tone]}
-              {selected.row.pity?.result === 'win' && outcomes.win}
-              {selected.row.pity?.result === 'unknown' && outcomes.unknown}
+          {!!hits.length && <>
+            <span className="sub">최신순 · 선택하면 구간을 볼 수 있습니다.</span>
+            <div className="view-switch" role="group" aria-label="획득 보기">
+              <button aria-pressed={!grid} onClick={() => setGrid(false)}>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <path d="M2 7.4h12v1.2H2z"/><circle cx="2" cy="8" r="2"/><circle cx="8" cy="8" r="2"/><circle cx="14" cy="8" r="2"/>
+                </svg>라인
+              </button>
+              <button aria-pressed={grid} onClick={() => setGrid(true)}>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <path d="M1 1h6v6H1zm8 0h6v6H9zM1 9h6v6H1zm8 0h6v6H9z"/>
+                </svg>그리드
+              </button>
             </div>
-            <p>{selected.previous && stamp(selected.previous.time) + ' 획득 직후부터 '}{stamp(selected.row.time)}</p>
-            <p>{selected.row.poolLabel} · {selected.segment
-              ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
-                .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
-              : '구간 확인 불가 · ' + selected.reason}</p>
-          </div>
-          <button className="jump" onClick={() => jump(selected)}>전체 기간에서 획득 위치 보기 ↓</button>
-        </div>}
+          </>}
+        </div>
+        {hits.length ? <div className={grid ? 'trail grid' : 'trail'} key={filters.pool} ref={trail} role="group" aria-label="최고 등급 획득 내역">
+          {hits.map(hit => <React.Fragment key={hit.row.index}>
+            <button className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')}
+              aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit)}>
+              <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
+              <PullCount row={hit.row}/>
+              <span className="stamp"><ItemName row={hit.row}/><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
+            </button>
+            {grid && selected === hit && detail}
+          </React.Fragment>)}
+        </div> : <p className="blank">저장된 기록에서 확인할 수 있는 최고 등급 획득이 없습니다.</p>}
+        {!grid && detail}
       </div>
     </section>
     <section className="history" aria-label="획득 내역">
@@ -411,7 +489,7 @@ function Journey({ account }: { account: GachaAccount }) {
           <tr key={r.index} tabIndex={-1} id={'gacha-row-' + r.index}>
             <td className={'piece ' + grade(r.rankLabel)}>
               <span><Portrait game={account.game} row={r}><i aria-hidden="true"/></Portrait>
-                <span className="piece-name">{item(r)}<PullCount row={r}/></span>
+                <span className="piece-name"><ItemName row={r}/><PullCount row={r}/></span>
               </span>
             </td>
             <td className={'badge ' + grade(r.rankLabel)}>{r.rankLabel}</td>

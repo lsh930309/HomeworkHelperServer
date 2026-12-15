@@ -289,9 +289,9 @@ test('최고 등급 획득 간격 색은 게임별 확률 상승과 후반 경�
     ['hsr', '11', 90, 74, 79], ['hsr', '12', 80, 66, 71],
   ]) {
     const top = game === 'zzz' ? '4' : '5';
-    for (const [distance, tone] of [
-      [1, 'early'], [orange - 1, 'early'], [orange, 'middle'],
-      [red - 1, 'middle'], [red, 'late'], [cap, 'late'],
+    for (const [distance, tone, label] of [
+      [1, 'early', '비틱'], [orange - 1, 'early', '비틱'], [orange, 'middle', '확률업'],
+      [red - 1, 'middle', '확률업'], [red, 'late', '천장급'], [cap - 1, 'late', '천장급'], [cap, 'late', '천장'],
     ]) {
       const records = Array.from({ length: distance + 1 }, (_, i) =>
         pull('2026-01-01', i === 0 || i === distance ? top : '3', {
@@ -301,8 +301,67 @@ test('최고 등급 획득 간격 색은 게임별 확률 상승과 후반 경�
       assert.equal(banners[0].cap, cap);
       assert.equal(rows[0].pity.count, distance);
       assert.equal(rows[0].pity.tone, tone, [game, banner_type, distance].join('/'));
+      assert.equal(rows[0].pity.label, label);
+      assert.equal(rows.at(-1).pity.label, null);
     }
   }
+});
+
+test('캐릭터 획득 차수는 계정 내에서 배너를 넘어 이어지고 필터로 재계산하지 않는다', () => {
+  const records = Array.from({ length: 8 }, (_, i) => pull('2026-01-0' + (8 - i), '5', {
+    item_id: '1404', banner_type: i % 2 ? '1' : '12',
+  }));
+  const { rows } = history(records);
+  assert.deepEqual(rows.map(r => r.copy), ['8번째 획득', '6돌', '5돌', '4돌', '3돌', '2돌', '1돌', '명함']);
+  assert.deepEqual(filterHistory(rows, { ...all, pool: 'game:1' }).map(r => r.copy), ['6돌', '4돌', '2돌', '명함']);
+  assert.equal(history([records[0]]).rows[0].copy, '명함');
+  const mixed = history([
+    pull('2026-02-03', '4', { item_id: '14119' }),
+    pull('2026-02-02', '4', { item_id: '1191', banner_type: '5' }),
+    pull('2026-02-01', '4', { item_id: '1211' }),
+  ], 'zzz');
+  assert.deepEqual(mixed.rows.map(r => r.copy), [null, null, '명함']);
+  assert.equal(history([pull('2026-02-03', '4', { item_id: '21050076' })]).rows[0].copy, null);
+});
+
+test('동시각에 반복된 캐릭터는 순번을 확인할 때만 각각의 차수를 붙이고 뒤의 차수에는 모두 센다', () => {
+  const entry = (day, fields = {}) => pull(day, '4', { item_id: '1102', ...fields });
+  const tied = entry('2026-02-02', { order_known: true });
+  const copies = other => history([entry('2026-02-03'), tied, other]).rows.map(r => r.copy);
+  assert.deepEqual(copies(tied), ['2돌', '1돌', '명함']);
+  assert.deepEqual(copies(entry('2026-02-02')), ['2돌', null, null]);
+  assert.deepEqual(copies({ ...tied, banner_type: '2' }), ['2돌', null, null]);
+});
+
+test('계정 평균은 완결 구간만, 통합 반천 성공률은 확정과 경쟁 없는 배너를 뺀 승패만 센다', () => {
+  const records = [
+    ['1', '1211'], ['1', '1101'],
+    ['2', '1191'], ['2'], ['2', '1211'], ['2', '1191'], ['2', '1191'],
+    ['3', '14119'], ['3'], ['3'], ['3', '14119'],
+  ].map(([banner_type, item_id], i) => pull('2026-01-' + (10 + i), item_id ? '4' : '2', {
+    banner_type, item_id: item_id ?? '12001',
+  })).reverse();
+  const { stats } = history(records, 'zzz');
+  // 상시 1회, 캐릭터 2·1·1회, 무기 3회. 승패는 캐릭터 1승 1패와 무기 1승.
+  assert.equal(stats.intervals, 5);
+  assert.equal(stats.average, 1.6);
+  assert.deepEqual([stats.wins, stats.attempts, stats.winRate], [2, 3, 200 / 3]);
+  const incomplete = history([pull('2026-01-01', '5', { item_id: '1404' })]).stats;
+  assert.deepEqual([incomplete.intervals, incomplete.average, incomplete.attempts, incomplete.winRate],
+    [0, null, 0, null]);
+});
+
+test('원화는 일반 충전 기준으로 계정 합산 뒤 한 번만 반올림하고 전용권과 미확인 유형은 제외한다', () => {
+  const cost = (game, types) => history(types.map(banner_type => pull('2026-01-01', '3', { banner_type })), game).stats;
+  for (const [game, discounted, regular] of [['wuwa', '5', '6'], ['hsr', '2', '1']]) {
+    const stats = cost(game, [...Array(10).fill(discounted), regular, '999']);
+    assert.deepEqual([stats.pricedPulls, stats.excludedPulls, stats.currency, stats.won], [11, 1, 1440, 21208]);
+  }
+  const zzz = cost('zzz', [...Array(10).fill('1'), '5']);
+  assert.deepEqual([zzz.pricedPulls, zzz.excludedPulls, zzz.currency, zzz.won], [10, 1, 1600, 23564]);
+  assert.equal(cost('wuwa', ['7']).won, null);
+  assert.equal(cost('zzz', ['5']).won, null);
+  assert.equal(cost('hsr', []).won, null);
 });
 
 test('픽뚫 직후만 보장하며 명조 무기와 상시에는 반천장 승리를 표시하지 않는다', () => {

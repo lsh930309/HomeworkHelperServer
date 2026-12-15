@@ -20,7 +20,7 @@ export function itemArt(game: string, id: string | null, kind: 'item' | 'hero' =
   return typeof id === 'string' && id ? image(game, `${kind}-${id}`) : undefined;
 }
 
-// 명조 공명자는 한국어로 표시하되 원래 이름으로도 찾을 수 있게 한다.
+// 명조 공명자와 무기는 한국어로 표시하되 원래 이름으로도 찾을 수 있게 한다.
 // 젠레스 존 제로는 원문이 비어 있고 그림이 있는 품목만 보완한다.
 export function withItemNames(account: GachaAccount): GachaAccount {
   const { game } = account;
