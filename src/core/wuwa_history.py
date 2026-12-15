@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from itertools import groupby, pairwise
 import re
 
 import psutil
@@ -42,6 +43,21 @@ def _request_pool(session, payload: dict) -> list[dict]:
     return result["data"]
 
 
+def _assign_pull_order(rows: list[dict]) -> None:
+    """배너별 획득행을 백업과 같은 최신순으로 맞추고 묶음 안의 획득 순번을 붙인다."""
+    # 시각이 모두 같으면 최신순으로 본다. 양방향이 섞인 응답은 순번을 추정하지 않는다.
+    if any(a["time"] < b["time"] for a, b in pairwise(rows)):
+        if any(a["time"] > b["time"] for a, b in pairwise(rows)):
+            return
+        rows.reverse()
+
+    for _, group in groupby(rows, key=lambda row: row["time"]):
+        batch = list(group)
+        if len(batch) in (1, 10):
+            for position, row in enumerate(reversed(batch), 1):
+                row.update(group=position, isSorted=True)
+
+
 def read_wuwa_history(link: str, active: dict, is_current: Callable[[], bool]) -> dict:
     """링크 자체는 전송하지 않는다. 조회에 필요한 값은 이번 작업에서만 사용한다."""
     import requests
@@ -73,6 +89,7 @@ def read_wuwa_history(link: str, active: dict, is_current: Callable[[], bool]) -
                 "cardPoolId": fields["resources_id"], "cardPoolType": pool,
                 "recordId": fields["record_id"], "languageCode": "ko",
             })
+            pool_rows = []
             for record in records:
                 if (not isinstance(record, dict)
                         or str(record.get("playerId", active["uid"])) != active["uid"]
@@ -80,9 +97,11 @@ def read_wuwa_history(link: str, active: dict, is_current: Callable[[], bool]) -
                     raise ValueError
                 # 게임 응답의 cardPoolType은 번역된 이름이다. 요청한 배너 번호로 대조한다.
                 stamp = datetime.strptime(record["time"], "%Y-%m-%d %H:%M:%S")
-                rows.append({
+                pool_rows.append({
                     "cardPoolType": pool, "resourceId": record["resourceId"],
                     "qualityLevel": record["qualityLevel"], "name": record["name"],
                     "time": stamp.isoformat() + "+08:00", "count": record.get("count"),
                 })
+            _assign_pull_order(pool_rows)
+            rows.extend(pool_rows)
     return {"playerId": active["uid"], "server": active["server"], "pulls": rows}

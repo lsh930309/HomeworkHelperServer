@@ -11,7 +11,9 @@ import genshin
 import pytest
 
 from src.services.hoyolab import HoYoLabService
+from test_dashboard_gacha_history import DASHBOARD, dashboard
 from test_gacha_history import rng_backup, rng_signal
+from test_gacha_history_import import apply_preview, preview
 from test_gacha_history_storage import ITEMS, PATH, WUWA, client, pulls, records, save
 
 
@@ -589,6 +591,14 @@ def open_wuwa_session(session_id=1, token=WUWA_TOKEN, start=100, process_id="wav
                                      lease_token=token))
 
 
+def wuwa_rows(hour=12, items=ITEMS):
+    return [
+        {"resourceId": item, "name": f"품목{item}", "qualityLevel": 3,
+         "cardPoolType": "공명자 이벤트", "time": f"2026-01-01 {hour:02}:00:00", "count": 1}
+        for item in items
+    ]
+
+
 @pytest.fixture
 def wuwa_auto(client, monkeypatch):
     """로그 링크·게임 프로세스·게임 서버만 합성으로 바꾸고 로컬 API는 격리 DB를 그대로 쓴다."""
@@ -598,7 +608,7 @@ def wuwa_auto(client, monkeypatch):
     register_games()
     target(client, WUWA)
     state = SimpleNamespace(link=wuwa_link(), tokens=[], paths=[], calls=[], gets=[], posts=[], inserted=[],
-                            started=100, rows=True, pools={1}, during=None)
+                            started=100, pools={1: wuwa_rows()}, during=None)
 
     def local(path, payload=None):
         if payload is None:
@@ -625,11 +635,7 @@ def wuwa_auto(client, monkeypatch):
         state.calls.append(json["cardPoolType"])
         if state.during and json["cardPoolType"] == 1:
             state.during()
-        rows = [] if json["cardPoolType"] not in state.pools or not state.rows else [
-            {"resourceId": item, "name": f"품목{item}", "qualityLevel": 3,
-             "cardPoolType": "공명자 이벤트", "time": "2026-01-01 12:00:00", "count": 1}
-            for item in ITEMS
-        ]
+        rows = state.pools.get(json["cardPoolType"], [])
         return SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": rows})
 
     monkeypatch.setattr(gacha_collection, "request_history", local)
@@ -661,18 +667,65 @@ def test_wuwa_log_link_is_collected_once_and_repeated_link_adds_nothing(client, 
     assert {key: s.posts[0][key] for key in ("process_id", "session_id", "runtime_token")} == {
         "process_id": "wave", "session_id": 1, "runtime_token": WUWA_TOKEN,
     }
-    assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
+    rows = records(client, WUWA)
+    assert [r["item_id"] for r in rows] == list(map(str, ITEMS))
+    assert [r["group"] for r in rows] == list(range(10, 0, -1))
+    assert all(r["is_sorted"] is True for r in rows)
     s.run()
     assert s.inserted == [10, 0]
     assert [r["item_id"] for r in records(client, WUWA)] == list(map(str, ITEMS))
     assert "PRIVATE_LOG_RECORD" not in caplog.text + str(records(client, WUWA))
 
 
+@pytest.mark.parametrize("backup_first", [False, True])
+def test_wuwa_pull_positions_match_backup_in_both_time_directions(dashboard, wuwa_auto, backup_first):
+    open_wuwa_session()
+    latest = wuwa_rows(13, [201]) + wuwa_rows() + wuwa_rows(11)
+    wuwa_auto.pools = {1: latest[::-1], 2: latest}
+    backup = pulls()
+    for i, row in enumerate(backup["pulls"]):
+        row.update(group=10 - i, isSorted=True)
+    payload = {**WUWA, "data": backup}
+    if backup_first:
+        apply_preview(dashboard, payload, preview(dashboard, payload))
+    wuwa_auto.run()
+    assert wuwa_auto.inserted == [32 if backup_first else 42]
+    replay = preview(dashboard, payload)
+    assert replay["duplicates"] == 10 and replay["new"] == 0
+    apply_preview(dashboard, payload, replay)
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    for pool in ("1", "2"):
+        rows = [r for r in account["records"] if r["banner_type"] == pool]
+        assert [r["item_id"] for r in rows] == list(map(str, [201] + ITEMS * 2))
+        assert all(r["order_known"] is True for r in rows[1:])
+    stored = records(dashboard, WUWA)
+    assert all(r["is_sorted"] is True for r in stored)
+    assert [r["group"] for r in stored if r["item_id"] == "201"] == [1, 1]
+
+
+def test_wuwa_mixed_time_direction_keeps_uncertain_order(dashboard, wuwa_auto):
+    open_wuwa_session()
+    wuwa_auto.pools = {1: wuwa_rows(11, [301]) + wuwa_rows(13, [302]) + wuwa_rows()}
+    wuwa_auto.run()
+    rows = records(dashboard, WUWA)
+    assert [r["item_id"] for r in rows] == list(map(str, [301, 302] + ITEMS))
+    assert all(r["group"] is None and not r["is_sorted"] for r in rows)
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    assert all("order_known" not in r for r in account["records"])
+
+
+def test_wuwa_partial_batch_does_not_commit_other_pools(client, wuwa_auto):
+    open_wuwa_session()
+    wuwa_auto.pools[2] = wuwa_rows()[:5]
+    wuwa_auto.run()
+    assert records(client, WUWA) == []
+
+
 @pytest.mark.parametrize("pools", [{10, 11, 12}, {1, 10, 12}])
 def test_wuwa_collects_banner_types_10_to_12_among_empty_types(client, wuwa_auto, pools):
     """10~12 유형에만 기록이 있거나 빈 유형이 섞여 있어도 1~13 전체를 조회해 모두 저장한다."""
     s = wuwa_auto
-    s.pools = pools
+    s.pools = {pool: wuwa_rows() for pool in pools}
     open_wuwa_session()
     s.run()
     assert s.calls == list(range(1, 14))
@@ -734,7 +787,7 @@ def test_wuwa_log_collection_writes_nothing_unless_same_run_and_owner(client, wu
     elif case == "other_server":
         s.link = wuwa_link(server="sea")
     elif case == "empty":
-        s.rows = False
+        s.pools.clear()
     elif case == "replaced_while_querying":
         def replace():
             with database.SessionLocal.begin() as db:
