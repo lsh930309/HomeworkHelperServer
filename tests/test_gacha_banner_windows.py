@@ -14,34 +14,34 @@ from test_gacha_catalog_sync import session
 from test_gacha_history_storage import WUWA, ZZZ, client, pulls, records, save, signals
 
 
-TIMELINE = "https://wuwatracker.com/timeline"
-CHARACTERS = "https://wuwatracker.com/characters"
+TIMELINE = "https://raw.githubusercontent.com/Sanma5657/wuwa-wiki-public/main/events.json"
+CHARACTERS = "https://guide-server.aki-game.net/role/avatar/list"
 CALENDAR = "https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr"
 START = int(datetime.fromisoformat("2026-12-03T02:00:00Z").timestamp())
 END = int(datetime.fromisoformat("2026-12-21T03:59:59Z").timestamp())
 
 
-def page(data):
-    # 문서 번호, 스트리밍 청크, 관계없는 다른 항목이 달라져도 같은 일정으로 읽는다.
-    value = '2e:{"other":[]}\naf:' + json.dumps(data) + '\n'
-    chunks = [[0], [1, value[:33]], [1, value[33:]]]
-    return "".join(f"<script>self.__next_f.push({json.dumps(c)})</script>" for c in chunks).encode()
+def convene(round_id, item, *, pool=1, start="2026-12-03T10:00:00.000+08:00", end="2026-12-21T11:59:59.999+08:00"):
+    # 등급은 이름이나 등장 순서와 무관하다. 아시아 열도 맨 앞에 두지 않는다.
+    return {"id": round_id, "type": pool,
+            "time": [["2026-12-03T10:00:00.000+01:00", "2026-12-21T11:59:59.999+01:00"], [start, end]],
+            "drops": [{"id": n} for n in (1106, item, 1403, 1402)]}
 
 
 @pytest.fixture
-def public_pages(monkeypatch):
-    banner = dict(startDate="2026-12-03 10:00", endDate="2026-12-21 11:59:59", isCstStart=False)
+def public_pages(resource_test_isolation, monkeypatch):
     signal = dict(start_time=START, end_time=END)
     pages = {
-        TIMELINE: {"banners": [
-            dict(banner, name="First - Y Banner", banner={"isBannerEvent": True, "group": 1}),
-            dict(banner, name="Second - X Banner", banner={"isBannerEvent": True, "group": 5}),
-            dict(banner, name="Second - X Weapon Banner", banner={"isBannerEvent": True, "group": 6}),
+        TIMELINE: {
+            "servers": [{"id": 2, "label": "Europe", "utc": "+1"},
+                        {"id": 1, "label": "CN/Asia/HMT/SEA", "utc": "+8"}],
+            "list": [{"id": 1, "child": [convene(100093, 6102), convene(100094, 6101),
+                                         convene(200093, 21010016, pool=2)]}],
+        },
+        CHARACTERS: {"code": 200, "data": [
+            {"roleGbId": str(item), "star": rank}
+            for rank, items in [(4, (1106, 1403, 1402)), (5, (6101, 6102))] for item in items
         ]},
-        CHARACTERS: [
-            {"id": 19, "gid": 6101, "rarity": 5, "name": "X"},
-            {"id": 22, "gid": 6102, "rarity": 5, "name": "Y"},
-        ],
         CALENDAR: {"banners": [
             dict(signal, banner_type="GACHA_TYPE_CHARACTER_UP",
                  agents=[{"id": 6101, "rarity": "S"}, {"id": 6102, "rarity": "A"}]),
@@ -56,7 +56,7 @@ def public_pages(monkeypatch):
         assert not session.trust_env and not session.cookies and session.auth is None
         assert options["allow_redirects"] is False and options["stream"]
         assert not {"auth", "headers", "cookies", "params", "data", "json"}.intersection(options)
-        return reply(json.dumps(pages[url]).encode() if url == CALENDAR else page(pages[url]))
+        return reply(json.dumps(pages[url]).encode())
 
     monkeypatch.setattr(requests.Session, "get", get)
     return pages, requested
@@ -81,7 +81,7 @@ def test_ambiguous_or_incomplete_releases_are_rejected(public_pages):
     from src.core.gacha_catalog_sources import fetch_banner_windows
 
     pages, _ = public_pages
-    pages[CHARACTERS].append({"name": "X", "gid": 9999, "rarity": 5})
+    pages[CHARACTERS]["data"].append({"roleGbId": "6102", "star": 4})
     with pytest.raises(ValueError):
         fetch_banner_windows("wuwa")
     pages[CALENDAR]["banners"][1]["end_time"] = START - 1
@@ -89,9 +89,81 @@ def test_ambiguous_or_incomplete_releases_are_rejected(public_pages):
         fetch_banner_windows("zzz")
 
 
+@pytest.mark.parametrize("bad_drop", [
+    {"id": 9999}, {"id": 1403}, {"id": 6101}, {"gid": 1106},
+], ids=["missing-role", "duplicate-drop", "multiple-top", "no-drop-key"])
+def test_invalid_wuwa_drop_rejects_the_schedule(public_pages, bad_drop):
+    from src.core.gacha_catalog_sources import fetch_banner_windows
+
+    pages, _ = public_pages
+    pages[TIMELINE]["list"][0]["child"][0]["drops"][0] = bad_drop
+    with pytest.raises(ValueError):
+        fetch_banner_windows("wuwa")
+
+
+@pytest.mark.parametrize("star", [4, 3, "5", None])
+def test_missing_or_unreliable_top_rank_rejects_the_schedule(public_pages, star):
+    from src.core.gacha_catalog_sources import fetch_banner_windows
+
+    pages, _ = public_pages
+    pages[CHARACTERS]["data"][-1]["star"] = star
+    with pytest.raises(ValueError):
+        fetch_banner_windows("wuwa")
+
+
+@pytest.mark.parametrize("invalid_server", [{"label": "other"}, {"utc": "+1"}, {"id": 2}])
+def test_wuwa_requires_the_identified_asian_server(public_pages, invalid_server):
+    from src.core.gacha_catalog_sources import fetch_banner_windows
+
+    pages, _ = public_pages
+    pages[TIMELINE]["servers"][1].update(invalid_server)
+    with pytest.raises(ValueError):
+        fetch_banner_windows("wuwa")
+
+
+def test_wuwa_rejects_duplicate_rounds(public_pages):
+    from src.core.gacha_catalog_sources import fetch_banner_windows
+
+    pages, _ = public_pages
+    banners = pages[TIMELINE]["list"][0]["child"]
+    banners[1]["id"] = banners[0]["id"]
+    with pytest.raises(ValueError):
+        fetch_banner_windows("wuwa")
+
+
 def pull(**fields):
     return dict(dict(time="2026-12-07T00:00:01+09:00", banner_scheme="game", banner_type="1",
                      banner_id=None, item_id="6101", rank="5"), **fields)
+
+
+def test_wuwa_38_only_six_ordinary_rounds_across_two_phases(public_pages):
+    from src.core.gacha_catalog import attach_featured
+    from src.core.gacha_catalog_sources import fetch_banner_windows
+
+    pages, requested = public_pages
+    first = [1512, 1412, 1411]
+    second = [1610, 1110, 1108]
+    choice = [1603, 1606, 1506, 1206]
+    start = "2026-11-12T11:00:00.000+08:00"
+    end = "2026-12-03T09:59:59.999+08:00"
+    pages[TIMELINE]["list"][0]["child"] = [
+        *(convene(i, item, start=start, end=end) for i, item in enumerate(first, 100090)),
+        *(convene(i, item) for i, item in enumerate(second, 100093)),
+        *(convene(i, item, start=start) for i, item in enumerate(choice, 1000961)),
+    ]
+    pages[CHARACTERS]["data"].extend({"roleGbId": str(item), "star": 5} for item in first + second + choice)
+    schedule = fetch_banner_windows("wuwa")
+    assert sorted(requested) == sorted([TIMELINE, CHARACTERS])
+    assert schedule == [dict(window("1", str(i)), start=1794452400, end=START - 1) for i in first] + [
+        window("1", str(i)) for i in second
+    ]
+    rows = [pull(time=end, item_id="1512"), pull(time=end, item_id="1610"),
+            pull(time="2026-12-03T02:00:00Z", item_id="1512"), pull(time="2026-12-03T02:00:00Z", item_id="1610"),
+            *(pull(item_id=str(item)) for item in choice)]
+    accounts = [dict(game="wuwa", server=server, records=deepcopy(rows)) for server in ("asia", "sea", "hmt")]
+    attach_featured(accounts, {"wuwa": schedule})
+    for account in accounts:
+        assert [r.get("featured") for r in account["records"]] == [True, None, None, True] + [None] * 4
 
 
 def test_wuwa_exact_instants_and_account_isolation(public_pages):
@@ -166,6 +238,36 @@ def projected(dashboard):
     response = dashboard.get(DASHBOARD)
     assert response.status_code == 200
     return response.json()["accounts"][0]["records"][0]
+
+
+def test_wuwa_keeps_stored_history_across_source_switch_and_offline(dashboard, catalog_dir, public_pages, monkeypatch):
+    data = pulls()
+    data["pulls"] = [dict(data["pulls"][0], resourceId=6101, qualityLevel=5, group=1,
+                          time="2026-12-07T11:00:00+08:00")]
+    save(dashboard, WUWA, data, 1)
+    raw = records(dashboard, WUWA)
+    path = catalog_dir / "wuwa" / "banners.json"
+    path.parent.mkdir(parents=True)
+    previous = dict(window("1", "6103"), start=START - 200000, end=START - 1)
+    prior = [previous, window("1", "6102")]
+    path.write_text(json.dumps(prior), encoding="utf-8")
+    pages, requested = public_pages
+    sync()
+    assert sorted(requested) == sorted([TIMELINE, CHARACTERS])
+    assert json.loads(path.read_bytes()) == prior + [window("1", "6101")]
+    written = path.stat().st_mtime_ns
+    sync()
+    banners = pages[TIMELINE]["list"][0]["child"]
+    pages[CHARACTERS]["data"].append({"roleGbId": "6103", "star": 5})
+    banners[0]["drops"][1]["id"] = 6103
+    banners[1]["time"][1][0] = "2026-12-03T10:00:00.000+09:00"
+    sync()
+    monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: reply(status=503))
+    sync()
+    assert path.stat().st_mtime_ns == written
+    monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: pytest.fail("재조회 중 외부 접속"))
+    assert projected(dashboard)["featured"] is True
+    assert records(dashboard, WUWA) == raw
 
 
 def test_previous_round_survives_new_calendar_restart_and_offline(dashboard, saved, public_pages, monkeypatch):

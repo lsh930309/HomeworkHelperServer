@@ -218,8 +218,11 @@ UID는 4자리를 초과하는 숫자 계정만 끝 네 자리를 보인다. 같
 
 | 게임 | 일정 대조 범위 | 획득 시각 기준 |
 |---|---|---|
-| [명조 공지](https://wutheringwaves.kurogames.com/en/main/news/detail/5830) | `asia`·`sea`·`hmt`의 한정 공명자(`1`). WuWa Tracker의 [일정](https://wuwatracker.com/timeline)과 [5성 공명자 목록](https://wuwatracker.com/characters)을 대조한다. | UTC+8로 해석하고 시작 초와 종료 초를 포함한다. |
+| [명조 공지](https://wutheringwaves.kurogames.com/en/main/news/detail/5830) | `asia`·`sea`·`hmt`의 한정 공명자(`1`). [Wuwa Wiki Public 일정](https://github.com/Sanma5657/wuwa-wiki-public/blob/main/events.json)에서 확인된 일반 모집(`100001`~`100999`)만 [쿠로 공식 도감](https://guide-server.aki-game.net/role/avatar/list)과 대조한다. 선택형 하위 회차는 제외하며, 픽업 ID 전체의 등급이 확인되고 5성이 한 명일 때만 사용한다. | 아시아 열의 UTC+8 시각을 사용하고 시작 초와 종료 초를 포함한다. |
 | [젠레스 존 제로 공지](https://zenless.hoyoverse.com/en-us/news/165363) | `asia`·`prod_gf_jp`의 한정 에이전트·W-엔진(`2`·`3`, 백업 `2001`·`3001`). [공개 API](https://github.com/torikushiii/hoyoverse-api)의 [채널별 S급 일정](https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr)을 사용한다. | 일정의 기준 지역이 불분명해 시작과 종료 양쪽에서 13시간씩 제외한다. |
+
+명조 [3.8 버전의 선택형 모집](https://www.taptap.cn/moment/869531543377282130)은 같은 기간에 여러 대상 중
+하나를 고른다. 공개 일정에서 일반 모집과 같은 유형으로 표기되어도 개인의 선택은 확인할 수 없다.
 
 획득 시각에 열린 같은 유형의 일정 중 **획득한 최고 등급 품목 ID가 명시된 일정이 하나**일 때만
 대시보드 응답의 해당 행에 `featured: true`를 붙인다. 동시 복각에서 어느 배너를 선택했는지는 추정하지 않는다.

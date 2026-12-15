@@ -2,7 +2,6 @@
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
 
 import requests
 from PIL import Image
@@ -16,11 +15,9 @@ _HOYO_ICON = "https://act-webstatic.hoyoverse.com/game_record/zzzv2/role_square_
 _ENKA_IMAGE = "https://enka.network/ui/zzz/"
 _NANOKA = "https://static.nanoka.cc/assets/zzz/"
 _EXILIUM = "https://exilium.xyz/ko"
-_WUWA_TIMELINE = "https://wuwatracker.com/timeline"
-_WUWA_CHARACTERS = "https://wuwatracker.com/characters"
 _ZZZ_CALENDAR = "https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr"
 _METADATA = {f"{_ENKA}/locs.json", f"{_ENKA}/avatars.json", f"{_ENKA}/weapons.json",
-             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _WUWA_TIMELINE, _WUWA_CHARACTERS, _ZZZ_CALENDAR}
+             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _ZZZ_CALENDAR}
 _IMAGES = {
     "wuwa": (f"{_ENCORE}/resource/Data/Game/",),
     "zzz": (_HOYO_ICON, _ENKA_IMAGE, _NANOKA),
@@ -172,29 +169,6 @@ def _tracker_rows(url):
         yield decode(payload, match.end())[0]
 
 
-def _wuwa_time(value):
-    # Tracker의 아시아 시각 후보만 반환한다. 서버별 적용 범위는 이력 대조에서 정한다.
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(?::[0-9]{2})?", value):
-        raise ValueError("명조 배너 시각을 확인할 수 없습니다.")
-    return int(datetime.fromisoformat(value).replace(tzinfo=timezone(timedelta(hours=8))).timestamp())
-
-
-def _wuwa_windows():
-    banners = _one([r["banners"] for r in _tracker_rows(_WUWA_TIMELINE)
-                    if isinstance(r, dict) and isinstance(r.get("banners"), list)])
-    characters = _one([r for r in _tracker_rows(_WUWA_CHARACTERS)
-                       if isinstance(r, list) and r and isinstance(r[0], dict) and "gid" in r[0]])
-    for row in banners:
-        if row["banner"]["isBannerEvent"] is not True:
-            continue
-        # Tracker group은 동시 배너의 표시 위치다. 게임 배너 번호로 변환하지 않는다.
-        name = row["name"].rpartition(" - ")[2]
-        if name.endswith(" Weapon Banner"):
-            continue
-        item = _one([c["gid"] for c in characters if c["rarity"] == 5 and name == c["name"] + " Banner"])
-        yield "1", _wuwa_time(row["startDate"]), _wuwa_time(row["endDate"]), [item]
-
-
 def _zzz_windows():
     channels = {"GACHA_TYPE_CHARACTER_UP": ("2", "agents"), "GACHA_TYPE_WEAPON_UP": ("3", "w_engines")}
     for row in _json(_ZZZ_CALENDAR)["banners"]:
@@ -211,7 +185,8 @@ def fetch_banner_windows(game: str) -> list[dict]:
         return []
     windows = []
     try:
-        for pool, start, end, items in (_wuwa_windows() if game == "wuwa" else _zzz_windows()):
+        source = gacha_wuwa_sources.banner_windows if game == "wuwa" else _zzz_windows
+        for pool, start, end, items in source():
             if (type(start) is not int or type(end) is not int or not 0 < start < end
                     or not items or any(type(i) is not int or i <= 0 for i in items)):
                 raise ValueError("배너 기간이나 픽업 대상이 올바르지 않습니다.")
