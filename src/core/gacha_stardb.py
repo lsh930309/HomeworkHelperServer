@@ -284,18 +284,39 @@ def read_stardb_submission(owner, submitted, *, format=None):
     raise ValueError("StarDB 제출 형식을 확인하세요.")
 
 
-def verify_stardb_export(owner, submitted, after, *, confirm_server=False):
-    """제출 시점의 한 계정만 기준으로 삼는다. 그 뒤 수집한 이력은 읽지 않는다."""
+def verify_stardb_export(owner, submitted, after, *, confirm_server=False, before=None):
+    """제출 기록을 대조하고 사전 백업이 있으면 같은 계정의 신규 추가와 기존 이력 보존도 확인한다."""
     zone, rows = read_stardb_submission(owner, submitted)
     site, remote, verified = _snapshot(owner, after)
     if (type(confirm_server) is not bool or not (verified or confirm_server)
             or (zone is not None and site["timezone"] != zone)):
         raise ValueError("제출한 계정의 서버와 시간대를 확인하세요.")
-    confirmed = sum(key in remote and _matches(row, row["banner_type"], remote[key])
-                    for key, row in rows.items())
+    matched = {key for key, row in rows.items()
+               if key in remote and _matches(row, row["banner_type"], remote[key])}
+    confirmed = len(matched)
     remaining = len(rows) - confirmed
     status = "unverified" if not confirmed else "partial" if remaining else "confirmed"
-    return {"status": status, "confirmed": confirmed, "remaining": remaining}
+    result = {"status": status, "confirmed": confirmed, "remaining": remaining}
+    if before is None:
+        return result
+
+    prior, previous, verified_before = _snapshot(owner, before)
+    if not (verified_before or confirm_server):
+        raise ValueError("제출 전 백업의 서버를 확인하세요.")
+
+    # 제출 형식과의 대조에는 정규화한 값을 쓰지만, 기존 이력은 원본의 모든 필드를 보존해야 한다.
+    raw = {row["id"]: row for row in site["list"]}
+    changed = sum(raw[row["id"]] != row for row in prior["list"] if row["id"] in raw)
+    lost = len(previous.keys() - remote.keys())
+    unexpected = len(remote.keys() - previous.keys() - rows.keys())
+    profile_unchanged = ({k: v for k, v in prior.items() if k != "list"}
+                         == {k: v for k, v in site.items() if k != "list"})
+    newly_confirmed = len(matched - previous.keys())
+    result.update(newly_confirmed=newly_confirmed, unexpected=unexpected, changed=changed,
+                  lost=lost, profile_unchanged=profile_unchanged)
+    if status == "confirmed" and (newly_confirmed != confirmed or unexpected or changed or lost or not profile_unchanged):
+        result["status"] = "unverified"
+    return result
 
 
 def _reported_counts(response):

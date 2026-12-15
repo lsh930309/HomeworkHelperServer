@@ -312,6 +312,7 @@ def test_cli_previews_only_local_counts_and_hides_private_fields(client, tmp_pat
     out, err = capsys.readouterr()
     assert "복원" in err and not any(value in out + err for value in (OWNER["uid"], str(path), FIRST, SECOND))
     assert probe.main(["--game", "zzz", "--stardb-format", "rng", "--enable-auto"]) == 2
+    assert probe.main(args + ["--stardb-before", str(path)]) == 2
     assert calls == [(PREVIEW, None), (PREVIEW, "rng")]
 
     def offline(*args):
@@ -329,6 +330,7 @@ def exchange_cli(client, tmp_path, monkeypatch, capsys):
     from tools import gacha_history_probe as probe
 
     source = tmp_path / "site-private.json"
+    baseline = tmp_path / "before-private.json"
     target = tmp_path / "submission-private.json"
     calls = []
 
@@ -339,7 +341,7 @@ def exchange_cli(client, tmp_path, monkeypatch, capsys):
         response.raise_for_status()
         return response.json()
 
-    def run(backup, *, verify=False, confirm=True, answer="내보내기", code=0, fmt=None):
+    def run(backup, *, verify=False, before=None, confirm=True, answer="내보내기", code=0, fmt=None):
         source.write_text(json.dumps(backup), encoding="utf-8")
         monkeypatch.setattr(sys, "stdin", io.StringIO(OWNER["uid"] + "\n" + answer + "\n"))
         args = ["--game", "zzz", "--server", OWNER["server"], "--file", str(source),
@@ -348,14 +350,19 @@ def exchange_cli(client, tmp_path, monkeypatch, capsys):
             args.append("--confirm-server")
         if fmt:
             args.extend(["--stardb-format", fmt])
+        if before is not None:
+            baseline.write_text(json.dumps(before), encoding="utf-8")
+            args.extend(["--stardb-before", str(baseline)])
         calls.clear()
         assert probe.main(args) == code
         out, err = capsys.readouterr()
         assert calls == ([] if verify else [EXPORT])
         assert not any(value in out + err for value in (
-            OWNER["uid"], FIRST, SECOND, THIRD, source.name, target.name, "private-item", str(tmp_path),
+            OWNER["uid"], FIRST, SECOND, THIRD, source.name, target.name, baseline.name, "private-item", str(tmp_path),
         ))
         assert source.read_text(encoding="utf-8") == json.dumps(backup)
+        if before is not None:
+            assert baseline.read_text(encoding="utf-8") == json.dumps(before)
         if not verify and out:
             assert "공개" in err and "전송하지" in err
             if fmt == "rng":
@@ -364,6 +371,62 @@ def exchange_cli(client, tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(probe, "_post_history", post)
     return target, run
+
+
+def test_cli_rng_checks_first_addition_then_remaining_without_changing_earlier_rows(client, exchange_cli):
+    target, run = exchange_cli
+    first, second, third = pull(FIRST), pull(SECOND), pull(THIRD)
+    before = export(first)
+    before["nap"].append(export(pull(SECOND), uid=222222222)["nap"][0])
+    save(client, OWNER, export(first, second, server=OWNER["server"]), 2)
+    assert run(before, fmt="rng")["ready"] == 1
+    initial = target.read_bytes()
+    after = export(second, first)
+    expected = dict(status="confirmed", confirmed=1, remaining=0, newly_confirmed=1,
+                    changed=0, lost=0, unexpected=0, profile_unchanged=True)
+    assert run(after, verify=True, before=before) == expected
+    assert target.read_bytes() == initial
+
+    # 검증한 파일을 보존하고 다음 제출 때는 직전 사후 백업을 기준으로 삼는다.
+    target.rename(target.with_name("first.json"))
+    save(client, OWNER, export(third, server=OWNER["server"]), 1)
+    assert run(after, fmt="rng") == dict(total=3, matched=2, ready=1, held=0, reasons=[])
+    assert run(export(first, third, second), verify=True, before=after) == expected
+
+
+def test_cli_matching_submission_does_not_prove_new_insertion_or_site_preservation(client, exchange_cli):
+    _, run = exchange_cli
+    old, new = pull(FIRST), pull(SECOND)
+    save(client, OWNER, export(new, server=OWNER["server"]), 1)
+    assert run(export(old), fmt="rng")["ready"] == 1
+    # 새 행은 일치해도 원본의 부가 필드 하나만 바뀌면 보존을 보장할 수 없다.
+    for before, after, key, expected in (
+        (export(old, new), export(old, new), "newly_confirmed", 0),
+        (export(old), export(new), "lost", 1),
+        (export(old), export(new, dict(old, name="private-item")), "changed", 1),
+        (export(old), export(new, old, pull(THIRD)), "unexpected", 1),
+        (export(old), export(new, old, lang="en-us"), "profile_unchanged", False),
+    ):
+        result = run(after, verify=True, before=before, code=2)
+        assert result["status"] != "confirmed" and result["confirmed"] == 1
+        assert result[key] == expected
+
+
+def test_cli_before_validates_owner_and_counts_only_new_matching_records(client, exchange_cli):
+    target, run = exchange_cli
+    old = pull(FIRST, time="2026-06-02 12:00:00")
+    save(client, OWNER, export(pull(SECOND), pull(THIRD), server=OWNER["server"]), 2)
+    assert run(export(old))["ready"] == 2
+    after = export(old, pull(SECOND), pull(THIRD, time="2026-06-01 20:00:00"), server=OWNER["server"])
+    result = run(after, verify=True, before=export(old, server=OWNER["server"]), confirm=False, code=2)
+    assert result["status"] != "confirmed"
+    assert (result["confirmed"], result["newly_confirmed"], result["remaining"]) == (1, 1, 1)
+    assert run(after, verify=True, before=export(old), confirm=False, code=2) is None
+    for invalid in (
+        export(old, uid=222222222), export(old, server="prod_gf_us"), export(old, old),
+        json.loads(target.read_bytes()),
+    ):
+        assert run(after, verify=True, before=invalid, code=2) is None
 
 
 def test_cli_exports_and_verifies_only_the_submitted_batch(client, exchange_cli):

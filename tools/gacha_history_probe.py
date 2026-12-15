@@ -91,8 +91,16 @@ def _stardb(args: argparse.Namespace, owner: dict) -> int:
         from src.core.gacha_stardb import verify_stardb_export
 
         submitted = read_backup_file(args.stardb_verify, uid=owner["uid"])
-        result = verify_stardb_export(owner, submitted, data, confirm_server=args.confirm_server)
+        before = read_backup_file(args.stardb_before, uid=owner["uid"]) if args.stardb_before else None
+        result = verify_stardb_export(owner, submitted, data, confirm_server=args.confirm_server, before=before)
         print(json.dumps(result))
+        if before is not None:
+            if result["status"] == "confirmed":
+                print("제출한 기록만 새로 추가됐고 기존 기록과 프로필은 그대로입니다.", file=sys.stderr)
+                return 0
+            print("신규 반영과 기존 기록 보존을 모두 확인하지 못했습니다. 재전송하지 말고 전후 백업을 확인하세요.",
+                  file=sys.stderr)
+            return 2
         if result["status"] == "confirmed":
             print("제출한 기록이 모두 StarDB 백업과 일치합니다.", file=sys.stderr)
             return 0
@@ -206,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--confirm-server", action="store_true", help="파일에 없는 서버를 직접 확인했을 때 지정")
     parser.add_argument("--stardb-format", choices=("uigf", "rng"),
                         help="StarDB 대조·제출 형식. 과거 보완은 uigf(기본), 최근 기록도 포함하려면 rng")
+    parser.add_argument("--stardb-before", type=Path, metavar="JSON",
+                        help="--stardb-verify와 함께 신규 반영과 기존 이력 보존을 확인할 제출 전 StarDB 백업")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="호스트 DB와 비교만 하기")
     mode.add_argument("--stardb-preview", action="store_true", help="젠존제 호스트 기록과 StarDB 내보내기 파일 대조")
@@ -221,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
         stardb_prepare = args.stardb_preview or args.stardb_export is not None
         if args.stardb_format is not None and not stardb_prepare:
+            raise ValueError
+        if args.stardb_before is not None and args.stardb_verify is None:
             raise ValueError
         stardb = stardb_prepare or args.stardb_verify is not None
         if args.confirm_server and not (args.preview or args.apply or stardb):
@@ -261,7 +273,9 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 return _stardb(args, owner)
             except (Exception, KeyboardInterrupt):
-                if args.stardb_verify is not None:
+                if args.stardb_before is not None:
+                    print("재전송하지 말고 제출 파일, StarDB 전후 백업, 계정과 서버를 확인하세요.", file=sys.stderr)
+                elif args.stardb_verify is not None:
                     print("제출 파일과 StarDB에서 다시 받은 백업, 계정과 서버를 확인하세요.", file=sys.stderr)
                 else:
                     print("StarDB 내보내기 파일과 계정, 로컬 호스트 연결을 확인하세요.", file=sys.stderr)

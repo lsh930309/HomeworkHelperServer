@@ -248,8 +248,8 @@ UID와 개별 획득 기록이 들어가므로 안전하게 보관한다. 보류
 **업로드한 기록은 다른 사용자에게 공개될 수 있다.** 사이트에 로그인해 일반 가져오기로 해당 UID를 미리
 연결하고, 공개 범위에 동의할 때만 위 표에서 선택한 화면을 열어 해당 파일을 직접 제출한다.
 RNG 화면에서 프로필을 고를 때는 `HomeworkHelperServer`를 선택한다.
-제출한 파일은 그대로 두고 사이트에서 다시 내보낸 백업을
-`stardb-after.json`으로 받는다.
+제출 전에 받은 `stardb.json`과 실제 제출 파일은 그대로 두고, 사이트에서 다시 내보낸 백업을
+별도 파일 `stardb-after.json`으로 받는다.
 
 **3. 제출한 파일과 새 백업을 로컬에서 비교한다.**
 
@@ -259,10 +259,21 @@ python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb
 ```
 
 이 단계에는 호스트 연결이 필요 없다. 제출 파일 형식을 자동으로 판별하므로 `--stardb-format`은 제외한다.
-일치한 건수(`confirmed`)와 확인되지 않은 건수(`remaining`)를
-표시한다. 모두 일치하면 `status=confirmed`와 종료 코드 0, 일부만 일치하거나 일치한 기록이 없으면
-각각 `partial` 또는 `unverified`와 종료 코드 2다. 결과가 불확실하면 다시 제출하기 전에 새 백업으로
-대조한다. 어느 단계에서든 입력 오류로 종료 코드 2가 나오면 파일·계정·서버를 확인하고,
+위 명령은 이전부터 있던 기록도 일치 건수에 포함한다.
+
+**신규 추가와 기존 이력 보존을 함께 확인하려면** 다음처럼 `--stardb-before`에 제출 전 백업을 지정한다.
+`--stardb-verify`에는 실제 제출 파일, `--file`에는 제출 후 다시 받은 백업을 지정한다.
+이 옵션은 `--stardb-verify`와 함께만 쓸 수 있으며 UIGF 제출 파일에도 같은 방식으로 적용한다.
+
+```bash
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb-after.json --stardb-verify recent-pulls.json --stardb-before stardb.json
+```
+
+[선택한 대조 기준](../data-safety-policy.md#젠존제-기록과-stardb-내보내기-파일-대조)을 모두 충족하면
+`status=confirmed`와 종료 코드 0을 반환한다. 일부만 일치하면 `partial`, 일치하지 않거나 모두 일치해도
+신규 추가·기존 이력 보존 기준을 통과하지 못하면 `unverified`로 표시하며 종료 코드는 2다.
+다른 기록의 추가나 기존 기록의 변경·유실 등으로 결과가 불확실하면 추가 제출과 재전송을 멈추고
+전후 백업과 제출 파일을 확인한다. 입력 오류로 종료 코드 2가 나오면 파일·계정·서버를 확인하고,
 대조나 생성 단계라면 로컬 호스트 연결도 확인한다.
 
 ### 가챠 품목의 공개 도감 등록
