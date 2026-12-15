@@ -18,7 +18,8 @@ export type GachaHistory = { accounts: GachaAccount[] };
 export type GachaPeriod = '7d' | '30d' | 'month' | 'all';
 export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; search: string };
 
-export type Pull = GachaRecord & {
+export type NamedRecord = GachaRecord & { originalName?: string | null };
+export type Pull = NamedRecord & {
   index: number;
   group: string;
   pool: string;
@@ -203,7 +204,8 @@ export function filterHistory(rows: Pull[], filters: GachaFilters, today?: strin
     const day = row.time.slice(0, 10); // API에서 이미 호스트 현지 시각으로 변환했다.
     return matchesPool(row, pool) && (!rank || row.rankLabel === rank)
       && (!range || (day >= range.start && day <= range.end))
-      && (!term || row.name?.toLowerCase().includes(term) || row.item_id?.toLowerCase().includes(term));
+      && (!term || row.name?.toLowerCase().includes(term)
+        || row.originalName?.toLowerCase().includes(term) || row.item_id?.toLowerCase().includes(term));
   });
 }
 

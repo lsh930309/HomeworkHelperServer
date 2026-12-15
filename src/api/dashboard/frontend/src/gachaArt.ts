@@ -1,4 +1,5 @@
-import type { GachaAccount } from './gachaHistory';
+import type { GachaAccount, NamedRecord } from './gachaHistory';
+import wuwaLabels from './assets/gacha/wuwa/wuwa-labels.json';
 import zzzLabels from './assets/gacha/zzz/zzz-labels.json';
 
 // 빌드에 포함된 로컬 이미지 URL만 사용한다. 품목 ID는 앞자리 0을 포함해 원문 그대로 비교한다.
@@ -19,15 +20,20 @@ export function itemArt(game: string, id: string | null, kind: 'item' | 'hero' =
   return typeof id === 'string' && id ? image(game, `${kind}-${id}`) : undefined;
 }
 
-// 원본 계정은 그대로 두고, 화면과 검색이 같은 도감 이름을 사용하게 한다.
+// 명조 공명자는 한국어로 표시하되 원래 이름으로도 찾을 수 있게 한다.
+// 젠레스 존 제로는 원문이 비어 있고 그림이 있는 품목만 보완한다.
 export function withItemNames(account: GachaAccount): GachaAccount {
-  if (account.game !== 'zzz') return account;
-  const labels: Record<string, string> = zzzLabels;
-  const records = account.records.map(record => {
+  const { game } = account;
+  if (game !== 'wuwa' && game !== 'zzz') return account;
+  const labels: Record<string, string> = game === 'wuwa' ? wuwaLabels : zzzLabels;
+  const records = account.records.map((record): NamedRecord => {
     const id = record.item_id;
-    if (record.name || !id || !Object.prototype.hasOwnProperty.call(labels, id)
-      || !itemArt(account.game, id)) return record;
-    return { ...record, name: labels[id] };
+    if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(labels, id)) return record;
+    const name = labels[id];
+    if (game === 'wuwa') {
+      return record.name === name ? record : { ...record, name, originalName: record.name };
+    }
+    return record.name || !itemArt(game, id) ? record : { ...record, name };
   });
   return { ...account, records };
 }

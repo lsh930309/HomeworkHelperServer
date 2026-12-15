@@ -149,19 +149,53 @@ function Journey({ account }: { account: GachaAccount }) {
   const [page, setPage] = React.useState(0);
   const [selected, setSelected] = React.useState<Milestone | null>(null);
   const destination = React.useRef<number | null>(null);
+  const cards = React.useRef<HTMLDivElement>(null);
 
-  // 배너 선택은 화면 전체에, 기간·등급·검색은 하단 내역에만 적용한다.
+  // 배너 카드는 항상 전부 표시하고, 기간·등급·검색은 하단 내역에만 적용한다.
   const { range, results, counts } = React.useMemo(() => {
     const range = periodRange(filters.period);
     const results = filterHistory(rows, filters, range?.end);
     return { range, results, counts: summarize(results) };
   }, [rows, filters]);
   const pages = Math.ceil(results.length / pageSize);
+  const grouped = groups.map(g => ({ ...g, banners: banners.filter(b => b.group === g.key) }));
   const banner = banners.find(b => b.key === filters.pool);
   const group = groups.find(g => g.key === (banner?.group ?? filters.pool));
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
   const segmentCounts = selected?.segment ? summarize(selected.segment) : {};
   const theme = (key: string) => 'c' + (banners.findIndex(b => b.key === key) % 3);
+  const moveCards = (direction: number) => {
+    const row = cards.current;
+    if (!row) return;
+    const [first, second] = row.querySelectorAll('button');
+    if (second) row.scrollBy({ left: direction * (second.offsetLeft - first.offsetLeft) });
+  };
+  const revealCard = (target: HTMLButtonElement) => {
+    const row = cards.current;
+    if (!row) return;
+    const left = target.offsetLeft - row.scrollLeft;
+    if (left < 0 || left + target.offsetWidth > row.clientWidth) {
+      row.scrollLeft = target.offsetLeft - (row.clientWidth - target.offsetWidth) / 2;
+    }
+  };
+  const focusCard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const card = event.currentTarget;
+    const next = event.key === 'ArrowLeft' ? card.previousElementSibling
+      : event.key === 'ArrowRight' ? card.nextElementSibling : null;
+    if (next instanceof HTMLButtonElement) {
+      event.preventDefault();
+      next.focus({ preventScroll: true });
+    }
+  };
+  React.useLayoutEffect(() => {
+    // 하단 선택 목록·획득 위치에서 변경해도 페이지의 세로 위치는 유지한다.
+    const row = cards.current;
+    if (!row) return;
+    const target = row.querySelector<HTMLButtonElement>('[aria-pressed=true], [data-in-group=true]:focus')
+      ?? row.querySelector<HTMLButtonElement>('[data-in-group=true]');
+    if (target) revealCard(target);
+    else row.scrollLeft = 0;
+  }, [filters.pool]);
   const update = (fields: Partial<GachaFilters>) => {
     if ('pool' in fields) setSelected(null);
     setFilters({ ...filters, ...fields });
@@ -188,25 +222,34 @@ function Journey({ account }: { account: GachaAccount }) {
 
   return <div className="wrap journey">
     <section aria-label="배너별 기록">
-      <div className="sectiontitle">
+      <div className="sectiontitle card-heading">
         <h2>배너별 여정</h2>
+        <span className="pool-scope" role="status">
+          {banner?.label ?? (group ? group.label + ' 전체' : '계정 전체')} · {count(banner?.total ?? group?.total ?? rows.length)}건
+        </span>
         <span className="sub">계정 최근 획득 {stamp(rows[0].time)}</span>
+        {banners.length > 1 && <div className="card-nav">
+          <button aria-label="이전 배너" onClick={() => moveCards(-1)}>‹</button>
+          <button aria-label="다음 배너" onClick={() => moveCards(1)}>›</button>
+        </div>}
       </div>
-      <div className="pool-groups" role="group" aria-label="배너 분류">
-        {[...groups, { key: '', label: '계정 전체', total: rows.length }].map(g =>
-          <button key={g.key} aria-pressed={(group?.key ?? '') === g.key} onClick={() => update({ pool: g.key })}>
-            {g.label} <span>{count(g.total)}건</span>
-          </button>)}
-      </div>
-      <div className="cards" role="group" aria-label="배너 선택">
-        {banners.map((b, index) => {
-          if (banner ? b !== banner : group && b.group !== group.key) return null;
+      <div className="cards" role="group" aria-label="배너 선택" ref={cards}>
+        {grouped.flatMap(g => g.banners.map(b => {
           const active = b === banner;
           const shown = b.latest ?? rows.find(row => row.pool === b.key);
+          const index = banners.indexOf(b);
           return <button key={b.key} className={'pool-card c' + index % 3}
-            aria-pressed={active} onClick={() => update({ pool: active ? b.group : b.key })}>
+            aria-pressed={active} data-in-group={filters.pool === b.group} onKeyDown={focusCard}
+            onFocus={event => {
+              // 방향키·Tab은 포커스가 옮겨질 때, 포인터는 클릭이 끝난 뒤 선택 변경 시 이동한다.
+              if (event.currentTarget.matches(':focus-visible')) revealCard(event.currentTarget);
+            }}
+            onClick={() => update({ pool: active ? b.group : b.key })}>
             <BannerArt game={account.game} row={shown} index={index}/>
-            <span className="cardTitle">{b.label}</span>
+            <span className="card-name">
+              <span className="cardGroup">{g.label}</span>
+              <span className="cardTitle">{b.label}</span>
+            </span>
             <span className="after">
               <strong>{count(b.total)}<em>건</em></strong>
               {shown && <span>{b.latest ? '최근 ' + b.latest.rankLabel : '최근 획득'} · {item(shown)} · <time dateTime={shown.time}>{day(shown)}</time></span>}
@@ -216,7 +259,7 @@ function Journey({ account }: { account: GachaAccount }) {
               <span className="pick">{active ? '선택 해제' : '유형 선택'}</span>
             </span>
           </button>;
-        })}
+        }))}
       </div>
       <div className="footnotes">
         <span>큰 숫자는 배너별 전체 건수입니다. 하단에는 마지막 최고 등급 획득 이후의 건수나 집계할 수 없는 이유가 표시됩니다.</span>
@@ -268,10 +311,10 @@ function Journey({ account }: { account: GachaAccount }) {
             value={filters.search} onChange={e => update({ search: e.target.value })}/>
         </label>
         <select aria-label="배너 유형" value={filters.pool} onChange={e => update({ pool: e.target.value })}>
-          <option value="">전체 배너</option>
-          {groups.map(g => <optgroup key={g.key} label={g.label}>
-            <option value={g.key}>{g.label} 전체</option>
-            {banners.filter(b => b.group === g.key).map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
+          <option value="">전체 배너 · {count(rows.length)}건</option>
+          {grouped.map(g => <optgroup key={g.key} label={g.label}>
+            <option value={g.key}>{g.label} 전체 · {count(g.total)}건</option>
+            {g.banners.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
           </optgroup>)}
         </select>
         <select aria-label="등급" value={filters.rank} onChange={e => update({ rank: e.target.value })}>

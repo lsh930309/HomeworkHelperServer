@@ -46,6 +46,7 @@ const pull = (id, fields = {}) => ({
   time: new Date().toISOString(), banner_scheme: 'game', banner_type: '1',
   banner_id: null, item_id: id, name: null, rank: '3', ...fields,
 });
+const cardsIn = html => [...html.matchAll(/<button [^>]*class="pool-card [^>]+>.*?<\/button>/gs)].map(m => m[0]);
 
 test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
   const files = new Map(output.map(file => [file.fileName, file.source]));
@@ -82,13 +83,44 @@ test('이미지가 있는 젠존제의 빈 이름만 보완하고 검색·원본
   assert.deepEqual(names(filled), ['리나', '리나', null, null]);
   assert.deepEqual(names(source), [null, '', null, null]);
   assert.deepEqual(names(withItemNames(other)), ['원문']);
-  assert.deepEqual(names(withItemNames(account('wuwa', source.records))), names(source));
   const search = a => filterHistory(buildHistory(a).rows, { period: 'all', pool: '', rank: '', search: '리나' });
   assert.equal(search(filled).length, 2);
   assert.equal(search(other).length, 0);
 });
 
-test('첫 화면의 카드·타임라인·내역은 첫 분류의 전체 기간과 일치하고 다른 계정의 항목이 섞이지 않는다', t => {
+test('명조 공명자는 한국어로 표시하고 영어 원문·한국어·품목 ID로 같은 획득을 찾는다', () => {
+  const source = account('wuwa', [
+    pull('1404', { name: 'Jiyan', rank: '5' }),
+    pull('1603', { name: 'Camellya', rank: '5', time: '2020-01-01T00:00:00Z' }),
+    pull('1211', { time: '2019-12-31T00:00:00Z' }), pull('1211', { name: '', time: '2019-12-30T00:00:00Z' }),
+  ]);
+  const original = structuredClone(source);
+  const { rows } = buildHistory(withItemNames(source));
+  assert.deepEqual(rows.map(r => r.name), ['기염', '카멜리아', '데니아', '데니아']);
+  const find = search => filterHistory(rows, { period: 'all', pool: 'character', rank: '5성', search });
+  for (const term of ['기염', ' jIYan ', '1404']) assert.deepEqual(find(term), [rows[0]]);
+  for (const term of ['카멜리아', 'Camellya', '1603']) assert.deepEqual(find(term), [rows[1]]);
+  const html = render([source]);
+  assert.match(cardsIn(html)[0], /기염/);
+  assert.match(html.match(/<button class="stop .*?<\/button>/s)[0], /기염/);
+  assert.match(html.match(/<tbody>.*?<\/tbody>/s)[0], /기염.*카멜리아.*데니아/s);
+  assert.doesNotMatch(html, /Jiyan|Camellya/);
+  assert.deepEqual(source, original);
+});
+
+test('무기·미등록·잘못된 ID 및 다른 게임에는 명조 공명자 도감의 이름을 붙이지 않는다', () => {
+  const source = account('wuwa', [
+    pull('21050076', { name: '원래 무기명' }), pull(missing, { name: '미등록' }),
+    pull('01211'), pull(1211), pull(null), pull('toString'), pull('1211 '),
+  ]);
+  const original = structuredClone(source);
+  assert.deepEqual(withItemNames(source), original);
+  assert.deepEqual(source, original);
+  const other = account('hsr', [pull('1211', { name: '원래 이름' }), pull('1211')]);
+  assert.deepEqual(withItemNames(other).records.map(r => r.name), ['원래 이름', null]);
+});
+
+test('첫 화면은 모든 카드를 분류 순서대로 유지하고 타임라인과 내역은 첫 분류의 전체 기간을 보여 준다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
   const html = render([account('zzz', [
     pull('1191', { rank: '4', name: '상시 전용' }),
@@ -97,12 +129,17 @@ test('첫 화면의 카드·타임라인·내역은 첫 분류의 전체 기간�
     pull('1091', { banner_type: '2', rank: '4', time: '2020-01-01T00:00:00Z' }),
     pull(missing, { banner_scheme: 'rng.moe', banner_type: '12001', name: '미등록', time: '2019-12-31T00:00:00Z' }),
   ]), account('zzz', [pull('1011', { name: '다른 계정' })])]);
-  const groups = html.match(/<div class="pool-groups".*?<\/div>/s)[0];
-  assert.match(groups, /aria-pressed="true">캐릭터 <span>3건/);
-  assert.match(groups, /계정 전체 <span>5건/);
+  assert.doesNotMatch(html, /pool-groups/);
+  assert.equal(html.match(/role="group" aria-label="배너 선택"/g).length, 1);
+  assert.match(html, /class="pool-scope"[^>]*>캐릭터 전체 · 3건/);
+  assert.match(html, /이전 배너/);
+  assert.match(html, /다음 배너/);
   assert.match(html, /aria-pressed="true">전체 기간/);
-  const cards = [...html.matchAll(/<button class="pool-card [^>]+>.*?<\/button>/gs)].map(m => m[0]);
-  assert.equal(cards.length, 2);
+  const cards = cardsIn(html);
+  assert.deepEqual(cards.map(c => c.match(/class="cardGroup">([^<]+)/)[1]), ['캐릭터', '캐릭터', '무기', '상시']);
+  assert.deepEqual(cards.map(c => c.includes('data-in-group="true"')), [true, true, false, false]);
+  assert.ok(cards.every(c => c.includes('aria-pressed="false"') && c.includes('class="cardTitle"')));
+  assert.ok(cards[2].includes('무기 전용') && cards[3].includes('상시 전용'));
   assert.ok(cards.some(c => c.includes('미야비') && c.includes(itemArt('zzz', '1091', 'hero'))));
   assert.ok(cards.some(c => c.includes('미등록') && c.includes('<svg') && !c.includes('<img')));
   assert.ok(html.includes(gameLogo('zzz')));
@@ -110,7 +147,8 @@ test('첫 화면의 카드·타임라인·내역은 첫 분류의 전체 기간�
   assert.equal(html.match(/<tr /g).length, 3);
   assert.ok(html.match(/<button class="stop .*?<\/button>/s)?.[0].includes(itemArt('zzz', '1091')));
   assert.ok(html.match(/<tbody>.*?<\/tbody>/s)?.[0].includes(itemArt('zzz', '1091')));
-  assert.doesNotMatch(html, /다른 계정|무기 전용|상시 전용|그림 없는 품목/);
+  assert.doesNotMatch(html.match(/<tbody>.*?<\/tbody>/s)[0], /무기 전용|상시 전용/);
+  assert.doesNotMatch(html, /다른 계정|그림 없는 품목/);
   assert.doesNotMatch(html, /src="(?!\/static\/dashboard\/)/);
   assert.doesNotMatch(render([account('zzz', [])]), /pool-card|portrait/);
   assert.equal(requests.mock.callCount(), 0);
@@ -121,8 +159,8 @@ test('기타만 있는 계정은 미확인 코드를 그대로 표시하고 최�
     pull('1211', { banner_scheme: 'rng.moe', rank: '4' }),
     pull('1011', { banner_scheme: 'rng.moe' }),
   ])]);
-  assert.match(html, /aria-pressed="true">기타 <span>2건/);
-  const card = html.match(/<button class="pool-card [^>]+>.*?<\/button>/s)[0];
+  assert.match(html, /class="pool-scope"[^>]*>기타 전체 · 2건/);
+  const [card] = cardsIn(html);
   assert.ok(card.includes('최근 획득 · 리나') && card.includes(itemArt('zzz', '1211')));
   assert.match(html, /rng\.moe 등급 4/);
   assert.doesNotMatch(html, /<button class="stop /);
@@ -137,7 +175,7 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
     pull('1211', { banner_type: '102', time }),
     pull('1011', { banner_type: '102', time }),
   ])]);
-  const cards = [...html.matchAll(/<button class="pool-card [^>]+>.*?<\/button>/gs)].map(m => m[0]);
+  const cards = cardsIn(html);
   const total = card => card.match(/<strong[^>]*>(.*?)<\/strong>/s)[1].replace(/<[^>]*>/g, '');
   const normal = cards.find(c => c.includes('미야비'));
   const tied = cards.find(c => c.includes('엘렌'));
