@@ -14,6 +14,9 @@ from test_gacha_history_storage import WUWA, ZZZ, client, pulls, records, save, 
 
 REGISTER = "/api/gacha-history/catalog"
 ART = "/api/dashboard/gacha-art"
+METRIC = "https://raw.githubusercontent.com/WuwaMetric/WuwaMetric-Data/main/ko-kr"
+METRIC_ART = "https://api.encore.moe/resource/Data/Game/UI"
+KURO = "https://guide-server.aki-game.net"
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +152,18 @@ def reply(body=b"", status=200):
     return response
 
 
+def check_public_request(session, url, options):
+    if "wuwatracker.com" in url:
+        pytest.fail("도감 요청이 WuWa Tracker로 전달되었습니다")
+    assert not session.trust_env and not session.cookies and session.auth is None
+    assert options["allow_redirects"] is False and options["stream"]
+    assert not {"auth", "cookies", "params", "data", "json"}.intersection(options)
+    if url.startswith(f"{KURO}/introduction/info?"):
+        assert options["headers"] == {"x-language": "ko"}
+    else:
+        assert "headers" not in options
+
+
 def replace_responses(monkeypatch, responses):
     """도감의 지정한 공개 요청만 대체하고 시도한 주소를 기록한다."""
     get = requests.Session.get
@@ -158,6 +173,7 @@ def replace_responses(monkeypatch, responses):
         calls.append(url)
         if url not in responses:
             return get(session, url, **kwargs)
+        check_public_request(session, url, kwargs)
         response = responses[url]
         if isinstance(response, Exception):
             raise response
@@ -213,9 +229,7 @@ def catalog_pages(monkeypatch):
     }
 
     def get(session, url, **options):
-        assert not session.trust_env and not session.cookies and session.auth is None
-        assert options["allow_redirects"] is False and options["stream"]
-        assert not {"auth", "headers", "cookies", "params", "data", "json"}.intersection(options)
+        check_public_request(session, url, options)
         if url.endswith((".png", ".webp")):
             return reply(png(icons[url.rsplit("/", 1)[-1]]))
         path = next((key for key in pages if url.endswith(key)), None)
@@ -287,13 +301,13 @@ def test_missing_korean_name_and_skin_do_not_register_guesses(dashboard, catalog
     assert not any("IconRole46" in p for p in calls)
 
 
-def test_wuwa_can_register_from_kuro_or_tracker(dashboard, catalog_pages, monkeypatch):
-    kuro = "https://guide-server.aki-game.net/role/avatar/list"
+def test_wuwa_kuro_then_metric_fill_only_missing_art(dashboard, catalog_pages, monkeypatch):
+    kuro = f"{KURO}/role/avatar/list"
     material = "https://guide-res.aki-game.net/introduction/material/a/"
-    tracker = "https://wuwatracker.com"
-    card = "/api/character-icons/file/hiyuki-icon.webp"
-    hero = "/api/character-portraits/file/hiyuki-portrait.png"
-    weapon = "/api/weapon-icons/file/verdant-summit.webp"
+    card = f"{METRIC_ART}/Hiyuki.webp"
+    hero = f"{METRIC_ART}/FormationHiyuki.webp"
+    metric = dict(Id=1108, Name={"Content": "히유키"}, QualityId=5, IsTrial=False,
+                  RoleHeadIconLarge=card, FormationRoleCard=hero)
     official = dict(roleGbId="1108", star=5, texts=[dict(language="en", name="Hiyuki"),
                                                    dict(language="ko", name="히유키")],
                     cardPictureUrl=material + "card.png", illustrationPictureUrl=material + "hero.png")
@@ -302,31 +316,72 @@ def test_wuwa_can_register_from_kuro_or_tracker(dashboard, catalog_pages, monkey
         kuro: reply(json.dumps(dict(code=200, data=[official])).encode()),
         material + "card.png": reply(png("silver")),
         material + "hero.png": reply(png("white")),
-        tracker + "/ko/characters": reply(rsc_page([
-            dict(gid=1108, id=1, name="히유키", rarity=5, iconSrc=dict(url=card), portraitSrc=dict(url=hero)),
-        ])),
-        tracker + "/ko/weapons": reply(rsc_page([
-            dict(gid=21010016, id=1108, name="청룡의 천장", rarity=5, iconSrc=dict(url=weapon)),
-        ])),
-        tracker + card: reply(png("cyan")),
-        tracker + hero: reply(png("teal")),
-        tracker + weapon: reply(png("grey")),
+        f"{METRIC}/character/1108.json": reply(json.dumps(metric).encode()),
+        card: reply(png("cyan")),
+        hero: reply(png("teal")),
     }
     calls = replace_responses(monkeypatch, pages)
     url = f"{ART}/wuwa/1108"
     assert register(dashboard, "wuwa", "1108")["name"] == "히유키"
     assert dashboard.get(url + "/icon").content == png("silver")
     assert dashboard.get(url + "/hero").content == png("white")
-    assert not any(path.startswith(tracker) for path in calls)
+    assert not any(path.startswith(METRIC) for path in calls)
     pages[material + "hero.png"] = reply(status=404)
     assert register(dashboard, "wuwa", "1108")["hero"]
     assert dashboard.get(url + "/icon").content == png("silver")
     assert dashboard.get(url + "/hero").content == png("teal")
-    assert tracker + card not in calls
+    assert card not in calls
+    assert not any(path.startswith(f"{KURO}/introduction/") for path in calls)
     pages[kuro] = requests.ConnectionError()
     assert register(dashboard, "wuwa", "1108")["hero"]
     assert dashboard.get(url + "/icon").content == png("cyan")
-    assert register(dashboard, "wuwa", "21010016")["name"] == "청룡의 천장"
+
+
+def test_wuwa_kuro_weapon_needs_matching_role_guide_and_weapon(dashboard, catalog_pages, monkeypatch):
+    del catalog_pages["/api/ko/weapon/21020015"]
+    role = dict(roleGbId="1108")
+    listings = f"{KURO}/introduction/list?roleGbId=1108"
+    guide = f"{KURO}/introduction/info?roleGbId=1108&id=13141"
+    icon = "https://guide-res.aki-game.net/introduction/material/b/sword.png"
+    topics = [dict(role=role, id=i, texts=[dict(language="ko", introductionName=title)])
+              for i, title in [(13000, ""), (13141, "히유키 공략"), (13200, "다른 공략")]]
+    topics.insert(0, dict(role=dict(roleGbId="1306"), id=13126,
+                          texts=[dict(language="ko", introductionName="아우구스타 공략")]))
+    sword = dict(gbId="21020015", star=5, pictureUrl=icon,
+                 texts=[dict(language="en", name="Emerald of Genesis"), dict(language="ko", name="천년의 회류")])
+    other = dict(sword, gbId="21020086", texts=[dict(language="ko", name="서린 불꽃")])
+    data = dict(role=role, id=13141, weapon=dict(items=[other, sword]))
+
+    def ok(payload):
+        return reply(json.dumps(dict(code=200, data=payload)).encode())
+
+    pages = {f"{KURO}/role/avatar/list": ok([role, dict(roleGbId="1306")]),
+             listings: ok(topics), guide: ok(data), icon: reply(png("green"))}
+    calls = replace_responses(monkeypatch, pages)
+    assert register(dashboard, "wuwa", "21020015") == dict(name="천년의 회류", rank="5", kind="weapon", hero=False)
+    assert [p for p in calls if "/introduction/" in p] == [listings, guide, icon]
+    assert not any(p.startswith(METRIC) for p in calls)
+    for bad in (dict(data, id=13142), dict(data, role=dict(roleGbId="1306")),
+                dict(data, weapon=dict(items=[other]))):
+        calls.clear()
+        pages[guide] = ok(bad)
+        assert dashboard.post(REGISTER, json=dict(game="wuwa", item_id="21020015")).status_code == 502
+        assert [p for p in calls if "/introduction/" in p] == [listings, guide]
+    assert dashboard.get(f"{ART}/wuwa/21020015/icon").content == png("green")
+
+
+def test_wuwa_metric_weapon_requires_one_matching_game_id(dashboard, catalog_pages, monkeypatch):
+    weapon = dict(ItemId=21010016, WeaponName="청룡의 천장", QualityId=5, Icon="/Game/UI/Blade.Blade")
+    icon = f"{METRIC_ART}/Blade.webp"
+    path = f"{METRIC}/weapon/21010016.json"
+    pages = {path: reply(json.dumps(weapon).encode()), icon: reply(png("grey"))}
+    calls = replace_responses(monkeypatch, pages)
+    assert register(dashboard, "wuwa", "21010016") == dict(name="청룡의 천장", rank="5", kind="weapon", hero=False)
+    for bad in (dict(weapon, ItemId=21010017), dict(weapon, IsTrial=True)):
+        calls.clear()
+        pages[path] = reply(json.dumps(bad).encode())
+        assert dashboard.post(REGISTER, json=dict(game="wuwa", item_id="21010016")).status_code == 502
+        assert icon not in calls
     assert dashboard.get(f"{ART}/wuwa/21010016/icon").content == png("grey")
 
 
@@ -346,19 +401,15 @@ def test_wuwa_cross_source_conflicts_keep_original_icon_only(dashboard, catalog_
 
 def test_wuwa_wiki_only_completes_a_known_weapon_after_both_icons_fail(dashboard, catalog_pages, monkeypatch):
     encore = "https://api-v2.encore.moe/resource/Data/Game/UI/T_A.webp"
-    tracker = "https://wuwatracker.com"
-    path = "/api/weapon-icons/file/emerald.webp"
+    metric = f"{METRIC_ART}/T_A.webp"
     wiki = "https://wuthering.wiki"
     detail = wiki + "/weapon_21020015.html"
     image = wiki + "/img/weapon_21020015.png"
     page = ('<title>Emerald of Genesis (21020015)</title>'
             '<img class="icon-weapon" src="/img/weapon_21020015.png" />Rarity: 5-star<br />')
     pages = {
-        tracker + "/ko/characters": reply(rsc_page([dict(gid=1108, rarity=5, name="히유키")])),
-        tracker + "/ko/weapons": reply(rsc_page([
-            dict(gid=21020015, name="천년의 회류", rarity=5, iconSrc=dict(url=path)),
-        ])),
-        tracker + path: reply(png("orange")),
+        f"{METRIC}/weapon/21020015.json": reply(json.dumps(catalog_pages["/api/ko/weapon/21020015"]).encode()),
+        metric: reply(png("orange")),
         detail: reply(page.encode()),
         image: reply(png("gold")),
     }
@@ -372,7 +423,7 @@ def test_wuwa_wiki_only_completes_a_known_weapon_after_both_icons_fail(dashboard
     assert dashboard.post(REGISTER, json=dict(game="wuwa", item_id="21029999")).status_code == 502
     assert not any(p.startswith(wiki) for p in calls)
 
-    pages[tracker + path] = reply(b"broken")
+    pages[metric] = reply(b"broken")
     for original, replacement in [
         ("(21020015)", "(21020016)"), ("21020015.png", "21020016.png"), ("5-star", "4-star"),
         ("/img/", "https://other.invalid/img/"), ("</title>", "</title><title>Other (21020016)</title>"),
@@ -385,8 +436,8 @@ def test_wuwa_wiki_only_completes_a_known_weapon_after_both_icons_fail(dashboard
     calls.clear()
     pages[detail] = reply(page.encode())
     assert register(dashboard, "wuwa", "21020015") == dict(name="천년의 회류", rank="5", kind="weapon", hero=False)
-    assert [p for p in calls if p in (encore, tracker + path) or p.startswith(wiki)] == [
-        encore, tracker + path, detail, image,
+    assert [p for p in calls if p in (encore, metric) or p.startswith(wiki)] == [
+        encore, metric, detail, image,
     ]
     assert dashboard.get(url).content == png("gold")
 
@@ -395,8 +446,6 @@ def test_wuwa_missing_weapon_icon_field_preserves_name_for_wiki(dashboard, catal
     del catalog_pages["/api/ko/weapon/21020015"]["Icon"]
     wiki = "https://wuthering.wiki"
     replace_responses(monkeypatch, {
-        "https://wuwatracker.com/ko/characters": reply(rsc_page([dict(gid=1404)])),
-        "https://wuwatracker.com/ko/weapons": reply(rsc_page([dict(gid=21010016)])),
         wiki + "/weapon_21020015.html": reply(
             b'<title>Emerald of Genesis (21020015)</title>'
             b'<img class="icon-weapon" src="/img/weapon_21020015.png" />Rarity: 5-star<br />'),
@@ -546,15 +595,24 @@ def test_public_provider_restricts_addresses_redirects_and_size(monkeypatch):
 
     for url in ("https://example.invalid/image.png", "https://enka.network/other/file.png",
                 "https://static.nanoka.cc/assets/zzz/IconRole46.webp?uid=1",
-                "https://wuwatracker.com/api/character-icons/file/../secret.webp",
+                "https://wuwatracker.com/api/character-icons/file/hiyuki.webp",
+                "https://wuwatracker.com/api/character-portraits/file/hiyuki.png",
+                "https://wuwatracker.com/api/weapon-icons/file/emerald.webp",
+                "https://api-v2.encore.moe/resource/Data/Game/../secret.webp",
                 "https://guide-res.aki-game.net/other/card.png",
                 "https://raw.githubusercontent.com/another/repo/main/icon.webp",
                 "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/unverified/art.png",
                 "https://cdn.exilium.xyz/dolls/../image.png", "https://cdn.exilium.xyz/a.png?uid=1"):
         with pytest.raises(ValueError):
             _get(url, image=True)
-    with pytest.raises(ValueError):
-        _get("https://api-v2.encore.moe/api/ko/character/1404/private")
+    for url in ("https://api-v2.encore.moe/api/ko/character/1404/private",
+                "https://wuwatracker.com/ko/characters", "https://wuwatracker.com/ko/weapons",
+                f"{KURO}/introduction/list?roleGbId=1108&uid=1",
+                f"{KURO}/introduction/info?roleGbId=1108&id=13141&uid=1",
+                f"{METRIC}/character/1404.json?uid=1", f"{METRIC}/weapon/01000001.json",
+                f"{METRIC}/weapon/../21020015.json", f"{METRIC}/other/1404.json"):
+        with pytest.raises(ValueError):
+            _get(url)
 
     url = "https://exilium.xyz/ko/doll"
     response = reply(status=302)

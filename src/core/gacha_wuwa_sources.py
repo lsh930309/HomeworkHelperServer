@@ -1,27 +1,31 @@
 """명조 공개 일정과 품목을 공식 공략 및 공개 도감으로 확인한다."""
 
+import json
 import re
 from datetime import datetime
 
 _EVENTS = "https://raw.githubusercontent.com/Sanma5657/wuwa-wiki-public/main/events.json"
+_ENCORE = "https://api-v2.encore.moe/api/ko"
+ENCORE_IMAGES = "https://api-v2.encore.moe/resource/Data/Game/"
+_METRIC = "https://raw.githubusercontent.com/WuwaMetric/WuwaMetric-Data/main/ko-kr"
+_METRIC_IMAGES = "https://api.encore.moe/resource/Data/Game/"
 _KURO = "https://guide-server.aki-game.net/role/avatar/list"
+_GUIDES = "https://guide-server.aki-game.net/introduction/list?roleGbId="
+GUIDE_INFO = "https://guide-server.aki-game.net/introduction/info?roleGbId="
 _MATERIAL = "https://guide-res.aki-game.net/introduction/material/"
-_TRACKER = "https://wuwatracker.com"
-_CHARACTERS = f"{_TRACKER}/ko/characters"
-_WEAPONS = f"{_TRACKER}/ko/weapons"
-_PORTRAIT = "/api/character-portraits/file/"
-_ICONS = {"character": "/api/character-icons/file/", "weapon": "/api/weapon-icons/file/"}
 _WIKI = "https://wuthering.wiki"
-IMAGE_PREFIXES = (
-    _MATERIAL, f"{_WIKI}/img/weapon_",
-    *(_TRACKER + path for path in (*_ICONS.values(), _PORTRAIT)),
-)
+IMAGE_PREFIXES = (_MATERIAL, _METRIC_IMAGES, f"{_WIKI}/img/weapon_")
+_ID = r"[1-9][0-9]{0,19}"
 
 
 def allows_metadata(url):
-    return url in (_EVENTS, _KURO, _CHARACTERS, _WEAPONS) or re.fullmatch(
-        rf"{re.escape(_WIKI)}/weapon_[1-9][0-9]{{0,19}}\.html", url
-    ) is not None
+    return url in (_EVENTS, _KURO) or any(re.fullmatch(pattern, url) for pattern in (
+        rf"{re.escape(_ENCORE)}/(character|weapon)/{_ID}",
+        rf"{re.escape(_METRIC)}/(character|weapon)/{_ID}\.json",
+        rf"{re.escape(_GUIDES)}{_ID}",
+        rf"{re.escape(GUIDE_INFO)}{_ID}&id={_ID}",
+        rf"{re.escape(_WIKI)}/weapon_{_ID}\.html",
+    ))
 
 
 def _asia_second(value):
@@ -69,6 +73,47 @@ def banner_windows():
         yield "1", _asia_second(start), _asia_second(end), [item]
 
 
+def _encore_item(item_id, template, images):
+    """Encore와 한국어 미러의 같은 품목 형식을 검증하되 그림은 각 출처의 경로만 쓴다."""
+    from src.core.gacha_catalog_sources import _get, _one, _unique
+
+    matches = []
+    for kind, key in (("character", "Id"), ("weapon", "ItemId")):
+        raw = _get(template.format(kind=kind, item_id=item_id))
+        if not raw:
+            continue
+        row = json.loads(raw, object_pairs_hook=_unique)
+        if row is None or row == {}:
+            continue
+        if str(row[key]) != item_id or row.get("IsTrial", False):
+            raise ValueError("공명자 또는 무기 ID가 일치하지 않습니다.")
+        matches.append((kind, row))
+    kind, row = _one(matches)
+    if kind == "character":
+        icons = _image(row.get("RoleHeadIconLarge"), images)
+        heroes = _image(row.get("FormationRoleCard"), images)
+        return row["Name"]["Content"], kind, row["QualityId"], icons, heroes
+    icon = row.get("Icon")
+    icons = ()
+    if isinstance(icon, str):
+        path, _, asset = icon.rpartition(".")
+        if path.startswith("/Game/") and asset and asset == path.rsplit("/", 1)[-1]:
+            icons = (images + path.removeprefix("/Game/") + ".webp",)
+    return row["WeaponName"], kind, row["QualityId"], icons, ()
+
+
+def _image(url, prefix):
+    return (url,) if isinstance(url, str) and url.startswith(prefix) else ()
+
+
+def encore(item_id, catalogs):
+    return _encore_item(item_id, _ENCORE + "/{kind}/{item_id}", ENCORE_IMAGES)
+
+
+def _metric(item_id, catalogs):
+    return _encore_item(item_id, _METRIC + "/{kind}/{item_id}.json", _METRIC_IMAGES)
+
+
 def _kuro(item_id, catalogs):
     from src.core.gacha_catalog_sources import _catalog, _json, _one
 
@@ -81,39 +126,36 @@ def _kuro(item_id, catalogs):
     row = _one(matches)
     name = _one([text["name"] for text in row["texts"] if text["language"] == "ko"])
 
-    def material(field):
-        url = row.get(field)
-        return (url,) if isinstance(url, str) and url.startswith(_MATERIAL) else ()
-
-    return name, "character", row["star"], material("cardPictureUrl"), material("illustrationPictureUrl")
+    return (name, "character", row["star"], _image(row.get("cardPictureUrl"), _MATERIAL),
+            _image(row.get("illustrationPictureUrl"), _MATERIAL))
 
 
-def _tracker_list(url):
-    from src.core.gacha_catalog_sources import _one, _tracker_rows
+def kuro_weapon(item_id, catalogs):
+    """첫 공명자의 한국어 공략 한 편만 보완 회차에서 공유한다."""
+    from src.core.gacha_catalog_sources import _catalog, _json, _one
 
-    # RSC 문서 번호와 사이트 내부 번호는 게임 품목 ID가 아니다.
-    return _one([rows for rows in _tracker_rows(url) if isinstance(rows, list) and rows
-                 and isinstance(rows[0], dict) and "gid" in rows[0]])
-
-
-def _tracker(item_id, catalogs):
-    from src.core.gacha_catalog_sources import _catalog, _one
-
-    matches = []
-    for kind, url in (("character", _CHARACTERS), ("weapon", _WEAPONS)):
-        rows = _catalog(catalogs, _tracker_list, url)
-        matches.extend((kind, row) for row in rows if str(row["gid"]) == item_id)
-    if not matches:
+    roles = _catalog(catalogs, _json, _KURO)
+    if roles["code"] != 200 or not roles["data"]:
         return None
-    kind, row = _one(matches)
-
-    def images(field, prefix):
-        source = row.get(field)
-        path = source.get("url") if isinstance(source, dict) else None
-        return (_TRACKER + path,) if isinstance(path, str) and path.startswith(prefix) else ()
-
-    heroes = images("portraitSrc", _PORTRAIT) if kind == "character" else ()
-    return row["name"], kind, row["rarity"], images("iconSrc", _ICONS[kind]), heroes
+    role = roles["data"][0]["roleGbId"]
+    guides = _catalog(catalogs, _json, _GUIDES + role)
+    if guides["code"] != 200:
+        return None
+    guide = next((
+        row["id"] for row in guides["data"]
+        if row["role"]["roleGbId"] == role and any(
+            t["language"] == "ko" and (t.get("introductionName") or "").strip() for t in row["texts"]
+        )
+    ), None)
+    if type(guide) is not int:
+        return None
+    response = _catalog(catalogs, _json, f"{GUIDE_INFO}{role}&id={guide}")
+    data = response["data"]
+    if response["code"] != 200 or data["id"] != guide or data["role"]["roleGbId"] != role:
+        return None
+    row = _one([r for r in data["weapon"]["items"] if str(r["gbId"]) == item_id])
+    name = _one([t["name"] for t in row["texts"] if t["language"] == "ko"])
+    return name, "weapon", row["star"], _image(row.get("pictureUrl"), _MATERIAL), ()
 
 
 def weapon_icon(item_id, catalogs):
@@ -129,5 +171,5 @@ def weapon_icon(item_id, catalogs):
     return None, "weapon", rank, (_WIKI + path,), ()
 
 
-SOURCES = (_kuro, _tracker)
+SOURCES = (_kuro, kuro_weapon, _metric)
 WEAPON_ICONS = (weapon_icon,)

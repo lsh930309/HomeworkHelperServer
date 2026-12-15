@@ -9,7 +9,6 @@ from PIL import Image
 from src.core import gacha_gfl2_sources, gacha_wuwa_sources
 from src.core.gacha_catalog import _check_image
 
-_ENCORE = "https://api-v2.encore.moe"
 _ENKA = "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/zzz"
 _HOYO_ICON = "https://act-webstatic.hoyoverse.com/game_record/zzzv2/role_square_avatar/role_square_avatar_"
 _ENKA_IMAGE = "https://enka.network/ui/zzz/"
@@ -19,7 +18,7 @@ _ZZZ_CALENDAR = "https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr"
 _METADATA = {f"{_ENKA}/locs.json", f"{_ENKA}/avatars.json", f"{_ENKA}/weapons.json",
              f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _ZZZ_CALENDAR}
 _IMAGES = {
-    "wuwa": (f"{_ENCORE}/resource/Data/Game/",),
+    "wuwa": (gacha_wuwa_sources.ENCORE_IMAGES,),
     "zzz": (_HOYO_ICON, _ENKA_IMAGE, _NANOKA),
     "gfl2": ("https://cdn.exilium.xyz/",),
 }
@@ -33,15 +32,15 @@ def _get(url: str, *, image: bool = False) -> bytes:
                  or any(url.startswith(module.IMAGE_PREFIXES) for module in _EXTRA.values()))
                 or not re.fullmatch(r"https://[a-z0-9.-]+/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.(png|webp)", url)):
             raise ValueError("허용하지 않는 도감 이미지 경로입니다.")
-    elif url not in _METADATA and not re.fullmatch(
-        r"https://api-v2\.encore\.moe/api/ko/(character|weapon)/[1-9][0-9]{0,19}", url
-    ) and not any(module.allows_metadata(url) for module in _EXTRA.values()):
+    elif url not in _METADATA and not any(module.allows_metadata(url) for module in _EXTRA.values()):
         raise ValueError("허용하지 않는 도감 주소입니다.")
 
     limit = (8 if image else 2) * 1024 * 1024
     with requests.Session() as session:
         session.trust_env = False
-        with session.get(url, allow_redirects=False, timeout=(3, 6), stream=True) as response:
+        # 공식 공략 상세는 언어를 생략하면 본문이 비어 있다.
+        options = {"headers": {"x-language": "ko"}} if url.startswith(gacha_wuwa_sources.GUIDE_INFO) else {}
+        with session.get(url, allow_redirects=False, timeout=(3, 6), stream=True, **options) as response:
             if response.status_code == 404 and not image:
                 return b""
             if response.status_code != 200:
@@ -71,32 +70,6 @@ def _one(matches):
 
 def _json(url):
     return json.loads(_get(url).decode("utf-8-sig"), object_pairs_hook=_unique)
-
-
-def _wuwa(item_id, catalogs):
-    matches = []
-    for kind, key in (("character", "Id"), ("weapon", "ItemId")):
-        raw = _get(f"{_ENCORE}/api/ko/{kind}/{item_id}")
-        if not raw:
-            continue
-        row = json.loads(raw, object_pairs_hook=_unique)
-        if row is None or row == {}:
-            continue
-        if str(row[key]) != item_id or row.get("IsTrial", False):
-            raise ValueError("공명자 또는 무기 ID가 일치하지 않습니다.")
-        matches.append((kind, row))
-    kind, row = _one(matches)
-    if kind == "character":
-        icon = row.get("RoleHeadIconLarge")
-        return (row["Name"]["Content"], kind, row["QualityId"], (icon,) if icon else (),
-                (row.get("FormationRoleCard"),))
-    icon = row.get("Icon")
-    icons = ()
-    if isinstance(icon, str):
-        path, _, asset = icon.rpartition(".")
-        if path.startswith("/Game/") and asset and asset == path.rsplit("/", 1)[-1]:
-            icons = (f"{_ENCORE}/resource/Data{path}.webp",)
-    return row["WeaponName"], kind, row["QualityId"], icons, ()
 
 
 def _catalog(catalogs, load, key):
@@ -161,14 +134,6 @@ def _exilium_data(collection):
     return field(f"{collection}sData"), field("messages")
 
 
-def _tracker_rows(url):
-    # RSC 문서 번호는 페이지를 다시 빌드할 때 달라진다.
-    payload = _page_data(url)
-    decode = json.JSONDecoder(object_pairs_hook=_unique).raw_decode
-    for match in re.finditer(r"(?m)^[0-9a-f]+:(?=[\[{])", payload):
-        yield decode(payload, match.end())[0]
-
-
 def _zzz_windows():
     channels = {"GACHA_TYPE_CHARACTER_UP": ("2", "agents"), "GACHA_TYPE_WEAPON_UP": ("3", "w_engines")}
     for row in _json(_ZZZ_CALENDAR)["banners"]:
@@ -230,7 +195,7 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
     """공개 도감을 순서대로 읽어 같은 품목의 누락된 그림만 보완한다."""
     if not isinstance(item_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", item_id):
         raise ValueError("잘못된 품목 ID입니다.")
-    primary = {"wuwa": _wuwa, "zzz": _zzz, "gfl2": _gfl2}
+    primary = {"wuwa": gacha_wuwa_sources.encore, "zzz": _zzz, "gfl2": _gfl2}
     if game not in primary:
         raise ValueError("지원하지 않는 게임입니다.")
     sources = [(primary[game], _IMAGES[game], False)]
@@ -247,6 +212,8 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
         if weapon_icon:
             if not identity or identity[1] != "weapon":
                 continue
+        elif lookup is gacha_wuwa_sources.kuro_weapon and identity and identity[1] != "weapon":
+            continue  # 공명자의 큰 그림을 보완할 때에는 무기 공략을 조회하지 않는다.
         elif game == "gfl2" and identity and identity[1] == "weapon":
             continue  # 소녀전선2의 나머지 보조 도감은 인형만 제공한다.
         try:

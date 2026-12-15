@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from test_dashboard_gacha_history import DASHBOARD, dashboard
-from test_gacha_catalog import ART, catalog_dir, catalog_pages, png, register, replace_responses, reply
+from test_gacha_catalog import ART, METRIC, METRIC_ART, catalog_dir, catalog_pages, png, register, replace_responses, reply
 from test_gacha_history_import import apply_preview, preview
 from test_gacha_history_storage import PATH, WUWA, ZZZ, client, pulls, records, save, signals
 
@@ -354,6 +354,40 @@ def test_late_hero_does_not_overwrite_refreshed_icon(dashboard, monkeypatch):
     sync()
     assert dashboard.get(url + "/icon").content == png("blue")
     assert dashboard.get(url + "/hero").status_code == 404
+
+
+def test_wuwa_metric_retry_enriches_saved_pull_without_changing_original(dashboard, catalog_pages, monkeypatch):
+    from src.core import gacha_catalog
+
+    monkeypatch.setattr(gacha_catalog, "_bundled_items", lambda game: set())
+    data = pulls()
+    data["pulls"] = [dict(data["pulls"][0], resourceId=1404, qualityLevel=5, group=1)]
+    save(dashboard, WUWA, data, 1)
+    original = records(dashboard, WUWA)
+    # 기본 도감은 응답하지 않고 미러에 남은 기존 링크는 사용하면 안 된다.
+    path = f"{METRIC}/character/1404.json"
+    row = catalog_pages.pop("/api/ko/character/1404")
+    row.update(RoleHeadIconLarge=f"{METRIC_ART}/Head.webp",
+               FormationRoleCard="https://wuwatracker.com/api/character-portraits/file/jiyan.png")
+    pages = {path: reply(json.dumps(row).encode())}
+    calls = replace_responses(monkeypatch, pages)
+    deferred = set()
+    sync(deferred=deferred)
+    url = f"{ART}/wuwa/1404"
+    assert dashboard.get(url + "/icon").content == png("red")
+    assert dashboard.get(url + "/hero").status_code == 404
+    calls.clear()
+    sync(deferred=deferred)
+    assert not calls
+    row.update(FormationRoleCard=f"{METRIC_ART}/Formation.webp")
+    pages[path] = reply(json.dumps(row).encode())
+    sync()
+    assert [p for p in calls if p.endswith(".webp")] == [row["FormationRoleCard"]]
+    assert dashboard.get(url + "/hero").content == png("blue")
+    assert dashboard.get(url + "/icon").content == png("red")
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    assert account["catalog"]["1404"] == dict(name="기염", kind="character", rank="5", hero=True)
+    assert records(dashboard, WUWA) == original
 
 
 def test_enka_art_outage_recovers_on_retry_without_new_pulls(dashboard, catalog_pages, monkeypatch):
