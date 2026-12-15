@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -206,3 +207,53 @@ def attach_catalog(accounts: list[dict]) -> None:
                 catalog[item_id] = item
         if catalog:
             account["catalog"] = catalog
+
+
+def attach_featured(accounts: list[dict], schedules: dict[str, list[dict]]) -> None:
+    """획득 시점에 공개 픽업임이 확인된 품목만 대시보드 응답에 표시한다."""
+    pools = {
+        ("wuwa", "game", "1"): "1",
+        ("zzz", "game", "2"): "2", ("zzz", "game", "3"): "3",
+        ("zzz", "rng.moe", "2001"): "2", ("zzz", "rng.moe", "3001"): "3",
+    }
+    for account in accounts:
+        game, server = account["game"], account.get("server")
+        windows = schedules.get(game)
+        if not windows:
+            continue
+        if game == "wuwa" and server in ("asia", "sea", "hmt"):
+            rank, margin = "5", 0
+        elif game == "zzz" and server in ("asia", "prod_gf_jp"):
+            # 공개 일정의 기준 지역이 불명확하므로 모든 지역에 공통인 기간만 쓴다.
+            rank, margin = "4", 13 * 3600
+        else:
+            continue
+        for row in account["records"]:
+            item_id = row.get("item_id")
+            if row.get("rank") != rank or not _supported(game, item_id):
+                continue
+            pool = pools.get((game, row.get("banner_scheme"), row.get("banner_type")))
+            if not pool:
+                continue
+            # 게임 회차는 일반 유형과의 일관성만 검사한다. 공개 일정의 번호와는 다르다.
+            banner = row.get("banner_id")
+            if banner is not None and (
+                game != "zzz" or not isinstance(banner, str)
+                or not re.fullmatch(pool + r"001[0-9]{3}", banner) or banner.endswith("000")
+            ):
+                continue
+            try:
+                instant = datetime.fromisoformat(row.get("time"))
+            except (TypeError, ValueError):
+                continue
+            if instant.tzinfo is None:
+                continue
+            stamp = instant.timestamp()
+            # 동시 복각은 획득 ID로 구분하되, 같은 ID의 일정이 서로 충돌하면 보류한다.
+            matches = {
+                (w["start"], w["end"], tuple(w["items"])) for w in windows
+                if w["type"] == pool and item_id in w["items"]
+                and w["start"] + margin <= stamp < w["end"] + 1 - margin
+            }
+            if len(matches) == 1:
+                row["featured"] = True

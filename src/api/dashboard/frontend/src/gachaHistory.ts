@@ -7,6 +7,8 @@ export type GachaRecord = {
   item_id: string | null;
   name: string | null;
   rank: string | null;
+  // 호스트가 획득 시점의 공개 일정과 대조한 결과. 생략은 추가 근거 없음, null은 판정 보류다.
+  featured?: boolean | null;
 };
 type CatalogItem = { name: string; kind: 'character' | 'weapon'; rank: string; hero: boolean };
 export type GachaAccount = {
@@ -139,33 +141,37 @@ function featured(game: GachaAccount['game'], row: Pull): boolean | null {
     if (row.pool === 'game:12') return standardCones.has(id) ? false : id === '23001' ? true : null;
     return null;
   }
+  const ordinary = game === 'wuwa' ? row.pool === 'game:1' : row.pool === 'game:2' || row.pool === 'game:3';
+  const evidence = ordinary ? row.featured : undefined;
+  let known: boolean | null;
   if (game === 'wuwa') {
-    if (standardResonators.has(id)) return false;
-    return eventResonators.has(id) ? true : null;
+    known = standardResonators.has(id) ? false : eventResonators.has(id) ? true : null;
+  } else {
+    // 기존 전용 W-엔진과 에이전트의 대응은 확인된 목록을 조회할 때만 사용한다.
+    const agent = group !== 'weapon' ? id : /^14\d{3}$/.test(id) ? id.slice(2) + '1' : '';
+    if (customAgents.has(agent)) {
+      // 맞춤 변조 후보는 공개 일정만으로 개인 선택을 추정하지 않는다.
+      if (!banner || !/^[23]0010\d{2}$/.test(banner)) return null;
+      const phase = Number(banner) - (group === 'weapon' ? 3001000 : 2001000);
+      if (phase < 1 || phase > 73) return null;
+      known = phase < 61;
+    } else {
+      known = standardAgents.has(agent) ? false : eventAgents.has(agent) ? true : null;
+    }
   }
-  // 전용 W-엔진 14xxx와 에이전트 xxx1은 픽업/상시 구분이 같다.
-  const agent = group === 'weapon' && /^14\d{3}$/.test(id) ? id.slice(2) + '1' : id;
-  if (group === 'weapon' && agent === id) return null;
-  if (standardAgents.has(agent)) return false;
-  if (customAgents.has(agent)) {
-    // 3.1 맞춤 변조 이전의 실제 픽업과, 이후 해당 대상이 픽업이 아니었던 회차를 분리한다.
-    const phase = Number(banner) - (group === 'weapon' ? 3001000 : 2001000);
-    return phase >= 1 && phase <= 73 ? phase < 61 : null;
-  }
-  return eventAgents.has(agent) ? true : null;
+  if (evidence === undefined) return known;
+  if (known !== null && known !== evidence) return null;
+  return evidence;
 }
 
-function resultFor(game: GachaAccount['game'], row: Pull, previous: Pull | null,
+function resultFor(row: Pull, target: boolean | null, prior: boolean | null | undefined,
                    pickup: BannerType[3], knownInterval: boolean): Pity['result'] {
+  if (row.group === 'other') return 'unknown';
   if (!pickup || pickup === 100) return null;
-  if (!knownInterval) return 'unknown';
-  const target = featured(game, row);
-  if (target === null) return 'unknown';
+  if (!knownInterval || target === null) return 'unknown';
   if (!target) return 'loss';
   // 유형별 저장 시작점은 반천으로 가정한다. 개별 회차 변경으로 보장을 재설정하지 않는다.
-  if (!previous) return 'win';
-  const prior = featured(game, previous);
-  return prior === null ? 'unknown' : prior ? 'win' : 'guaranteed';
+  return prior === null ? 'unknown' : prior === false ? 'guaranteed' : 'win';
 }
 
 // 배너와 무관하게 품목 번호로 구분한다. 같은 상시 배너에도 캐릭터와 무기가 섞인다.
@@ -343,7 +349,12 @@ export function buildHistory(account: GachaAccount) {
     const latest = pulls[hits[0]] ?? null;
     const currentCap = latest ? cap : firstCap;
     const after = hits[0] ?? pulls.length;
-    const target = latest && pickup && pickup !== 100 ? featured(game, latest) : null;
+    const targets = hits.map(i => pickup && pickup !== 100 ? featured(game, pulls[i]) : null);
+    // 최신순에서 바로 다음 행이 직전 획득이다. 픽뚫 직후의 비픽업은 확정 보장과 모순된다.
+    for (let i = 0; i < targets.length - 1; i++) {
+      if (targets[i] === false && targets[i + 1] === false) targets[i] = null;
+    }
+    const target = targets[0] ?? null;
     // 초행길 워프는 5성 보장을 소진해도 총 50회까지 이용할 수 있다.
     const departure = game === 'hsr' && group === 'beginner';
     const ended = departure ? pulls.length >= 50
@@ -386,7 +397,7 @@ export function buildHistory(account: GachaAccount) {
         tone,
         label: !tone ? null : segment.length === limit ? '천장'
           : tone === 'early' ? '비틱' : tone === 'middle' ? '확률업' : '천장급',
-        result: resultFor(game, row, previous, pickup, !reason),
+        result: resultFor(row, targets[i], targets[i + 1], pickup, !reason),
       };
       milestones.push({
         row, offset, previous: reason ? null : previous, segment: reason ? null : segment, reason,

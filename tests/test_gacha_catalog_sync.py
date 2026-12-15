@@ -70,6 +70,7 @@ def test_saved_item_is_completed_in_background_without_blocking_history(dashboar
         return art()
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_banner_windows", lambda game: [])
     worker = Thread(target=gacha_history_routes.run_catalog_sync, daemon=True,
                     args=(wakeup, shutdown, beholder_routes.database_coordinator, session))
     worker.start()
@@ -230,8 +231,15 @@ def test_startup_and_timed_retry_do_not_starve_other_items(dashboard, monkeypatc
 
     save(dashboard, ZZZ, entries("60001", "60002"), 2)
     calls = []
+    schedules = []
     clock = SimpleNamespace(now=0)
     shutdown = Event()
+
+    def fetch_schedule(game):
+        schedules.append((clock.now, game))
+        if len(schedules) == 1:
+            raise OSError("private-offline")
+        return []
 
     def fetch(game, item_id, **options):
         calls.append((clock.now, item_id))
@@ -252,11 +260,13 @@ def test_startup_and_timed_retry_do_not_starve_other_items(dashboard, monkeypatc
             return self.is_set()
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_banner_windows", fetch_schedule)
     monkeypatch.setattr(gacha_history_routes, "time", SimpleNamespace(monotonic=lambda: clock.now))
     gacha_history_routes.run_catalog_sync(Wakeup(), shutdown, beholder_routes.database_coordinator,
                                           session, retry_seconds=30)
     assert sorted(calls[:2]) == [(0, "60001"), (0, "60002")]
     assert calls[2:] == [(30, calls[0][1])]
+    assert schedules == [(0, "zzz"), (30, "zzz")]
     assert "private-offline" not in caplog.text
     assert set(dashboard.get(DASHBOARD).json()["accounts"][0]["catalog"]) == {"60001", "60002"}
 

@@ -554,6 +554,22 @@ test('소수 둘째 자리에서 0이 되는 차이는 부호를 생략하고 �
   assert.doesNotMatch(html, /NaN|Infinity|[+−-]0\.00%p/);
 });
 
+test('새 품목의 도감과 픽업 근거를 구분해 카드·왕관과 반천 분모를 함께 갱신한다', () => {
+  const source = {
+    ...account('wuwa', [pull('1699', { rank: '5' })]),
+    catalog: { 1699: { name: '신규 대상', kind: 'character', rank: '5', hero: false } },
+  };
+  const display = featured => render([{ ...source, records: [{ ...source.records[0], featured }] }]);
+  const pending = display(null);
+  assert.match(textIn(cardsIn(pending)[0]), /신규 대상.*픽업 보장 미확인/);
+  assert.doesNotMatch(cardsIn(pending)[0], /character-win|aria-label="반천장 성공"/);
+  assert.match(textIn(statsIn(pending)), /성공 0 \/ 0회/);
+  const confirmed = display(true);
+  assert.match(cardsIn(confirmed)[0], /character-win">신규 대상/);
+  assert.match(cardsIn(confirmed)[0], /aria-label="반천장 성공"/);
+  assert.match(textIn(statsIn(confirmed)), /성공 1 \/ 1회/);
+});
+
 test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {
   const html = render([account('wuwa', ['1404', '1603', '1104', '1404'].map((id, i) =>
     pull(id, { rank: '5', time: '2026-01-0' + (4 - i) + 'T00:00:00Z' })))]);

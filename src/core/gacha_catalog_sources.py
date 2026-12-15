@@ -1,7 +1,8 @@
-"""계정 정보 없이 공개 한국어 도감에서 한 품목의 표시 자료를 가져온다."""
+"""계정 정보 없이 공개 도감과 픽업 일정을 읽는다."""
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -9,8 +10,11 @@ _ENCORE = "https://api-v2.encore.moe"
 _STARWARD = "https://starward-static.scighost.com/metadata/v1/zzz/ZZZGachaInfo.nap_global.ko-kr.json"
 _ENKA = "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/zzz"
 _EXILIUM = "https://exilium.xyz/ko"
+_WUWA_TIMELINE = "https://wuwatracker.com/timeline"
+_WUWA_CHARACTERS = "https://wuwatracker.com/characters"
+_ZZZ_CALENDAR = "https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr"
 _METADATA = {_STARWARD, f"{_ENKA}/avatars.json", f"{_ENKA}/weapons.json",
-             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon"}
+             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _WUWA_TIMELINE, _WUWA_CHARACTERS, _ZZZ_CALENDAR}
 _IMAGES = {
     "wuwa": (f"{_ENCORE}/resource/Data/Game/",) * 2,
     "zzz": ("https://act-webstatic.hoyoverse.com/", "https://enka.network/ui/zzz/"),
@@ -114,11 +118,16 @@ def _zzz(item_id, catalogs):
     return row["name"], kind, row["rarity"], row["icon"], f"https://enka.network{hero}" if hero else None
 
 
-def _exilium_data(collection):
-    html = _get(f"{_EXILIUM}/{collection}").decode("utf-8-sig")
+def _page_data(url):
+    html = _get(url).decode("utf-8-sig")
     decode = json.JSONDecoder(object_pairs_hook=_unique).raw_decode
     chunks = (decode(html, m.end())[0] for m in re.finditer(r"self\.__next_f\.push\(", html))
-    payload = "".join(c[1] for c in chunks if len(c) == 2 and c[0] == 1 and isinstance(c[1], str))
+    return "".join(c[1] for c in chunks if len(c) == 2 and c[0] == 1 and isinstance(c[1], str))
+
+
+def _exilium_data(collection):
+    payload = _page_data(f"{_EXILIUM}/{collection}")
+    decode = json.JSONDecoder(object_pairs_hook=_unique).raw_decode
 
     def field(name):
         marker = f'"{name}":'
@@ -127,6 +136,63 @@ def _exilium_data(collection):
         return decode(payload, payload.index(marker) + len(marker))[0]
 
     return field(f"{collection}sData"), field("messages")
+
+
+def _tracker_rows(url):
+    # RSC 문서 번호는 페이지를 다시 빌드할 때 달라진다.
+    payload = _page_data(url)
+    decode = json.JSONDecoder(object_pairs_hook=_unique).raw_decode
+    for match in re.finditer(r"(?m)^[0-9a-f]+:(?=[\[{])", payload):
+        yield decode(payload, match.end())[0]
+
+
+def _wuwa_time(value):
+    # Tracker의 아시아 시각 후보만 반환한다. 서버별 적용 범위는 이력 대조에서 정한다.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(?::[0-9]{2})?", value):
+        raise ValueError("명조 배너 시각을 확인할 수 없습니다.")
+    return int(datetime.fromisoformat(value).replace(tzinfo=timezone(timedelta(hours=8))).timestamp())
+
+
+def _wuwa_windows():
+    banners = _one([r["banners"] for r in _tracker_rows(_WUWA_TIMELINE)
+                    if isinstance(r, dict) and isinstance(r.get("banners"), list)])
+    characters = _one([r for r in _tracker_rows(_WUWA_CHARACTERS)
+                       if isinstance(r, list) and r and isinstance(r[0], dict) and "gid" in r[0]])
+    for row in banners:
+        if row["banner"]["isBannerEvent"] is not True:
+            continue
+        # Tracker group은 동시 배너의 표시 위치다. 게임 배너 번호로 변환하지 않는다.
+        name = row["name"].rpartition(" - ")[2]
+        if name.endswith(" Weapon Banner"):
+            continue
+        item = _one([c["gid"] for c in characters if c["rarity"] == 5 and name == c["name"] + " Banner"])
+        yield "1", _wuwa_time(row["startDate"]), _wuwa_time(row["endDate"]), [item]
+
+
+def _zzz_windows():
+    channels = {"GACHA_TYPE_CHARACTER_UP": ("2", "agents"), "GACHA_TYPE_WEAPON_UP": ("3", "w_engines")}
+    for row in _json(_ZZZ_CALENDAR)["banners"]:
+        channel = channels.get(row["banner_type"])
+        if channel:
+            pool, field = channel
+            items = [item["id"] for item in row[field] if item["rarity"] == "S"]
+            yield pool, row["start_time"], row["end_time"], items
+
+
+def fetch_banner_windows(game: str) -> list[dict]:
+    """개별 공개 배너의 시작·종료 초와 최고 등급 후보를 보존한다."""
+    if game not in ("wuwa", "zzz"):
+        return []
+    windows = []
+    try:
+        for pool, start, end, items in (_wuwa_windows() if game == "wuwa" else _zzz_windows()):
+            if (type(start) is not int or type(end) is not int or not 0 < start < end
+                    or not items or any(type(i) is not int or i <= 0 for i in items)):
+                raise ValueError("배너 기간이나 픽업 대상이 올바르지 않습니다.")
+            windows.append({"type": pool, "start": start, "end": end, "items": sorted({str(i) for i in items})})
+    except (KeyError, TypeError, AttributeError, IndexError, RecursionError) as error:
+        raise ValueError("공개 배너 형식을 확인할 수 없습니다.") from error
+    return windows
 
 
 def _gfl2(item_id, catalogs):

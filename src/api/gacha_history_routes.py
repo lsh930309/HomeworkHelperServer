@@ -20,12 +20,14 @@ def wake_catalog_sync(request: Request) -> None:
 
 def run_catalog_sync(wakeup, shutdown_event, database_coordinator, database_session, *, retry_seconds=900):
     """기동·저장·복원 신호를 한 작업에서 처리하고 실패한 품목은 정기 점검 때 다시 시도한다."""
+    from src.core.gacha_banner_history import sync_banner_history
     from src.core.gacha_catalog import sync_missing_catalog
 
     def stopped():
         return shutdown_event.is_set() or database_coordinator.snapshot().mode != "normal"
 
     deferred = set()
+    checked_games = set()
     retry_at = time.monotonic() + retry_seconds
     while not shutdown_event.is_set():
         # 정본을 읽기 전에만 비워 조회 중 도착한 변경 신호를 다음 회차에 처리한다.
@@ -33,12 +35,17 @@ def run_catalog_sync(wakeup, shutdown_event, database_coordinator, database_sess
         now = time.monotonic()
         if now >= retry_at:
             deferred.clear()
+            checked_games.clear()
             retry_at = now + retry_seconds
         if not stopped():
             try:
                 sync_missing_catalog(database_session, stopped, deferred, changed=wakeup.is_set)
             except Exception:
                 logging.getLogger(__name__).warning("가챠 도감 점검을 다음 시도로 연기합니다.")
+            try:
+                sync_banner_history(database_session, stopped, checked_games)
+            except Exception:
+                logging.getLogger(__name__).warning("가챠 일정 점검을 다음 시도로 연기합니다.")
         if not shutdown_event.is_set():
             wakeup.wait(max(0, retry_at - time.monotonic()))
 

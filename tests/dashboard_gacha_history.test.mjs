@@ -164,6 +164,70 @@ test('원래 배너로만 분류하고 같은 분류의 복각·콜라보·상�
   }
 });
 
+test('신규 픽업 근거가 들어오면 같은 유형의 다음 회차 보장과 반천 통계를 함께 다시 계산한다', () => {
+  for (const [game, banner_type, rank, item_id, odds] of [
+    ['wuwa', '1', '5', '1699', 50],
+    ['zzz', '2', '4', '1991', 50],
+    ['zzz', '3', '4', '14199', 75],
+  ]) {
+    const hit = (day, banner_id, featured) =>
+      pull('2026-01-0' + day, rank, { banner_type, banner_id, item_id, featured });
+    const records = [
+      hit(4, null, true),
+      pull('2026-01-03', '3', { banner_type, banner_id: '11' }),
+      { ...hit(2, '11', null), item_id: '88888' },
+      hit(1, '10', true),
+    ];
+    const initial = history(records, game);
+    assert.deepEqual(initial.milestones.map(m => m.row.pity.result), ['unknown', 'unknown', 'win']);
+    assert.match(history(records.slice(1), game).banners[0].next, /미확인/);
+    assert.equal(singleModel(initial, game).attempts, 1);
+    const confirmed = records.with(2, { ...records[2], featured: false });
+    const nextCard = history(confirmed.slice(1), game).banners[0];
+    assert.match(nextCard.next, /확천/);
+    assert.equal(nextCard.after, 1);
+    const data = history(confirmed, game);
+    assert.deepEqual(data.milestones.map(m => m.row.pity.result), ['guaranteed', 'loss', 'win']);
+    assert.deepEqual(data.milestones.map(m => m.row.pity.count), [2, 1, 1]);
+    assert.match(data.banners[0].next, /반천장/);
+    const model = singleModel(data, game);
+    assert.deepEqual([model.wins, model.attempts, model.winRate], [1, 2, 50]);
+    assert.equal(model.pickupLuck.expected, 2 * odds / 100);
+    assert.deepEqual(model.stackLuck, singleModel(initial, game).stackLuck);
+    assert.equal(records[2].featured, null);
+  }
+});
+
+test('판정 불일치와 모르는 유형은 경쟁 없음과 다르며 신규 근거를 다른 배너에 적용하지 않는다', () => {
+  const result = (game, banner_type, item_id, featured, banner_id = null) =>
+    history([pull('2026-01-01', game === 'zzz' ? '4' : '5',
+      { banner_type, item_id, banner_id, featured })], game).rows[0].pity.result;
+  assert.equal(result('wuwa', '1', '1404'), 'win');
+  assert.equal(result('wuwa', '1', '1404', null), 'unknown');
+  assert.equal(result('wuwa', '1', '1404', false), 'unknown');
+  assert.equal(result('zzz', '2', '1211', true), 'unknown');
+  assert.equal(result('zzz', '2', '1241', true), 'unknown');
+  assert.equal(result('zzz', '2', '1241', undefined, '02001002'), 'unknown');
+  assert.equal(result('wuwa', '999', '1404', true), 'unknown');
+  assert.equal(result('wuwa', '2', '21020015', true), null);
+  assert.equal(result('zzz', '1', '1211', false), null);
+  assert.equal(result('zzz', '102', '1991', true), 'unknown');
+  assert.equal(result('wuwa', '10', '1699', true), 'unknown');
+  assert.equal(result('hsr', '11', '1999', true), 'unknown');
+  const tied = history([true, false].map(featured => pull('2026-01-01', '5', { item_id: '1699', featured })));
+  assert.deepEqual(tied.rows.map(r => r.pity.result), ['unknown', 'unknown']);
+  assert.equal(singleModel(tied, 'wuwa').attempts, 0);
+});
+
+test('보장 직후 다시 픽뚫로 보이는 기록은 승패를 보류하고 다음 확실한 픽업에서 상태를 회복한다', () => {
+  const records = [true, true, false, false].map((featured, i) =>
+    pull('2026-01-0' + (4 - i), '5', { item_id: featured ? '1699' : '1104', featured }));
+  assert.match(history(records.slice(2)).banners[0].next, /미확인/);
+  const data = history(records);
+  assert.deepEqual(data.rows.map(r => r.pity.result), ['win', 'unknown', 'unknown', 'loss']);
+  assert.equal(singleModel(data, 'wuwa').attempts, 2);
+});
+
 test('젠존제 맞춤 변조의 픽뚫 후보는 과거 픽업·미확인 회차와 구분한다', () => {
   const hit = (day, banner_type, banner_id, item_id) => pull(day, '4', { banner_type, banner_id, item_id });
   const prior = hit('2025-01-01', '2', '2001001', '1191');

@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy import func
 from contextlib import contextmanager
 
-from src.core.gacha_catalog import attach_catalog, read_catalog_item
+from src.core.gacha_banner_history import read_banner_windows
+from src.core.gacha_catalog import attach_catalog, attach_featured, read_catalog_item
 from src.data import crud, models
 from src.data.database_coordination import DatabaseAccessUnavailable
 from src.utils.game_preset_manager import GamePresetManager
@@ -504,6 +505,8 @@ def get_dashboard_gacha_history():
         with _dashboard_db_session() as db:
             data = crud.get_dashboard_gacha_history(db)
         attach_catalog(data["accounts"])
+        games = {account["game"] for account in data["accounts"]}
+        attach_featured(data["accounts"], {game: read_banner_windows(game) for game in games})
         return JSONResponse(data, headers=headers)
     except DatabaseAccessUnavailable:
         raise
