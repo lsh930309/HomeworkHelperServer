@@ -2,7 +2,7 @@ import React from 'react';
 import { gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, summarize,
-  type GachaAccount, type GachaFilters, type GachaPeriod, type Milestone, type Pull,
+  type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
 
@@ -25,6 +25,44 @@ const grade = (label: string) => {
 function Portrait({ game, row, children }: { game: string; row: Pull; children?: React.ReactNode }) {
   const src = itemArt(game, row.item_id);
   return src ? <img key={src} className="portrait" src={src} alt="" loading="lazy" decoding="async"/> : children;
+}
+
+const tones = { early: '빠른 획득', middle: '확률 상승 구간', late: '후반 구간' };
+const outcomes = { win: '반천장 성공', loss: '픽뚫', guaranteed: '확정 획득', unknown: '픽업 판정 미확인' };
+
+function WinIcon() {
+  return <svg className="pity-win" viewBox="0 0 24 24" role="img" aria-label={outcomes.win} fill="currentColor">
+    <path d="M2 6.5 8 11l4-8 4 8 6-4.5-2.2 10h-15.6Z"/>
+    <path d="M5 18.5h14V21H5z"/>
+  </svg>;
+}
+
+function PullCount({ row }: { row: Pull }) {
+  if (!row.pity) return null;
+  const { count: pulls, minimum, tone, result } = row.pity;
+  const label = pulls === null ? '횟수 미상' : (minimum ? '최소 ' : '') + count(pulls) + '회';
+  const hint = [label, tone && tones[tone], result && outcomes[result]].filter(Boolean).join(' · ');
+  return <span className="pull-count" title={hint}>
+    <span className={'pity ' + (tone ?? 'partial')}>{label}</span>
+    {result === 'win' && <WinIcon/>}
+    {result === 'loss' && <span className="miss">{outcomes.loss}</span>}
+    {result === 'guaranteed' && <span className="guarantee">확정</span>}
+  </span>;
+}
+
+function Stack({ banner: b, active }: { banner: Banner; active: boolean }) {
+  const current = b.minimum ? b.total : b.after;
+  return <span className="bottom">
+    {current === null || !b.cap ? <span className="interval">{b.reason}</span> : <>
+      <span className="stack">
+        <span>스택 <b>{b.minimum && '최소 '}{count(current)}</b> / {b.cap}</span>
+        {!b.minimum && b.latest && <span>{b.latest.rankLabel}까지 최대 {b.cap - current}회</span>}
+      </span>
+      <progress aria-hidden="true" value={current} max={b.cap}/>
+    </>}
+    <span className="next">{b.next}</span>
+    <span className="pick">{active ? '선택 해제' : '유형 선택'}</span>
+  </span>;
 }
 
 function BannerArt({ game, row, index }: { game: string; row?: Pull; index: number }) {
@@ -158,7 +196,6 @@ function Journey({ account }: { account: GachaAccount }) {
     return { range, results, counts: summarize(results) };
   }, [rows, filters]);
   const pages = Math.ceil(results.length / pageSize);
-  const grouped = groups.map(g => ({ ...g, banners: banners.filter(b => b.group === g.key) }));
   const banner = banners.find(b => b.key === filters.pool);
   const group = groups.find(g => g.key === (banner?.group ?? filters.pool));
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
@@ -234,10 +271,9 @@ function Journey({ account }: { account: GachaAccount }) {
         </div>}
       </div>
       <div className="cards" role="group" aria-label="배너 선택" ref={cards}>
-        {grouped.flatMap(g => g.banners.map(b => {
+        {banners.map((b, index) => {
           const active = b === banner;
           const shown = b.latest ?? rows.find(row => row.pool === b.key);
-          const index = banners.indexOf(b);
           return <button key={b.key} className={'pool-card c' + index % 3}
             aria-pressed={active} data-in-group={filters.pool === b.group} onKeyDown={focusCard}
             onFocus={event => {
@@ -247,24 +283,39 @@ function Journey({ account }: { account: GachaAccount }) {
             onClick={() => update({ pool: active ? b.group : b.key })}>
             <BannerArt game={account.game} row={shown} index={index}/>
             <span className="card-name">
-              <span className="cardGroup">{g.label}</span>
+              <span className="cardGroup">{groups.find(g => g.key === b.group)?.label}</span>
               <span className="cardTitle">{b.label}</span>
             </span>
             <span className="after">
               <strong>{count(b.total)}<em>건</em></strong>
-              {shown && <span>{b.latest ? '최근 ' + b.latest.rankLabel : '최근 획득'} · {item(shown)} · <time dateTime={shown.time}>{day(shown)}</time></span>}
+              {shown && <time dateTime={shown.time}>{day(shown)}</time>}
             </span>
-            <span className="bottom">
-              <span className="interval">{b.after === null || !b.latest ? b.reason : b.latest.rankLabel + ' 이후 ' + count(b.after) + '건'}</span>
-              <span className="pick">{active ? '선택 해제' : '유형 선택'}</span>
-            </span>
+            {shown && <span className="recent">
+              <span>{b.latest ? '최근 ' + b.latest.rankLabel : '최근 획득'} · {item(shown)}</span>
+              <PullCount row={shown}/>
+            </span>}
+            <Stack banner={b} active={active}/>
           </button>;
-        }))}
+        })}
       </div>
       <div className="footnotes">
-        <span>큰 숫자는 배너별 전체 건수입니다. 하단에는 마지막 최고 등급 획득 이후의 건수나 집계할 수 없는 이유가 표시됩니다.</span>
-        <details><summary>천장 · 픽업 <b>확인 불가</b></summary>
-          <p>저장된 이력만으로는 천장 규칙과 픽업 대상, 기록의 누락 여부를 확인할 수 없습니다.</p>
+        <span className="pity-key">
+          <span className="early">{tones.early}</span>
+          <span className="middle">{tones.middle}</span>
+          <span className="late">{tones.late}</span>
+          <span><WinIcon/> {outcomes.win}</span>
+        </span>
+        <details><summary>횟수와 천장 기준</summary>
+          <p>카드의 큰 숫자는 배너별 전체 건수입니다. 획득 횟수는 직전 최고 등급 다음부터 이번 획득까지, 스택은 마지막 최고 등급 이후부터 셉니다. 앞 기록이 없으면 확인된 최소 횟수만 표시합니다.</p>
+          <p>반천장에서는 픽업과 그 외 품목이 모두 나올 수 있습니다. 픽뚫 뒤에는 다음 최고 등급이 픽업으로 확정됩니다. 왕관은 확정 보장 없이 픽업에 성공했을 때만 표시합니다.</p>
+          {account.game === 'wuwa' && <p>명조 무기는 픽뚫이 없습니다. 콜라보 기록은 같은 캠페인에서만 스택을 공유합니다.</p>}
+          {account.game === 'zzz' && <p>복각은 일반 한정과 별도로 누적하며, 회차마다 첫 S급은 선택 대상이 확정됩니다.</p>}
+          <p>저장 기록이 누락되면 실제 스택과 다를 수 있습니다. 횟수의 색은 커뮤니티 통계에서 추정한 확률 상승 시점을 참고했습니다.</p>
+          {banners.map(b => b.soft && b.late && b.cap && <p className="ranges" key={b.key}>{b.label}
+            <span className="early">1~{b.soft - 1}회</span>
+            <span className="middle">{b.soft}~{b.late - 1}회</span>
+            <span className="late">{b.late}~{b.cap}회</span>
+          </p>)}
         </details>
       </div>
       <div className="milestones">
@@ -276,6 +327,7 @@ function Journey({ account }: { account: GachaAccount }) {
           {hits.map(hit => <button className={'stop ' + theme(hit.row.pool)} key={hit.row.index}
             aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit)}>
             <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
+            <PullCount row={hit.row}/>
             <span className="stamp"><b>{item(hit.row)}</b><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
             <small>{hit.row.poolLabel}</small>
           </button>)}
@@ -283,8 +335,13 @@ function Journey({ account }: { account: GachaAccount }) {
         {selected && <div className="detail">
           <Portrait game={account.game} row={selected.row}/>
           <div role="status">
-            <b>{selected.previous && day(selected.previous) + ' 획득 직후부터 '}
-              {stamp(selected.row.time)} · {item(selected.row)}</b>
+            <div className="detail-hit">
+              <b>{item(selected.row)}</b><PullCount row={selected.row}/>
+              {selected.row.pity?.tone && tones[selected.row.pity.tone]}
+              {selected.row.pity?.result === 'win' && outcomes.win}
+              {selected.row.pity?.result === 'unknown' && outcomes.unknown}
+            </div>
+            <p>{selected.previous && stamp(selected.previous.time) + ' 획득 직후부터 '}{stamp(selected.row.time)}</p>
             <p>{selected.row.poolLabel} · {selected.segment
               ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
                 .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
@@ -312,10 +369,12 @@ function Journey({ account }: { account: GachaAccount }) {
         </label>
         <select aria-label="배너 유형" value={filters.pool} onChange={e => update({ pool: e.target.value })}>
           <option value="">전체 배너 · {count(rows.length)}건</option>
-          {grouped.map(g => <optgroup key={g.key} label={g.label}>
-            <option value={g.key}>{g.label} 전체 · {count(g.total)}건</option>
-            {g.banners.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
-          </optgroup>)}
+          <optgroup label="배너별">
+            {banners.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
+          </optgroup>
+          <optgroup label="분류별">
+            {groups.map(g => <option key={g.key} value={g.key}>{g.label} 전체 · {count(g.total)}건</option>)}
+          </optgroup>
         </select>
         <select aria-label="등급" value={filters.rank} onChange={e => update({ rank: e.target.value })}>
           <option value="">전체 등급</option>
@@ -334,13 +393,15 @@ function Journey({ account }: { account: GachaAccount }) {
         <tbody>{results.slice(page * pageSize, (page + 1) * pageSize).map(r =>
           <tr key={r.index} tabIndex={-1} id={'gacha-row-' + r.index}>
             <td className={'piece ' + grade(r.rankLabel)}>
-              <span><Portrait game={account.game} row={r}><i aria-hidden="true"/></Portrait>{item(r)}</span>
+              <span><Portrait game={account.game} row={r}><i aria-hidden="true"/></Portrait>
+                <span className="piece-name">{item(r)}<PullCount row={r}/></span>
+              </span>
             </td>
             <td className={'badge ' + grade(r.rankLabel)}>{r.rankLabel}</td>
             <td className={'banner ' + theme(r.pool)}>{r.poolLabel}</td>
             <td className="id">{r.item_id ?? '—'}</td>
             <td><time dateTime={r.time}>{stamp(r.time)}</time></td>
-            <td className="seq">{r.position ? '원본 ' + r.position + ' / ' + r.batchSize
+            <td className="seq">{r.position ? '획득 ' + r.position + ' / ' + r.batchSize
               : r.batchSize > 1 ? '동시각 ' + r.batchSize + '건' : '—'}</td>
           </tr>)}</tbody>
       </table> : <p className="blank">조건에 맞는 기록이 없습니다. 기간이나 검색 조건을 변경해 보세요.</p>}

@@ -785,46 +785,72 @@ def _gacha_instant(record: dict) -> str:
         raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
 
 
+def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bool]:
+    """같은 시각의 순번이 모두 확인될 때만 최신순으로 나열한다."""
+    if len(batch) == 1:
+        return batch, False
+    if game == "wuwa":
+        by_group = {r["group"]: r for r in batch if r["is_sorted"]}
+        if len(batch) == 10 and by_group.keys() == set(range(1, 11)):
+            return [by_group[i] for i in range(10, 0, -1)], True
+    else:
+        # 기록 ID는 숫자 문자열이다. 선행 0만 다른 ID나 수동 입력이 섞이면 순서를 단정하지 않는다.
+        by_id = {r["record_id"].lstrip("0"): r for r in batch if not r.get("manual")}
+        if "" not in by_id and len(by_id) == len(batch):
+            newest = sorted(by_id, key=lambda value: (len(value), value), reverse=True)
+            return [by_id[value] for value in newest], True
+    return batch, False
+
+
 def get_dashboard_gacha_history(db: Session) -> dict:
     """저장 이력과 현재 수집 대상을 합쳐 대시보드 표시용 필드만 반환한다."""
     targets = {
         (game, target["server"], target["uid"])
         for game, target in get_gacha_history_targets(db).items()
     }
-    grouped = {owner: [] for owner in targets}
+    grouped = {owner: {} for owner in targets}
     history = models.GachaHistory
-    # 명조는 같은 배너·시각의 원본 순번을 먼저 맞춘 뒤 안정 정렬로 유지한다.
+    # 순번이 불확실한 명조 묶음은 저장된 위치 순서를 유지한다.
     rows = db.query(history.game, history.server, history.uid, history.record).order_by(
         history.game, history.server, history.uid, history.source_key, history.position,
     )
     for game, server, uid, record in rows:
         instant = datetime.fromisoformat(_gacha_instant(record))
-        grouped.setdefault((game, server, uid), []).append((instant, record))
+        # 명조는 배너 유형별로 순번을 매기고, 호요버스는 계정 안에서 기록 ID를 구분한다.
+        batch_key = instant, record["banner_type"] if game == "wuwa" else ""
+        batches = grouped.setdefault((game, server, uid), {})
+        batches.setdefault(batch_key, []).append(record)
 
     accounts = []
     labels = {}
-    for owner, pulls in sorted(grouped.items()):
+    for owner, batches in sorted(grouped.items()):
         game, server, uid = owner
         masked = "••••" + (uid[-4:] if len(uid) > 4 and uid.isdecimal() else "")
         key = game, server, masked
         labels[key] = labels.get(key, 0) + 1
         if labels[key] > 1:
             masked += f" ({labels[key]})"
-        pulls.sort(key=lambda pull: pull[0], reverse=True)
+        records = []
+        for (instant, _), batch in sorted(batches.items(), key=lambda item: item[0][0], reverse=True):
+            ordered, known = _dashboard_gacha_batch(game, batch)
+            local_time = instant.astimezone().isoformat()
+            for record in ordered:
+                records.append({
+                    "time": local_time,
+                    "banner_scheme": "rng.moe" if "timestamp_ms" in record else "game",
+                    "banner_type": record["banner_type"],
+                    "banner_id": record.get("banner_id"),
+                    "item_id": record["item_id"],
+                    "name": record.get("name"),
+                    "rank": record.get("rank"),
+                    **({"order_known": True} if known else {}),
+                })
         accounts.append({
             "game": game,
             "server": server,
             "uid_masked": masked,
             "collection_enabled": owner in targets,
-            "records": [{
-                "time": instant.astimezone().isoformat(),
-                "banner_scheme": "rng.moe" if "timestamp_ms" in record else "game",
-                "banner_type": record["banner_type"],
-                "banner_id": record.get("banner_id"),
-                "item_id": record["item_id"],
-                "name": record.get("name"),
-                "rank": record.get("rank"),
-            } for instant, record in pulls],
+            "records": records,
         })
     return {"accounts": accounts}
 

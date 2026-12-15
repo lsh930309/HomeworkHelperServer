@@ -42,8 +42,8 @@ test('배너별 최근 최고 등급과 두 획득 사이의 건수는 같은 �
   assert.equal(milestones.find(m => m.row === rows[4]).segment, null);
 });
 
-test('같은 시각의 반복 품목과 원본 순번을 보존해 다음 페이지의 올바른 획득으로 이동한다', () => {
-  const batch = Array.from({ length: 10 }, () => pull('2026-03-03', '3'));
+test('최신순으로 제공된 10연의 실제 획득 순번을 표시하고 다음 페이지의 올바른 획득으로 이동한다', () => {
+  const batch = Array.from({ length: 10 }, () => pull('2026-03-03', '3', { order_known: true }));
   const { rows, banners, milestones } = history([
     ...batch,
     pull('2026-03-03', '4', { banner_type: '2' }),
@@ -52,7 +52,7 @@ test('같은 시각의 반복 품목과 원본 순번을 보존해 다음 페이
   const [hit] = milestones;
   const selected = filterHistory(rows, { ...all, pool: hit.row.pool });
   assert.equal(selected.length, 11);
-  assert.deepEqual(selected.slice(0, 10).map(r => r.position), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(selected.slice(0, 10).map(r => r.position), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
   assert.ok(selected.slice(0, 10).every(r => r.batchSize === 10));
   assert.equal(hit.offset, 10);
   assert.equal(selected[hit.offset], rows[11]);
@@ -64,6 +64,8 @@ test('최고 등급이 동시각 묶음에 있거나 등급을 알 수 없으면
   const tied = history([...batch, pull('2026-02-25', '5')]);
   assert.equal(tied.banners[0].after, null);
   assert.equal(tied.milestones[0].segment, null);
+  assert.equal(tied.milestones[0].row.pity.count, null);
+  assert.ok(tied.rows.every(r => r.position === null));
   const unknown = history([
     pull('2026-02-28', null), pull('2026-02-27', '5'),
     pull('2026-02-26', null), pull('2026-02-25', '5'),
@@ -135,6 +137,8 @@ test('원래 배너로만 분류하고 같은 분류의 복각·콜라보·상�
     assert.deepEqual(groups, expected.map(([key, label, items]) => ({ key, label, total: items.length })), game);
     assert.equal(banners.length, types.length);
     if (game === 'wuwa') {
+      assert.deepEqual(banners.slice(0, 6).map(b => b.key),
+        ['game:1', 'game:2', 'game:12', 'game:13', 'game:3', 'game:4']);
       assert.deepEqual(['7', '8', '9'].map(type => banners.find(b => b.key === 'game:' + type).label),
         ['감사 이벤트 선택권', '새 여정 공명자', '새 여정 무기']);
     }
@@ -149,6 +153,67 @@ test('원래 배너로만 분류하고 같은 분류의 복각·콜라보·상�
     }
     assert.deepEqual(filterHistory(rows, all), rows);
   }
+});
+
+test('젠존제 맞춤 변조의 픽뚫 후보는 과거 픽업·미확인 회차와 구분하고 복각 첫 S급에 승리를 붙이지 않는다', () => {
+  const hit = (day, banner_type, banner_id, item_id) => pull(day, '4', { banner_type, banner_id, item_id });
+  const prior = hit('2025-01-01', '2', '2001001', '1191');
+  const outcome = id => history([hit('2026-01-02', '2', id, '1241'), prior], 'zzz').rows[0].pity.result;
+  assert.equal(outcome('2001002'), 'win');
+  assert.equal(outcome('2001061'), 'loss');
+  assert.equal(outcome(null), 'unknown');
+  const { rows } = history([
+    hit('2026-04-01', '102', '2002004', '1481'),
+    hit('2026-01-01', '102', '2002001', '1401'),
+  ], 'zzz');
+  assert.ok(rows.every(r => r.pity.result !== 'win'));
+});
+
+test('젠존제 복각은 회차 첫 보장 소진 뒤에만 같은 회차의 일반 보장을 표시한다', () => {
+  for (const [banner_type, banner_id, pickup, miss, odds] of [
+    ['102', '2002001', '1401', '1211', '50/50'],
+    ['103', '3002001', '14140', '14121', '75/25'],
+  ]) {
+    const records = [pickup, miss, pickup].map((item_id, i) =>
+      pull('2026-01-0' + (3 - i), '4', { banner_type, banner_id, item_id }));
+    const first = history(records.slice(2), 'zzz');
+    assert.notEqual(first.rows[0].pity.result, 'win');
+    assert.ok(first.banners[0].next.includes(odds));
+    const newPhase = pull('2026-04-01', '3', { banner_type, banner_id: banner_id.slice(0, -1) + '4' });
+    assert.match(history([newPhase, ...records], 'zzz').banners[0].next, /첫 S급/);
+    assert.match(history(records.slice(1), 'zzz').banners[0].next, /픽업 확정/);
+    const guaranteed = history(records, 'zzz');
+    assert.equal(guaranteed.rows[0].pity.result, 'guaranteed');
+    assert.ok(guaranteed.banners[0].next.includes(odds));
+  }
+});
+
+test('스타레일은 캐릭터·광추의 상시와 한정 판정을 확인한 항목에만 적용한다', () => {
+  for (const [banner_type, featured, standard] of [
+    ['11', '1308', '1104'], ['12', '23001', '23002'],
+  ]) {
+    const records = ['99999999', featured, featured, standard, featured].map((item_id, i) =>
+      pull('2026-02-0' + (5 - i), '5', { banner_type, item_id }));
+    const { rows, banners } = history(records, 'hsr');
+    assert.deepEqual(rows.slice(0, 4).map(r => r.pity.result), ['unknown', 'win', 'guaranteed', 'loss']);
+    assert.match(banners[0].next, /보장 미상/);
+    assert.doesNotMatch(banners[0].next, /반천장|픽업 확정/);
+    assert.match(history(records.slice(3), 'hsr').banners[0].next, /픽업 확정/);
+  }
+});
+
+test('스타레일 초보자 워프는 조기 5성으로 보장만 소진하고 50회에 종료한다', () => {
+  const records = Array.from({ length: 50 }, (_, i) =>
+    pull('2026-01-01', i === 45 ? '5' : '3', {
+      banner_type: '2', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+    }));
+  const card = n => history(records.slice(-n), 'hsr').banners[0];
+  assert.equal(card(4).cap, 50);
+  const ongoing = card(40);
+  assert.doesNotMatch(ongoing.reason, /종료/);
+  assert.match(ongoing.reason, /첫 5성 보장 사용/);
+  assert.match(ongoing.next, /추가 보장 없음/);
+  assert.match(card(50).reason, /종료/);
 });
 
 test('젠존제 백업은 확인된 여섯 유형에서만 등급을 해석하고 미확인 코드는 기타에 보존한다', () => {
@@ -173,7 +238,7 @@ test('젠존제 백업은 확인된 여섯 유형에서만 등급을 해석하�
   }
 });
 
-test('같은 분류의 다른 출처와 복각을 건너뛰어 원래 배너의 획득 간격과 위치를 보존한다', () => {
+test('젠존제는 같은 일반 채널의 출처가 바뀌어도 스택을 이어가고 복각은 따로 센다', () => {
   const backup = { banner_scheme: 'rng.moe', banner_type: '2001' };
   const { rows, milestones, banners } = history([
     pull('2026-05-06', '3', backup),
@@ -184,10 +249,76 @@ test('같은 분류의 다른 출처와 복각을 건너뛰어 원래 배너의 
     pull('2026-05-01', '4', backup),
   ], 'zzz');
   const hit = milestones.find(m => m.row === rows[2]);
+  assert.equal(banners.length, 2);
+  assert.equal(rows[1].pool, rows[2].pool);
+  assert.notEqual(rows[1].pool, rows[3].pool);
+  assert.equal(rows[1].pity.count, 1);
+  assert.equal(rows[2].pity.count, 2);
+  assert.equal(rows[3].pity.minimum, true);
   assert.deepEqual(hit.segment, [rows[2], rows[4]]);
   assert.equal(hit.previous, rows[5]);
   assert.equal(banners.find(b => b.key === hit.row.pool).after, 1);
   assert.equal(filterHistory(rows, { ...all, pool: hit.row.pool })[hit.offset], rows[2]);
   const filters = { period: 'month', pool: 'character', rank: 'S급', search: '여울' };
   assert.deepEqual(filterHistory(rows, filters, '2026-05-04'), [rows[2], rows[3], rows[5]]);
+});
+
+test('10연 안의 두 최고 등급은 서로 다른 간격으로 표시하고 검색 후에도 판정을 유지한다', () => {
+  const batch = Array.from({ length: 10 }, (_, i) => pull('2026-04-10', [2, 8].includes(i) ? '5' : '3', {
+    order_known: true, item_id: i === 2 ? '1603' : i === 8 ? '1104' : '007',
+  }));
+  const older = pull('2026-03-01', '5', { item_id: '1404' });
+  const { rows, banners } = history([...batch, older]);
+  assert.equal(banners[0].after, 2);
+  assert.deepEqual([rows[2], rows[8], rows[10]].map(r => [r.pity.count, r.pity.minimum]), [
+    [6, false], [2, false], [1, true],
+  ]);
+  assert.equal(rows[8].pity.result, 'loss');
+  assert.equal(rows[2].pity.result, 'guaranteed');
+  assert.equal(rows[10].pity.tone, null);
+  assert.notEqual(rows[10].pity.result, 'win');
+  const [hit] = filterHistory(rows, { ...all, rank: '5성', period: '7d', search: '1603' }, '2026-04-11');
+  assert.equal(hit.pity.count, 6);
+  assert.equal(hit.pity.result, 'guaranteed');
+});
+
+test('최고 등급 획득 간격 색은 게임별 확률 상승과 후반 경계에서 전환한다', () => {
+  for (const [game, banner_type, cap, orange, red] of [
+    ['wuwa', '1', 80, 66, 71], ['wuwa', '2', 80, 66, 71],
+    ['zzz', '2', 90, 74, 79], ['zzz', '3', 80, 65, 70],
+    ['hsr', '11', 90, 74, 79], ['hsr', '12', 80, 66, 71],
+  ]) {
+    const top = game === 'zzz' ? '4' : '5';
+    for (const [distance, tone] of [
+      [1, 'early'], [orange - 1, 'early'], [orange, 'middle'],
+      [red - 1, 'middle'], [red, 'late'], [cap, 'late'],
+    ]) {
+      const records = Array.from({ length: distance + 1 }, (_, i) =>
+        pull('2026-01-01', i === 0 || i === distance ? top : '3', {
+          banner_type, time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+        }));
+      const { rows, banners } = history(records, game);
+      assert.equal(banners[0].cap, cap);
+      assert.equal(rows[0].pity.count, distance);
+      assert.equal(rows[0].pity.tone, tone, [game, banner_type, distance].join('/'));
+    }
+  }
+});
+
+test('픽뚫 직후만 보장하며 명조 무기와 상시에는 반천장 승리를 표시하지 않는다', () => {
+  for (const [game, banner_type, featured, standard] of [
+    ['wuwa', '1', '1404', '1104'], ['zzz', '2', '1191', '1211'], ['zzz', '3', '14119', '14110'],
+  ]) {
+    const records = [featured, featured, standard, featured].map((item_id, i) =>
+      pull('2026-04-0' + (4 - i), game === 'zzz' ? '4' : '5', { item_id, banner_type }));
+    const { rows, banners } = history(records, game);
+    assert.deepEqual(rows.slice(0, 3).map(r => r.pity.result), ['win', 'guaranteed', 'loss']);
+    assert.match(history(records.slice(2), game).banners[0].next, /확정/);
+    assert.match(banners[0].next, /반천장/);
+  }
+  for (const banner_type of ['2', '3', '4', '13']) {
+    const { rows } = history(['2026-04-02', '2026-04-01'].map(day =>
+      pull(day, '5', { item_id: '21050076', banner_type })));
+    assert.ok(rows.every(r => r.pity.result !== 'win'));
+  }
 });

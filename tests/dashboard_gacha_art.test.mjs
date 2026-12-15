@@ -120,7 +120,7 @@ test('무기·미등록·잘못된 ID 및 다른 게임에는 명조 공명자 �
   assert.deepEqual(withItemNames(other).records.map(r => r.name), ['원래 이름', null]);
 });
 
-test('첫 화면은 모든 카드를 분류 순서대로 유지하고 타임라인과 내역은 첫 분류의 전체 기간을 보여 준다', t => {
+test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이며 첫 분류의 전체 기간을 보여 준다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
   const html = render([account('zzz', [
     pull('1191', { rank: '4', name: '상시 전용' }),
@@ -129,17 +129,20 @@ test('첫 화면은 모든 카드를 분류 순서대로 유지하고 타임라�
     pull('1091', { banner_type: '2', rank: '4', time: '2020-01-01T00:00:00Z' }),
     pull(missing, { banner_scheme: 'rng.moe', banner_type: '12001', name: '미등록', time: '2019-12-31T00:00:00Z' }),
   ]), account('zzz', [pull('1011', { name: '다른 계정' })])]);
-  assert.doesNotMatch(html, /pool-groups/);
+  assert.doesNotMatch(html, /pool-groups|rng\.moe/);
   assert.equal(html.match(/role="group" aria-label="배너 선택"/g).length, 1);
   assert.match(html, /class="pool-scope"[^>]*>캐릭터 전체 · 3건/);
   assert.match(html, /이전 배너/);
   assert.match(html, /다음 배너/);
   assert.match(html, /aria-pressed="true">전체 기간/);
   const cards = cardsIn(html);
-  assert.deepEqual(cards.map(c => c.match(/class="cardGroup">([^<]+)/)[1]), ['캐릭터', '캐릭터', '무기', '상시']);
-  assert.deepEqual(cards.map(c => c.includes('data-in-group="true"')), [true, true, false, false]);
+  const titles = ['한정 캐릭터 배너', '한정 무기 배너', '복각 캐릭터 배너', '상시 채널'];
+  assert.deepEqual(cards.map(c => c.match(/class="cardTitle">([^<]+)/)[1]), titles);
+  const choices = html.match(/<optgroup label="배너별">(.*?)<\/optgroup>/s)[1];
+  assert.deepEqual([...choices.matchAll(/<option [^>]*>([^<]+)/g)].map(m => m[1]), titles);
+  assert.deepEqual(cards.map(c => c.includes('data-in-group="true"')), [true, false, true, false]);
   assert.ok(cards.every(c => c.includes('aria-pressed="false"') && c.includes('class="cardTitle"')));
-  assert.ok(cards[2].includes('무기 전용') && cards[3].includes('상시 전용'));
+  assert.ok(cards[1].includes('무기 전용') && cards[3].includes('상시 전용'));
   assert.ok(cards.some(c => c.includes('미야비') && c.includes(itemArt('zzz', '1091', 'hero'))));
   assert.ok(cards.some(c => c.includes('미등록') && c.includes('<svg') && !c.includes('<img')));
   assert.ok(html.includes(gameLogo('zzz')));
@@ -162,7 +165,8 @@ test('기타만 있는 계정은 미확인 코드를 그대로 표시하고 최�
   assert.match(html, /class="pool-scope"[^>]*>기타 전체 · 2건/);
   const [card] = cardsIn(html);
   assert.ok(card.includes('최근 획득 · 리나') && card.includes(itemArt('zzz', '1211')));
-  assert.match(html, /rng\.moe 등급 4/);
+  assert.match(html, /등급 4/);
+  assert.doesNotMatch(html, /rng\.moe/);
   assert.doesNotMatch(html, /<button class="stop /);
 });
 
@@ -181,7 +185,25 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
   const tied = cards.find(c => c.includes('엘렌'));
   assert.equal(total(normal), '2건');
   assert.equal(total(tied), '3건');
-  assert.match(normal, /class="interval"[^>]*>[^<]*이후 1건/);
+  assert.match(normal.replace(/<[^>]*>/g, ''), /스택 1 \/ 90.*S급까지 최대 89회/);
   assert.match(tied, /class="interval"[^>]*>[^<]*동시각 획득 순서 미확인/);
-  assert.doesNotMatch(tied, /이후 \d+건/);
+  assert.doesNotMatch(tied, /최대 \d+회/);
+});
+
+test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {
+  const html = render([account('wuwa', ['1404', '1603', '1104', '1404'].map((id, i) =>
+    pull(id, { rank: '5', time: '2026-01-0' + (4 - i) + 'T00:00:00Z' })))]);
+  const [card] = cardsIn(html);
+  assert.match(card, /class="pity early">1회/);
+  assert.match(card, /aria-label="반천장 성공"/);
+  const stops = [...html.matchAll(/<button class="stop .*?<\/button>/gs)].map(m => m[0]);
+  const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
+  for (const area of [stops.join(''), table]) {
+    assert.equal(area.match(/class="pity early">1회/g).length, 3);
+    assert.equal(area.match(/aria-label="반천장 성공"/g).length, 1);
+    assert.match(area, /최소 1회/);
+  }
+  assert.match(stops[0], /aria-label="반천장 성공"/);
+  assert.match(stops[1], /확정/);
+  assert.match(stops[2], /픽뚫/);
 });

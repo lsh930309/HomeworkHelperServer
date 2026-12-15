@@ -7,7 +7,7 @@ from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from test_gacha_history import rng_backup, rng_signal
-from test_gacha_history_storage import ITEMS, PATH, WUWA, ZZZ, client, pulls, save, signals
+from test_gacha_history_storage import ITEMS, PATH, WUWA, ZZZ, client, pulls, records, save, signals
 
 
 DASHBOARD = "/api/dashboard/gacha-history"
@@ -47,6 +47,48 @@ def test_saved_pulls_appear_once_in_acquisition_order(dashboard):
         "time": latest, "item_id": "007", "name": None, "rank": None,
         "banner_scheme": "game", "banner_type": "2", "banner_id": None,
     }]
+
+
+def test_wuwa_orders_only_proven_ten_pull_without_changing_archive(dashboard):
+    data = pulls()
+    for i, row in enumerate(data["pulls"], 1):
+        row.update(group=i, isSorted=True)
+    # 같은 시각, 다른 유형의 순번이 불완전해도 첫 배너의 순서는 판정할 수 있다.
+    other = [dict(r, cardPoolType=2) for r in data["pulls"]]
+    other[0]["group"] = 2
+    data["pulls"].extend(other)
+    save(dashboard, WUWA, data, 20)
+    original = records(dashboard, WUWA)
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    known = [r for r in account["records"] if r["banner_type"] == "1"]
+    unknown = [r for r in account["records"] if r["banner_type"] == "2"]
+    assert [r["item_id"] for r in known] == list(map(str, reversed(ITEMS)))
+    assert all(r["order_known"] is True for r in known)
+    assert [r["item_id"] for r in unknown] == list(map(str, ITEMS))
+    assert all("order_known" not in r for r in unknown)
+    assert records(dashboard, WUWA) == original
+
+
+def test_hoyo_orders_ties_by_numeric_id_without_returning_ids(dashboard):
+    ids = ["99999999999999999", "100000000000000001", "100000000000000000"]
+    data = signals(*ids)
+    for row, item in zip(data["list"], ["7", "9", "8"]):
+        row["item_id"] = item
+    save(dashboard, ZZZ, data, 3)
+    response = dashboard.get(DASHBOARD)
+    assert all(record_id not in response.text for record_id in ids)
+    account, = response.json()["accounts"]
+    assert [r["item_id"] for r in account["records"]] == ["9", "8", "7"]
+    assert all(r["order_known"] is True for r in account["records"])
+
+
+@pytest.mark.parametrize(("second_id", "manual"), [("009", False), ("10", True), ("0", False)])
+def test_hoyo_unreliable_ties_are_not_proof_of_order(dashboard, second_id, manual):
+    data = rng_backup(rng_signal(uid="9"), rng_signal(uid=second_id, manual=manual))
+    save(dashboard, {**ZZZ, "uid": "123"}, data, 2)
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    assert len(account["records"]) == 2
+    assert all("order_known" not in r for r in account["records"])
 
 
 def test_first_read_does_not_create_settings_or_write_history(dashboard):

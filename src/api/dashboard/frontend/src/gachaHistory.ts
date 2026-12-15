@@ -1,5 +1,6 @@
 export type GachaRecord = {
   time: string;
+  order_known?: true;
   banner_scheme: 'game' | 'rng.moe';
   banner_type: string;
   banner_id: string | null;
@@ -19,6 +20,12 @@ export type GachaPeriod = '7d' | '30d' | 'month' | 'all';
 export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; search: string };
 
 export type NamedRecord = GachaRecord & { originalName?: string | null };
+type Pity = {
+  count: number | null;
+  minimum: boolean;
+  tone: 'early' | 'middle' | 'late' | null;
+  result: 'win' | 'loss' | 'guaranteed' | 'unknown' | null;
+};
 export type Pull = NamedRecord & {
   index: number;
   group: string;
@@ -28,6 +35,7 @@ export type Pull = NamedRecord & {
   top: boolean;
   position: number | null;
   batchSize: number;
+  pity: Pity | null;
 };
 export type Banner = {
   key: string;
@@ -36,6 +44,11 @@ export type Banner = {
   total: number;
   latest: Pull | null;
   after: number | null;
+  cap: number | null;
+  minimum: boolean;
+  next: string;
+  soft: number | null;
+  late: number | null;
   reason: string;
 };
 export type Milestone = {
@@ -54,51 +67,110 @@ const groupNames = {
   character: '캐릭터', weapon: '무기', standard: '상시', bangboo: '방부', beginner: '초보자', ticket: '선택권', other: '기타',
 };
 
-// 분류는 획득 품목이 아닌 배너 기준이다. 같은 분류 안에서도 원래 코드 체계와 유형을 구분한다.
-type BannerType = [group: keyof typeof groupNames, label: string];
+// 선언 순서가 카드와 선택 목록의 순서다. 같은 분류에서도 서로 다른 유형은 독립 스택이다.
+type BannerType = [group: keyof typeof groupNames, label: string, cap: number, pickup?: 50 | 75 | 100];
 const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
   wuwa: {
-    'game:1': ['character', '공명자 이벤트'],
-    'game:2': ['weapon', '무기 이벤트'],
-    'game:3': ['standard', '상시 공명자'],
-    'game:4': ['standard', '상시 무기'],
-    'game:5': ['beginner', '초보자'],
-    'game:6': ['beginner', '초보자 선택'],
-    'game:7': ['ticket', '감사 이벤트 선택권'],
-    'game:8': ['character', '새 여정 공명자'],
-    'game:9': ['weapon', '새 여정 무기'],
-    'game:10': ['character', '콜라보 공명자'],
-    'game:11': ['weapon', '콜라보 무기'],
-    'game:12': ['character', '복각 공명자'],
-    'game:13': ['weapon', '복각 무기'],
+    'game:1': ['character', '한정 캐릭터 배너', 80, 50],
+    'game:2': ['weapon', '한정 무기 배너', 80, 100],
+    'game:12': ['character', '복각 캐릭터 배너', 80, 50],
+    'game:13': ['weapon', '복각 무기 배너', 80, 100],
+    'game:3': ['standard', '상시 공명자', 80],
+    'game:4': ['standard', '상시 무기', 80, 100],
+    'game:10': ['character', '콜라보 공명자', 80, 50],
+    'game:11': ['weapon', '콜라보 무기', 80, 100],
+    'game:8': ['character', '새 여정 공명자', 80, 50],
+    'game:9': ['weapon', '새 여정 무기', 80, 100],
+    'game:5': ['beginner', '초보자', 50],
+    'game:6': ['beginner', '초보자 선택', 80, 100],
+    'game:7': ['ticket', '감사 이벤트 선택권', 1],
   },
   zzz: {
-    'game:1': ['standard', '상시 채널'],
-    'game:2': ['character', '독점 채널'],
-    'game:3': ['weapon', 'W-엔진 채널'],
-    'game:5': ['bangboo', '방부 채널'],
-    'game:102': ['character', '복각 에이전트'],
-    'game:103': ['weapon', '복각 W-엔진'],
-    'rng.moe:1001': ['standard', '상시 채널 (rng.moe)'],
-    'rng.moe:2001': ['character', '독점 채널 (rng.moe)'],
-    'rng.moe:3001': ['weapon', 'W-엔진 채널 (rng.moe)'],
-    'rng.moe:5001': ['bangboo', '방부 채널 (rng.moe)'],
-    'rng.moe:12001': ['character', '독점 재개봉 (rng.moe)'],
-    'rng.moe:13001': ['weapon', 'W-엔진의 메아리 (rng.moe)'],
+    'game:2': ['character', '한정 캐릭터 배너', 90, 50],
+    'game:3': ['weapon', '한정 무기 배너', 80, 75],
+    'game:102': ['character', '복각 캐릭터 배너', 90, 50],
+    'game:103': ['weapon', '복각 무기 배너', 80, 75],
+    'game:1': ['standard', '상시 채널', 90],
+    'game:5': ['bangboo', '방부 채널', 80, 100],
   },
   hsr: {
-    'game:1': ['standard', '상시 워프'],
-    'game:2': ['beginner', '초보자 워프'],
-    'game:11': ['character', '캐릭터 이벤트'],
-    'game:12': ['weapon', '광추 이벤트'],
-    'game:21': ['character', '콜라보 캐릭터'],
-    'game:22': ['weapon', '콜라보 광추'],
+    'game:11': ['character', '한정 캐릭터 배너', 90, 50],
+    'game:12': ['weapon', '한정 무기 배너', 80, 75],
+    'game:1': ['standard', '상시 워프', 90],
+    'game:21': ['character', '콜라보 캐릭터', 90, 50],
+    'game:22': ['weapon', '콜라보 광추', 80, 75],
+    'game:2': ['beginner', '초보자 워프', 50],
   },
+};
+const zzzBackup: Record<string, string> = {
+  1001: 'game:1', 2001: 'game:2', 3001: 'game:3', 5001: 'game:5', 12001: 'game:102', 13001: 'game:103',
 };
 
 // 젠레스 존 제로는 SignalSearch.from_chronicle_data의 등급 코드를 사용한다.
 const stars: Record<string, string> = { 5: '5성', 4: '4성', 3: '3성' };
 const signals: Record<string, string> = { 4: 'S급', 3: 'A급', 2: 'B급' };
+
+// 명조 Encore.moe·WuWa Tracker, 젠존제 Starward·공개 배너표의 5성/S급 ID만 대조한다.
+// 상시, 맞춤 변조, 한정 대상은 구분하며 미등록 품목을 자동으로 픽업 성공으로 처리하지 않는다.
+const standardResonators = new Set(['1104', '1203', '1301', '1405', '1503']);
+const eventResonators = new Set([
+  '1105', '1107', '1108', '1109', '1110', '1205', '1206', '1207', '1208', '1209', '1210', '1211', '1212',
+  '1302', '1304', '1305', '1306', '1307', '1308', '1311', '1312', '1404', '1407', '1409', '1410', '1411',
+  '1412', '1413', '1505', '1506', '1507', '1508', '1509', '1510', '1511', '1512', '1603', '1606', '1607', '1608', '1610',
+]);
+const standardAgents = new Set(['1021', '1041', '1101', '1141', '1181', '1211']);
+const customAgents = new Set(['1071', '1221', '1241']);
+const eventAgents = new Set([
+  '1051', '1091', '1161', '1171', '1191', '1201', '1251', '1261', '1291', '1301', '1311', '1321', '1331',
+  '1341', '1361', '1371', '1381', '1391', '1401', '1411', '1431', '1451', '1461', '1471', '1481', '1491',
+  '1501', '1511', '1521', '1531', '1541', '1551', '1561', '1571', '1581', '1591', '1601', '1611', '1621',
+  '1631', '1641', '1651', '1661',
+]);
+// 스타레일은 일반 이벤트의 기본 상시 목록과 확인한 한정 품목만 쓴다. 맞춤 후보와 콜라보는 제외한다.
+const standardCharacters = new Set(['1003', '1004', '1101', '1104', '1107', '1209', '1211']);
+const standardCones = new Set(['23000', '23002', '23003', '23004', '23005', '23012', '23013']);
+const eventCharacters = new Set(['1005', '1308', '1310']);
+
+function featured(game: GachaAccount['game'], row: Pull): boolean | null {
+  const { item_id: id, banner_id: banner, group } = row;
+  if (!id) return null;
+  if (game === 'hsr') {
+    if (row.pool === 'game:11') return standardCharacters.has(id) ? false : eventCharacters.has(id) ? true : null;
+    if (row.pool === 'game:12') return standardCones.has(id) ? false : id === '23001' ? true : null;
+    return null;
+  }
+  if (game === 'wuwa') {
+    if (standardResonators.has(id)) return false;
+    return eventResonators.has(id) ? true : null;
+  }
+  // 전용 W-엔진 14xxx와 에이전트 xxx1은 픽업/상시 구분이 같다.
+  const agent = group === 'weapon' && /^14\d{3}$/.test(id) ? id.slice(2) + '1' : id;
+  if (group === 'weapon' && agent === id) return null;
+  if (standardAgents.has(agent)) return false;
+  if (customAgents.has(agent)) {
+    // 3.1 맞춤 변조 이전의 실제 픽업과, 이후 해당 대상이 픽업이 아니었던 회차를 분리한다.
+    const phase = Number(banner) - (group === 'weapon' ? 3001000 : 2001000);
+    return phase >= 1 && phase <= 73 ? phase < 61 : null;
+  }
+  return eventAgents.has(agent) ? true : null;
+}
+
+function sameRerun(row: Pull, previous: Pull | null) {
+  return !!row.banner_id && row.banner_id === previous?.banner_id;
+}
+
+function resultFor(game: GachaAccount['game'], row: Pull, previous: Pull | null,
+                   pickup: BannerType[3], rerun: boolean): Pity['result'] {
+  if (!pickup || pickup === 100) return null;
+  const target = featured(game, row);
+  if (target === null) return 'unknown';
+  if (!target) return 'loss';
+  if (!previous) return 'unknown';
+  // 재개봉·메아리의 회차 첫 S급은 특별 보장이다. 회차 경계가 불명확하면 승리를 붙이지 않는다.
+  if (rerun && !sameRerun(row, previous)) return 'unknown';
+  const prior = featured(game, previous);
+  return prior === null ? 'unknown' : prior ? 'win' : 'guaranteed';
+}
 
 export function buildHistory(account: GachaAccount) {
   const { game, records } = account;
@@ -106,22 +178,23 @@ export function buildHistory(account: GachaAccount) {
   const pools = new Map<string, { group: string; label: string; knownRanks: boolean; pulls: Pull[] }>();
   const rows = records.map((record, index) => {
     const { banner_scheme, banner_type, rank } = record;
-    const pool = `${banner_scheme}:${banner_type}`;
+    const backup = banner_scheme === 'rng.moe';
+    const pool = !backup ? `game:${banner_type}`
+      : (game === 'zzz' && zzzBackup[banner_type]) || `backup:${banner_type}`;
     let banner = pools.get(pool);
     if (!banner) {
       const type = bannerTypes[game][pool];
-      const backup = banner_scheme === 'rng.moe';
-      const [group, label] = type ?? ['other', backup ? `rng.moe 유형 ${banner_type}` : `유형 ${banner_type}`];
+      const [group, label] = type ?? ['other', backup ? `백업 유형 ${banner_type}` : `유형 ${banner_type}`];
       banner = { group, label, knownRanks: !backup || !!type, pulls: [] };
       pools.set(pool, banner);
     }
     const rankLabel = rank === null ? '미상'
       : banner.knownRanks && labels[rank] ? labels[rank]
-      : banner_scheme === 'rng.moe' ? `rng.moe 등급 ${rank}` : `등급 ${rank}`;
+      : `등급 ${rank}`;
     const row: Pull = {
       ...record, index, group: banner.group, pool, poolLabel: banner.label, rankLabel,
       top: banner.knownRanks && rank === (game === 'zzz' ? '4' : '5'),
-      position: null, batchSize: 1,
+      position: null, batchSize: 1, pity: null,
     };
     banner.pulls.push(row);
     return row;
@@ -130,27 +203,55 @@ export function buildHistory(account: GachaAccount) {
   const banners: Banner[] = [];
   const milestones: Milestone[] = [];
   const unknown = (row: Pull) => row.rank === null || !labels[row.rank];
+  const unordered = (row: Pull) => row.batchSize > 1 && row.position === null;
   for (const [key, { group, label, knownRanks, pulls }] of pools) {
-    // API의 최신순과 같은 시각의 원본 순번을 보존한다. 순번은 실제 선후를 보장하지 않는다.
+    const type = bannerTypes[game][key];
+    const cap = type?.[2] ?? null;
+    const pickup = type?.[3];
+    const rerun = game === 'zzz' && (key === 'game:102' || key === 'game:103');
+    // 커뮤니티의 확률 상승 추정 시점부터 5회는 주황, 그 이후는 빨강으로 표시한다.
+    const soft = cap === 90 ? 74 : cap === 80 ? (game === 'zzz' ? 65 : 66) : null;
+    const late = soft === null ? null : soft + 5;
+    // GET은 최신순이다. 원본 순번이 확인된 묶음에서만 첫 획득을 1로 표시한다.
     for (let start = 0; start < pulls.length;) {
       let end = start + 1;
       while (end < pulls.length && pulls[end].time === pulls[start].time) end++;
+      const ordered = end - start > 1 && pulls.slice(start, end).every(r => r.order_known);
       for (let i = start; i < end; i++) {
         pulls[i].batchSize = end - start;
-        if (game === 'wuwa' && end - start > 1) pulls[i].position = i - start + 1;
+        if (ordered) pulls[i].position = end - i;
       }
       start = end;
     }
 
     const hits = pulls.flatMap((row, i) => row.top ? [i] : []);
     const latest = pulls[hits[0]] ?? null;
-    const reason = !knownRanks ? '등급 코드 기준 미확인'
+    const target = latest && pickup && pickup !== 100 ? featured(game, latest) : null;
+    // 초행길 워프는 5성 보장을 소진해도 총 50회까지 이용할 수 있다.
+    const departure = game === 'hsr' && group === 'beginner';
+    const ended = departure ? pulls.length >= 50
+      : !!latest && (group === 'beginner' || group === 'ticket'
+        || (game === 'wuwa' && (key === 'game:9' || (key === 'game:8' && target))));
+    const spent = departure && !!latest;
+    const issue = ended ? '배너 종료'
+      : spent ? '첫 5성 보장 사용'
+      : !knownRanks ? '등급 코드 기준 미확인'
+      : !cap ? '보장 기준 미확인'
       : pulls.slice(0, hits[0]).some(unknown) ? '등급 미상 기록 포함'
-      : !latest ? '최고 등급 기록 없음'
-      : latest.batchSize > 1 ? '동시각 획득 순서 미확인' : '';
+      : (hits[0] ?? pulls.length) >= cap ? '보장 횟수 초과'
+      : latest && unordered(latest) ? '동시각 획득 순서 미확인' : '';
+    const minimum = !latest && !issue;
+    const reason = minimum ? '최고 등급 기록 없음' : issue;
+    const next = ended ? ''
+      : spent ? '추가 보장 없음'
+      : pickup === 100 ? (group === 'bangboo' || group === 'standard' ? '선택 대상 확정' : '픽업 확정')
+      : !pickup ? (game === 'zzz' && group === 'standard' && !latest ? '최초 50회 내 S급' : '')
+      : rerun && !sameRerun(pulls[0], latest) ? '회차 첫 S급만 특별 보장'
+      : reason || target === null ? (game === 'hsr' ? `기본 ${pickup}/${100 - pickup} · 보장 미상` : '픽업 보장 미확인')
+      : target ? `반천장 · ${pickup}/${100 - pickup}` : '천장 · 픽업 확정';
     banners.push({
       key, group, label, total: pulls.length, latest,
-      after: reason ? null : hits[0], reason,
+      after: reason ? null : hits[0], reason, minimum, cap: ended || spent ? null : cap, soft, late, next,
     });
 
     hits.forEach((offset, i) => {
@@ -158,9 +259,16 @@ export function buildHistory(account: GachaAccount) {
       const previous = pulls[hits[i + 1]];
       // 이전 최고 등급은 제외하고 선택한 최고 등급은 포함한다.
       const segment = pulls.slice(offset, hits[i + 1]);
-      const reason = !previous ? '이전 최고 등급 기록 없음'
-        : row.batchSize > 1 || previous.batchSize > 1 ? '동시각 획득 순서 미확인'
-        : segment.some(unknown) ? '등급 미상 기록 포함' : '';
+      const uncertain = unordered(row) || (previous && unordered(previous)) ? '동시각 획득 순서 미확인'
+        : segment.some(unknown) ? '등급 미상 기록 포함'
+        : cap && segment.length > cap ? '보장 횟수 초과' : '';
+      const reason = uncertain || (!previous ? '이전 최고 등급 기록 없음' : '');
+      row.pity = {
+        count: uncertain ? null : segment.length,
+        minimum: !previous && !uncertain,
+        tone: reason || !soft || !late ? null : segment.length < soft ? 'early' : segment.length < late ? 'middle' : 'late',
+        result: resultFor(game, row, reason ? null : previous, pickup, rerun),
+      };
       milestones.push({
         row, offset, previous: reason ? null : previous, segment: reason ? null : segment, reason,
       });
@@ -168,7 +276,9 @@ export function buildHistory(account: GachaAccount) {
   }
 
   // 새 획득이 추가되어도 기존 배너 간의 카드 순서는 유지한다.
-  banners.sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }) || a.key.localeCompare(b.key));
+  const keys = Object.keys(bannerTypes[game]);
+  const priority = (b: Banner) => b.group === 'other' ? keys.length : keys.indexOf(b.key);
+  banners.sort((a, b) => priority(a) - priority(b) || a.key.localeCompare(b.key, 'en', { numeric: true }) || a.key.localeCompare(b.key));
   const groups = Object.entries(groupNames).map(([key, label]) => ({
     key, label, total: banners.reduce((sum, b) => b.group === key ? sum + b.total : sum, 0),
   })).filter(group => group.total > 0);
