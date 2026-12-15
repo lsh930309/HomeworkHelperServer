@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError, IntegrityError
 from datetime import datetime
-from src.core.gacha_history import check_history_owner, gacha_instant, read_history
+from src.core.gacha_history import check_history_owner, gacha_instant, is_zzz_time_shift, read_history, stardb_profile
 from src.data import models
 from src.data import schemas
 from src.data import beholder
@@ -862,6 +862,9 @@ def get_dashboard_gacha_history(db: Session) -> dict:
 
 def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
     if not importing:
+        # 가져올 때 호스트가 붙인 출처만 맞춰 보고 원본의 모든 획득 정보는 그대로 대조한다.
+        if right.get("source") == "stardb":
+            return {**left, "source": "stardb"} == right
         return left == right
     # 같은 계정·기록 ID(명조는 배너·시각·순번)끼리만 호출한다.
     if left["item_id"] != right["item_id"] or left["time"] != right["time"]:
@@ -871,13 +874,15 @@ def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
             or ("timestamp_ms" in left) != ("timestamp_ms" in right))
 
 
-def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, importing: bool):
+def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, mode: str):
     """직접 저장과 백업 미리보기 모두 같은 소유자·묶음 단위로 판정한다."""
     parsed = read_history(data, **owner)
     if type(confirm_server) is not bool:
         raise ValueError("서버 확인 값이 올바르지 않습니다.")
 
     wuwa = owner["game"] == "wuwa"
+    importing = mode != "save"
+    from_stardb = mode == "import" and stardb_profile(data, parsed) is not None
     records = parsed["records"]
     reasons = set()
     if not parsed["server_verified"] and not confirm_server:
@@ -896,6 +901,8 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, i
             continue
         if parsed["lang"] is not None:
             record["lang"] = parsed["lang"]
+        if from_stardb:
+            record["source"] = "stardb"
         key = f'{record["banner_type"]}/{instant}' if wuwa else record["record_id"]
         group = groups.setdefault(key, [])
         entries.append((key, len(group), record))
@@ -915,6 +922,7 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, i
 
     new_keys = set()
     duplicates = 0
+    time_shifted = 0
     for key, group in groups.items():
         if any(record["item_id"] is None for record in group):
             reasons.add("missing_item")
@@ -932,8 +940,12 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, i
             if len(unique) != len(stored[key]) or any(
                 not _same_gacha_record(a, b, importing=importing) for a, b in zip(unique, stored[key])
             ):
-                reasons.add("conflict")
-                continue
+                if (mode == "import" and owner["game"] == "zzz" and len(group) == len(stored[key]) == 1
+                        and is_zzz_time_shift(group[0], stored[key][0])):
+                    time_shifted += 1
+                else:
+                    reasons.add("conflict")
+                    continue
             duplicates += len(group)
         else:
             new_keys.add(key)
@@ -948,6 +960,8 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, i
         "held": len(records) - len(additions) - duplicates, "reasons": sorted(reasons),
         "start": min(times, default=None), "end": max(times, default=None),
     }
+    if time_shifted:
+        preview["time_shifted"] = time_shifted
     return preview, additions
 
 
@@ -974,7 +988,7 @@ def _append_gacha_history(db: Session, owner: dict, additions: list) -> int:
 def save_gacha_history(db: Session, *, game: str, server: str, uid: str, data: dict) -> dict:
     """직접 저장은 입력의 서버 근거가 필요하고 기존 기록의 모든 필드를 대조한다."""
     owner = {"game": game, "server": server, "uid": uid}
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, importing=False)
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, mode="save")
     if "conflict" in preview["reasons"]:
         raise GachaHistoryConflict("저장된 가챠 기록과 내용 또는 횟수가 다릅니다.")
     if preview["reasons"]:
@@ -988,7 +1002,7 @@ def import_gacha_history(
 ) -> dict:
     """미리보기는 읽기 전용이다. 사용자가 확인한 집계가 여전히 맞을 때만 반영한다."""
     owner = {"game": game, "server": server, "uid": uid}
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=confirm_server, importing=True)
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=confirm_server, mode="import")
     if expected is None:
         return preview
     if preview["reasons"] or expected != preview:
@@ -1021,7 +1035,7 @@ def collect_gacha_history(
         **owner, "process_id": process_id, "session_id": session_id, "runtime_token": runtime_token,
     }:
         raise GachaHistoryConflict("게임 실행 또는 가챠 수집 대상이 변경됐습니다.")
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, importing=True)
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, mode="collect")
     if preview["reasons"]:
         raise GachaHistoryConflict("확정할 수 없는 가챠 기록이 있습니다.")
     return {"inserted": _append_gacha_history(db, owner, additions)}

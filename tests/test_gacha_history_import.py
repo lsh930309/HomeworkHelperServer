@@ -132,6 +132,203 @@ def test_rng_and_uigf_merged_in_either_order(client, reverse):
     assert records(client, {**owner, "uid": "999"}) == []
 
 
+def shifted_backups(owner):
+    """101은 StarDB가 UTC 8시간 뒤, 102는 같은 순간, 나머지는 한쪽에만 있다."""
+    from test_gacha_stardb import export, pull
+
+    rng = rng_backup(owner=int(owner["uid"]), region=owner["server"])
+    rng["data"]["profiles"]["7"]["stores"]["8"]["items"] = {"2001": [
+        rng_signal(uid=key, id=1401, rarity=4, gachaType=2001, timestamp=1700000000000)
+        for key in ("101", "102", "103")
+    ]}
+    site = export(*[
+        pull(key, item_id="1401", rank_type="4",
+             time="2023-11-15 06:13:20" if key == "102" else "2023-11-15 14:13:20")
+        for key in ("101", "102", "104")
+    ], uid=int(owner["uid"]))
+    return rng, site
+
+
+@pytest.mark.parametrize("site_first", [False, True])
+def test_stardb_shift_preserves_first_records_and_only_adds_missing(client, site_first):
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    if site_first:
+        site["info"].update(export_app="stardb", version="4.1")
+    first, second = [
+        {**owner, "data": data, "confirm_server": True}
+        for data in ((site, rng) if site_first else (rng, site))
+    ]
+    initial = preview(client, first)
+    assert initial["new"] == 3 and "time_shifted" not in initial
+    apply_preview(client, first, initial)
+    original = records(client, owner)
+    body = preview(client, second)
+    assert (body["new"], body["duplicates"], body["time_shifted"], body["held"]) == (1, 2, 1, 0)
+    assert records(client, owner) == original
+    apply_preview(client, second, body)
+    merged = records(client, owner)
+    assert sorted(row["record_id"] for row in merged) == ["101", "102", "103", "104"]
+    assert all(row in merged for row in original)
+    for row in merged:
+        if "timestamp_ms" in row:
+            assert "source" not in row and row["timestamp_ms"] == 1700000000000
+        else:
+            assert row["source"] == "stardb"
+            assert row["time"] == next(r["time"] for r in site["nap"][0]["list"] if r["id"] == row["record_id"])
+    for payload in (first, second):
+        replay = preview(client, payload)
+        assert replay["duplicates"] == 3 and replay["new"] == 0
+        apply_preview(client, payload, replay)
+    assert records(client, owner) == merged
+
+
+@pytest.mark.parametrize("changes", [
+    {"time": "2023-11-14 22:13:20"}, {"time": "2023-11-15 14:13:21"},
+    {"gacha_type": "3"}, {"gacha_type": "999"}, {"item_id": "999"},
+    {"rank_type": "3"}, {"rank_type": None}, {"count": "2"},
+])
+def test_stardb_shift_rejects_other_differences_atomically(client, changes):
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    first = {**owner, "data": rng}
+    apply_preview(client, first, preview(client, first))
+    original = records(client, owner)
+    site["nap"][0]["list"][0].update(changes)
+    second = {**owner, "data": site, "confirm_server": True}
+    body = preview(client, second)
+    assert body["reasons"] == ["conflict"] and body["held"] == body["new"] == 1
+    assert "time_shifted" not in body
+    apply_preview(client, second, body, 409)
+    assert records(client, owner) == original
+
+
+@pytest.mark.parametrize("missing", ["info", "version", "lang", "count", "unique_uid"])
+def test_unverified_uigf_never_acquires_stardb_source_from_its_rows(client, missing):
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    profile, = site["nap"]
+    if missing == "info":
+        del site["info"]
+    elif missing == "version":
+        site["info"]["version"] = "v4.0"
+    elif missing == "lang":
+        del profile["lang"]
+    elif missing == "count":
+        del profile["list"][0]["count"]
+    else:
+        site["nap"].append(dict(profile, server="eu"))
+    profile["list"][0]["source"] = "stardb"
+    first = {**owner, "data": site, "confirm_server": True}
+    apply_preview(client, first, preview(client, first))
+    original = records(client, owner)
+    assert len(original) == 3 and all("source" not in row for row in original)
+    second = {**owner, "data": rng}
+    body = preview(client, second)
+    assert body["reasons"] == ["conflict"] and "time_shifted" not in body
+    apply_preview(client, second, body, 409)
+    assert records(client, owner) == original
+
+
+@pytest.mark.parametrize("case", ["manual", "other_app", "duplicate_rank", "other_id_conflict"])
+def test_stardb_shift_cannot_hide_conflicts_in_the_same_batch(client, case):
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    rows = site["nap"][0]["list"]
+    if case == "manual":
+        rng["data"]["profiles"]["7"]["stores"]["8"]["items"]["2001"][0]["manual"] = True
+    elif case == "other_app":
+        site["info"]["export_app"] = "Other"
+    elif case == "duplicate_rank":
+        rows.append(dict(rows[0], rank_type="3"))
+    else:
+        rows[1]["item_id"] = "999"
+    first = {**owner, "data": rng}
+    apply_preview(client, first, preview(client, first))
+    original = records(client, owner)
+    payload = {**owner, "data": site, "confirm_server": True}
+    body = preview(client, payload)
+    assert body["reasons"] == ["conflict"] and body["new"] == 1
+    assert body.get("time_shifted", 0) == (1 if case == "other_id_conflict" else 0)
+    apply_preview(client, payload, body, 409)
+    assert records(client, owner) == original
+
+
+def test_stardb_shift_does_not_bypass_owner_or_preview_confirmation(client):
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    first = {**owner, "data": rng}
+    apply_preview(client, first, preview(client, first))
+    original = records(client, owner)
+    payload = {**owner, "data": site}
+    assert preview(client, payload)["held"] == 3
+    payload["confirm_server"] = True
+    profile, = site["nap"]
+    for profiles in ([profile, profile], [dict(profile, server="eu")], [dict(profile, uid=456)]):
+        other = {**payload, "data": {**site, "nap": profiles}}
+        assert client.post(PATH + "/preview", json=other).status_code == 422
+    shifted = preview(client, payload)
+    assert shifted["time_shifted"] == 1
+    # 기간과 중복 건수는 그대로지만 시각 차이가 사라졌으므로 재확인이 필요하다.
+    profile["list"][0]["time"] = profile["list"][1]["time"]
+    assert preview(client, payload) == {k: v for k, v in shifted.items() if k != "time_shifted"}
+    apply_preview(client, payload, shifted, 409)
+    assert records(client, owner) == original
+
+
+def test_direct_replay_of_imported_stardb_ignores_only_source(client):
+    owner = {**ZZZ, "uid": "123"}
+    _, site = shifted_backups(owner)
+    profile, = site["nap"]
+    profile["server"] = owner["server"]
+    payload = {**owner, "data": site}
+    apply_preview(client, payload, preview(client, payload))
+    original = records(client, owner)
+    assert all(row["source"] == "stardb" for row in original)
+    replay = client.post(PATH, json=payload)
+    assert replay.status_code == 200 and replay.json()["inserted"] == 0
+    profile["list"][0]["time"] = "2023-11-15 06:13:20"
+    assert client.post(PATH, json=payload).status_code == 409
+    assert records(client, owner) == original
+
+
+def test_stardb_submission_and_verification_still_require_the_exact_instant(client):
+    from src.core.gacha_stardb import verify_stardb_export
+    from test_gacha_stardb import export
+
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    first = {**owner, "data": rng}
+    apply_preview(client, first, preview(client, first))
+    payload = {**owner, "confirm_server": True, "format": "rng"}
+    path = PATH + "/stardb/export"
+    frozen = client.post(path, json={**payload, "data": export(uid=123)}).json()["data"]
+    # 101은 시각이 달라 보류하고, 102만 일치하며, 103만 제출할 수 있다.
+    result = client.post(path, json={**payload, "data": site}).json()
+    assert result["summary"] == dict(total=3, matched=1, held=1, ready=1, reasons=["conflict"])
+    assert verify_stardb_export(owner, frozen, site, confirm_server=True) == dict(
+        status="partial", confirmed=1, remaining=2)
+
+
+def test_cli_discloses_shifted_subset_before_import(client, tmp_path, monkeypatch, capsys):
+    from tools import gacha_history_probe as probe
+
+    owner = {**ZZZ, "uid": "123"}
+    rng, site = shifted_backups(owner)
+    first = {**owner, "data": rng}
+    apply_preview(client, first, preview(client, first))
+    path = tmp_path / "synthetic.json"
+    path.write_text(json.dumps(site), encoding="utf-8")
+    monkeypatch.setattr(probe, "_post_history", lambda url, data: client.post(url, json=data).json())
+    monkeypatch.setattr(sys, "stdin", io.StringIO("123\n가져오기\n"))
+    assert probe.main(["--file", str(path), "--game", "zzz", "--server", "asia", "--apply", "--confirm-server"]) == 0
+    out, err = capsys.readouterr()
+    summary, result = map(json.loads, out.splitlines())
+    assert summary["uid"] == "***" and summary["duplicates"] == 2 and summary["time_shifted"] == 1
+    assert "8시간" in err and result["inserted"] == 1
+    assert len(records(client, owner)) == 4
+
+
 # 합성 프로필 1, 2의 items_11에 각각 기록 91, 92를 한 건씩 넣어
 # LZString compressToUTF16으로 인코딩한 고정 입력이다. 실제 사용자 백업은 쓰지 않는다.
 SRS = "srs" + bytes.fromhex(

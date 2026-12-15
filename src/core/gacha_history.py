@@ -8,6 +8,10 @@ from pathlib import Path
 from src.core.star_rail_station import decompress_srs
 
 
+# rng.moe 배너 번호에서 젠존제 채널 번호로 변환한다. 102·103은 StarDB의 복각 확장이다.
+ZZZ_RNG_CHANNELS = {"1001": "1", "2001": "2", "3001": "3", "5001": "5", "12001": "102", "13001": "103"}
+
+
 class SRSProfileRequired(ValueError):
     """Star Rail Station의 로컬 탭에는 게임 계정 번호가 없다."""
 
@@ -100,6 +104,37 @@ def gacha_instant(record: dict) -> str:
         return stamp.astimezone(timezone.utc).isoformat()
     except OverflowError:
         raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
+
+
+def stardb_profile(data: dict, parsed: dict) -> dict | None:
+    """판독한 젠존제 계정에 대응하는 StarDB 내보내기 원본만 선택한다."""
+    info = data.get("info")
+    if (parsed["game"] != "zzz" or "list" in data or "nap" not in data
+            or not isinstance(info, dict) or info.get("version") not in ("v4.1", "4.1")
+            or not isinstance(info.get("export_app"), str) or info["export_app"].lower() != "stardb"
+            or not parsed["lang"] or any(row["count"] is None for row in parsed["records"])):
+        return None
+    profiles = [p for p in data["nap"] if str(p.get("uid")) == parsed["uid"]]
+    if len(profiles) != 1 or type(profiles[0].get("timezone")) is not int:
+        return None
+    return profiles[0]
+
+
+def is_zzz_time_shift(left: dict, right: dict) -> bool:
+    """같은 계정·기록 ID의 두 출처를 UTC로 정규화한 뒤 관측된 시차만 구분한다."""
+    rng, stardb = (left, right) if "timestamp_ms" in left else (right, left)
+    if "timestamp_ms" not in rng or stardb.get("source") != "stardb":
+        return False
+    channel = ZZZ_RNG_CHANNELS.get(rng["banner_type"])
+    site_type = stardb["banner_type"]
+    return (
+        rng.get("manual") is False
+        and channel is not None and channel == ZZZ_RNG_CHANNELS.get(site_type, site_type)
+        and rng["item_id"] is not None and rng["item_id"] == stardb["item_id"]
+        and rng["rank"] is not None and rng["rank"] == stardb["rank"]
+        and stardb["count"] == "1"
+        and datetime.fromisoformat(stardb["time"]) - datetime.fromisoformat(rng["time"]) == timedelta(hours=8)
+    )
 
 
 def _wuwa_item_id(value) -> str | None:

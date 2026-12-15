@@ -55,9 +55,13 @@ def _import_history(payload: dict, *, apply: bool) -> int:
         raise ValueError
     uid = payload["uid"]
     display = {k: summary[k] for k in ("game", "server", "start", "end", "total", "new", "duplicates", "held")}
+    if summary.get("time_shifted"):
+        display["time_shifted"] = summary["time_shifted"]
     display["uid"] = "***" + (uid[-2:] if len(uid) > 4 else "")
     display["reasons"] = [_REASONS.get(reason, "판정 보류") for reason in summary["reasons"]]
     print(json.dumps(display, ensure_ascii=False), flush=True)
+    if "time_shifted" in display:
+        print(f"중복 중 {display['time_shifted']}건은 두 백업의 시각이 8시간 달라 기존 기록을 유지합니다.", file=sys.stderr)
     if not apply:
         return 0
     if summary["held"] or summary["reasons"]:

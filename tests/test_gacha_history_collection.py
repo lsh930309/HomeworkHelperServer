@@ -13,7 +13,7 @@ import pytest
 from src.services.hoyolab import HoYoLabService
 from test_dashboard_gacha_history import DASHBOARD, dashboard
 from test_gacha_history import rng_backup, rng_signal
-from test_gacha_history_import import apply_preview, preview
+from test_gacha_history_import import apply_preview, preview, shifted_backups
 from test_gacha_history_storage import ITEMS, PATH, WUWA, client, pulls, records, save
 
 
@@ -330,6 +330,21 @@ def test_collection_rechecks_target_and_game_before_writing(client, hoyo):
     assert client.post(PATH + "/collect", json=body).status_code == 409
     assert records(client, OWNER) == []
     assert records(client, {**OWNER, "uid": str(UID + 1)}) == []
+
+
+def test_stardb_time_shift_is_not_accepted_by_direct_save_or_automatic_collection(client):
+    register_games()
+    target(client, OWNER)
+    rng, site = shifted_backups(OWNER)
+    save(client, OWNER, rng, 3)
+    original = records(client, OWNER)
+    site["nap"][0]["server"] = OWNER["server"]
+    payload = {**OWNER, "data": site}
+    assert preview(client, payload)["time_shifted"] == 1
+    assert client.post(PATH, json=payload).status_code == 409
+    body = {**payload, "process_id": "zen", "session_id": None, "runtime_token": None}
+    assert client.post(PATH + "/collect", json=body).status_code == 409
+    assert records(client, OWNER) == original
 
 
 def test_auto_merge_reconciles_late_rows_and_retries_without_partial_writes(client, hoyo, monkeypatch):

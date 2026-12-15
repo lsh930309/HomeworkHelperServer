@@ -4,13 +4,11 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from src.core.gacha_catalog import read_catalog_item
-from src.core.gacha_history import gacha_instant, read_history
+from src.core.gacha_history import ZZZ_RNG_CHANNELS, gacha_instant, read_history, stardb_profile
 from src.core.gacha_zzz_items import ZZZ_ITEMS
 
 
-# StarDB는 UIGF 기본 4종 외에 복각 2종과 이전 코드도 받아들인다.
-_CHANNELS = {"1001": "1", "2001": "2", "3001": "3", "5001": "5", "12001": "102", "13001": "103"}
-_RNG_POOLS = {channel: key for key, channel in _CHANNELS.items()}
+_RNG_POOLS = {channel: key for key, channel in ZZZ_RNG_CHANNELS.items()}
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _APP = "HomeworkHelperServer"
 _KINDS = {"Agents", "W-Engines", "Bangboo"}
@@ -29,38 +27,33 @@ def _uid(history):
 
 def _snapshot(history, data, *, submitted=False):
     uid = _uid(history)
-    if (not isinstance(data, dict) or not isinstance(data.get("info"), dict)
-            or data["info"].get("version") not in ("v4.1", "4.1") or not isinstance(data.get("nap"), list)
-            or not isinstance(data["info"].get("export_app"), str)):
-        raise ValueError("StarDB의 UIGF 4.1 신호 검색 내보내기 자료가 필요합니다.")
-    app = data["info"]["export_app"]
-    if submitted:
-        if app != _APP or data.keys() != {"info", "nap"} or len(data["nap"]) != 1:
-            raise ValueError("호스트에서 만든 단일 계정 제출 파일이 필요합니다.")
-    elif app.lower() != "stardb":
-        raise ValueError("StarDB에서 내려받은 파일이 필요합니다.")
     parsed = read_history(data, game="zzz", server=history["server"], uid=uid)
-    # 다른 게임과 다른 UID는 제외한다. 같은 UID가 여러 프로필에 있으면 임의로 고르지 않는다.
-    profiles = [p for p in data["nap"] if str(p.get("uid")) == uid]
-    if len(profiles) != 1 or type(profiles[0].get("timezone")) is not int:
-        raise ValueError("StarDB 계정의 언어와 시간대를 확인하세요.")
+    if submitted:
+        info = data.get("info")
+        if (data.keys() != {"info", "nap"} or len(data["nap"]) != 1
+                or not isinstance(info, dict) or info.get("version") not in ("v4.1", "4.1")
+                or info.get("export_app") != _APP or type(data["nap"][0].get("timezone")) is not int):
+            raise ValueError("호스트에서 만든 단일 계정 제출 파일이 필요합니다.")
+        profile = data["nap"][0]
+    else:
+        profile = stardb_profile(data, parsed)
+        if profile is None:
+            raise ValueError("StarDB의 UIGF 4.1 내보내기 파일과 계정·언어·시간대·수량을 확인하세요.")
     rows = {}
-    for row, raw in zip(parsed["records"], profiles[0]["list"], strict=True):
+    for row, raw in zip(parsed["records"], profile["list"], strict=True):
         kind = raw.get("item_type")
         if kind is not None and not isinstance(kind, str):
             raise ValueError("품목 유형을 확인하세요.")
         row["item_type"] = "Agents" if kind == "Character" else kind
-        row["banner_type"] = _CHANNELS.get(row["banner_type"], row["banner_type"])
+        row["banner_type"] = ZZZ_RNG_CHANNELS.get(row["banner_type"], row["banner_type"])
         if row["record_id"] in rows:
             raise ValueError("기록 ID가 중복됩니다.")
         rows[row["record_id"]] = row
     if submitted:
-        if not rows or any(row["item_type"] not in _KINDS or row["banner_type"] not in _CHANNELS.values()
+        if not rows or any(row["item_type"] not in _KINDS or row["banner_type"] not in _RNG_POOLS
                            for row in rows.values()):
             raise ValueError("호스트에서 만든 제출 파일을 확인하세요.")
-    elif not parsed["lang"] or any(row["count"] is None for row in rows.values()):
-        raise ValueError("StarDB의 언어와 수량을 확인하세요.")
-    return profiles[0], rows, parsed["server_verified"]
+    return profile, rows, parsed["server_verified"]
 
 
 def _matches(row, channel, remote):
@@ -146,8 +139,8 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False, format="u
         if key in seen:
             raise ValueError("로컬 기록 ID가 중복됩니다.")
         seen.add(key)
-        channel = _CHANNELS.get(row["banner_type"], row["banner_type"])
-        if channel not in _CHANNELS.values():
+        channel = ZZZ_RNG_CHANNELS.get(row["banner_type"], row["banner_type"])
+        if channel not in _RNG_POOLS:
             reasons.add("unknown_banner")
             continue
         if row.get("offset_minutes") is None:
@@ -253,9 +246,9 @@ def _rng_rows(owner, submitted):
 
     rows = {}
     for pool, signals in items.items():
-        if pool not in _CHANNELS or not isinstance(signals, list) or not signals:
+        if pool not in ZZZ_RNG_CHANNELS or not isinstance(signals, list) or not signals:
             raise ValueError("RNG 제출 파일의 배너를 확인하세요.")
-        channel = _CHANNELS[pool]
+        channel = ZZZ_RNG_CHANNELS[pool]
         for signal in signals:
             if not isinstance(signal, dict) or signal.keys() != {"uid", "id", "timestamp"}:
                 raise ValueError("RNG 제출 기록 형식을 확인하세요.")
