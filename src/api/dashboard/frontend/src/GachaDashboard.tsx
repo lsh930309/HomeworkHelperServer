@@ -1,7 +1,7 @@
 import React from 'react';
 import { gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
-  buildHistory, filterHistory, gameNames, periodRange, summarize,
+  buildHistory, filterHistory, gameNames, matchesPool, periodRange, summarize,
   type GachaAccount, type GachaFilters, type GachaPeriod, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
@@ -92,9 +92,9 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
     return choices.find(a => a.collection_enabled && a.records.length)
       ?? choices.find(a => a.records.length) ?? choices[0];
   };
-  const [{ account, period }, select] = React.useState(() => {
+  const [account, select] = React.useState(() => {
     const first = games.find(game => accounts.some(a => a.game === game && a.records.length));
-    return { account: preferred(initialGame) ?? preferred(first ?? games[0]), period: '30d' as GachaPeriod };
+    return preferred(initialGame) ?? preferred(first ?? games[0]);
   });
   const refreshButton = <button className="reload" onClick={() => refresh(account?.game ?? '')} title="호스트에 저장된 기록 다시 읽기">
     <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -122,13 +122,13 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
           {games.map(game => {
             const logo = gameLogo(game);
             return <button key={game} aria-pressed={account.game === game}
-              onClick={() => { if (game !== account.game) select({ account: preferred(game), period: 'all' }); }}>
+              onClick={() => { if (game !== account.game) select(preferred(game)); }}>
               {logo && <img className={'game-logo ' + game} src={logo} alt=""/>}{gameNames[game]}
             </button>;
           })}
         </div>
         <div className="owner">
-          <label>계정 <select value={accounts.indexOf(account)} onChange={e => select({ account: accounts[Number(e.target.value)], period: 'all' })}>
+          <label>계정 <select value={accounts.indexOf(account)} onChange={e => select(accounts[Number(e.target.value)])}>
             {accounts.map((a, i) => a.game === account.game &&
               <option key={i} value={i}>{a.server} · {a.uid_masked}</option>)}
           </select></label>
@@ -139,18 +139,18 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
         {refreshButton}
       </div>
     </header>
-    <Journey key={accounts.indexOf(account)} account={account} initialPeriod={period}/>
+    <Journey key={accounts.indexOf(account)} account={account}/>
   </main>;
 }
 
-function Journey({ account, initialPeriod }: { account: GachaAccount; initialPeriod: GachaPeriod }) {
-  const { rows, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
-  const [filters, setFilters] = React.useState<GachaFilters>({ ...all, period: initialPeriod });
+function Journey({ account }: { account: GachaAccount }) {
+  const { rows, groups, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
+  const [filters, setFilters] = React.useState<GachaFilters>({ ...all, pool: groups[0]?.key ?? '' });
   const [page, setPage] = React.useState(0);
   const [selected, setSelected] = React.useState<Milestone | null>(null);
   const destination = React.useRef<number | null>(null);
 
-  // 요약과 타임라인은 계정 전체 기준, 하단의 합계·분포·목록은 필터 기준이다.
+  // 배너 선택은 화면 전체에, 기간·등급·검색은 하단 내역에만 적용한다.
   const { range, results, counts } = React.useMemo(() => {
     const range = periodRange(filters.period);
     const results = filterHistory(rows, filters, range?.end);
@@ -158,7 +158,8 @@ function Journey({ account, initialPeriod }: { account: GachaAccount; initialPer
   }, [rows, filters]);
   const pages = Math.ceil(results.length / pageSize);
   const banner = banners.find(b => b.key === filters.pool);
-  const hits = banner ? milestones.filter(hit => hit.row.pool === banner.key) : milestones;
+  const group = groups.find(g => g.key === (banner?.group ?? filters.pool));
+  const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
   const segmentCounts = selected?.segment ? summarize(selected.segment) : {};
   const theme = (key: string) => 'c' + (banners.findIndex(b => b.key === key) % 3);
   const update = (fields: Partial<GachaFilters>) => {
@@ -186,43 +187,46 @@ function Journey({ account, initialPeriod }: { account: GachaAccount; initialPer
   </div>;
 
   return <div className="wrap journey">
-    <section aria-label="계정 전체 기록">
+    <section aria-label="배너별 기록">
       <div className="sectiontitle">
-        <h2>배너별 여정 <small>계정 전체 {count(rows.length)}건</small></h2>
-        <span className="sub">최근 획득 {stamp(rows[0].time)}</span>
+        <h2>배너별 여정</h2>
+        <span className="sub">계정 최근 획득 {stamp(rows[0].time)}</span>
+      </div>
+      <div className="pool-groups" role="group" aria-label="배너 분류">
+        {[...groups, { key: '', label: '계정 전체', total: rows.length }].map(g =>
+          <button key={g.key} aria-pressed={(group?.key ?? '') === g.key} onClick={() => update({ pool: g.key })}>
+            {g.label} <span>{count(g.total)}건</span>
+          </button>)}
       </div>
       <div className="cards" role="group" aria-label="배너 선택">
         {banners.map((b, index) => {
+          if (banner ? b !== banner : group && b.group !== group.key) return null;
           const active = b === banner;
           const shown = b.latest ?? rows.find(row => row.pool === b.key);
           return <button key={b.key} className={'pool-card c' + index % 3}
-            aria-pressed={active} onClick={() => update({ pool: active ? '' : b.key })}>
+            aria-pressed={active} onClick={() => update({ pool: active ? b.group : b.key })}>
             <BannerArt game={account.game} row={shown} index={index}/>
             <span className="cardTitle">{b.label}</span>
             <span className="after">
-              {b.after === null || !b.latest ? <>
-                <strong className="unavailable">확인 불가</strong>
-                {shown && <span>{b.latest ? '최고 등급' : '최근 획득'} · {item(shown)} · {day(shown)}</span>}
-                <span>{b.reason}</span>
-              </> : <>
-                <strong>{count(b.after)}<em>건</em></strong>
-                <span>{item(b.latest)} 획득 후 · {day(b.latest)}</span>
-              </>}
+              <strong>{count(b.total)}<em>건</em></strong>
+              {shown && <span>{b.latest ? '최근 ' + b.latest.rankLabel : '최근 획득'} · {item(shown)} · <time dateTime={shown.time}>{day(shown)}</time></span>}
             </span>
-            <span className="bottom">총 {count(b.total)}건 <span className="pick">{active ? '선택 해제' : '유형 선택'}</span></span>
+            <span className="bottom">
+              <span className="interval">{b.after === null || !b.latest ? b.reason : b.latest.rankLabel + ' 이후 ' + count(b.after) + '건'}</span>
+              <span className="pick">{active ? '선택 해제' : '유형 선택'}</span>
+            </span>
           </button>;
         })}
       </div>
       <div className="footnotes">
-        <button className="clearPool" disabled={!banner} onClick={() => update({ pool: '' })}>전체 배너 보기</button>
-        <span>마지막 최고 등급 획득 이후 저장된 건수</span>
+        <span>큰 숫자는 배너별 전체 건수입니다. 하단에는 마지막 최고 등급 획득 이후의 건수나 집계할 수 없는 이유가 표시됩니다.</span>
         <details><summary>천장 · 픽업 <b>확인 불가</b></summary>
           <p>저장된 이력만으로는 천장 규칙과 픽업 대상, 기록의 누락 여부를 확인할 수 없습니다.</p>
         </details>
       </div>
       <div className="milestones">
         <div className="sectiontitle">
-          <h3>최고 등급 획득 · {banner?.label ?? '전체 배너'}</h3>
+          <h3>최고 등급 획득 · {banner?.label ?? group?.label ?? '전체 배너'}</h3>
           {!!hits.length && <span className="sub">최신순 · 선택하면 구간을 볼 수 있습니다.</span>}
         </div>
         {hits.length ? <div className="trail" key={filters.pool} role="group" aria-label="최고 등급 획득 내역">
@@ -265,7 +269,10 @@ function Journey({ account, initialPeriod }: { account: GachaAccount; initialPer
         </label>
         <select aria-label="배너 유형" value={filters.pool} onChange={e => update({ pool: e.target.value })}>
           <option value="">전체 배너</option>
-          {banners.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
+          {groups.map(g => <optgroup key={g.key} label={g.label}>
+            <option value={g.key}>{g.label} 전체</option>
+            {banners.filter(b => b.group === g.key).map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
+          </optgroup>)}
         </select>
         <select aria-label="등급" value={filters.rank} onChange={e => update({ rank: e.target.value })}>
           <option value="">전체 등급</option>

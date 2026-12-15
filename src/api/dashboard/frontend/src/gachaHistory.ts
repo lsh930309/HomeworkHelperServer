@@ -20,6 +20,7 @@ export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; se
 
 export type Pull = GachaRecord & {
   index: number;
+  group: string;
   pool: string;
   poolLabel: string;
   rankLabel: string;
@@ -29,6 +30,7 @@ export type Pull = GachaRecord & {
 };
 export type Banner = {
   key: string;
+  group: string;
   label: string;
   total: number;
   latest: Pull | null;
@@ -47,19 +49,49 @@ export const gameNames: Record<string, string> = {
   wuwa: '명조', zzz: '젠레스 존 제로', hsr: '붕괴: 스타레일',
 };
 
-// 게임 배너 번호만 해석한다. rng.moe는 같은 번호라도 별도의 분류다.
-const bannerNames: Record<GachaAccount['game'], Record<string, string>> = {
+const groupNames = {
+  character: '캐릭터', weapon: '무기', standard: '상시', bangboo: '방부', beginner: '초보자', ticket: '선택권', other: '기타',
+};
+
+// 분류는 획득 품목이 아닌 배너 기준이다. 같은 분류 안에서도 원래 코드 체계와 유형을 구분한다.
+type BannerType = [group: keyof typeof groupNames, label: string];
+const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
   wuwa: {
-    1: '공명자 이벤트', 2: '무기 이벤트', 3: '상시 공명자', 4: '상시 무기', 5: '초보자', 6: '초보자 선택',
-    10: '콜라보 공명자', 11: '콜라보 무기', 12: '복각 공명자', 13: '복각 무기',
+    'game:1': ['character', '공명자 이벤트'],
+    'game:2': ['weapon', '무기 이벤트'],
+    'game:3': ['standard', '상시 공명자'],
+    'game:4': ['standard', '상시 무기'],
+    'game:5': ['beginner', '초보자'],
+    'game:6': ['beginner', '초보자 선택'],
+    'game:7': ['ticket', '감사 이벤트 선택권'],
+    'game:8': ['character', '새 여정 공명자'],
+    'game:9': ['weapon', '새 여정 무기'],
+    'game:10': ['character', '콜라보 공명자'],
+    'game:11': ['weapon', '콜라보 무기'],
+    'game:12': ['character', '복각 공명자'],
+    'game:13': ['weapon', '복각 무기'],
   },
   zzz: {
-    1: '상시 채널', 2: '독점 채널', 3: 'W-엔진 채널', 5: '방부 채널',
-    102: '복각 에이전트', 103: '복각 W-엔진',
+    'game:1': ['standard', '상시 채널'],
+    'game:2': ['character', '독점 채널'],
+    'game:3': ['weapon', 'W-엔진 채널'],
+    'game:5': ['bangboo', '방부 채널'],
+    'game:102': ['character', '복각 에이전트'],
+    'game:103': ['weapon', '복각 W-엔진'],
+    'rng.moe:1001': ['standard', '상시 채널 (rng.moe)'],
+    'rng.moe:2001': ['character', '독점 채널 (rng.moe)'],
+    'rng.moe:3001': ['weapon', 'W-엔진 채널 (rng.moe)'],
+    'rng.moe:5001': ['bangboo', '방부 채널 (rng.moe)'],
+    'rng.moe:12001': ['character', '독점 재개봉 (rng.moe)'],
+    'rng.moe:13001': ['weapon', 'W-엔진의 메아리 (rng.moe)'],
   },
   hsr: {
-    1: '상시 워프', 2: '초보자 워프', 11: '캐릭터 이벤트', 12: '광추 이벤트',
-    21: '콜라보 캐릭터', 22: '콜라보 광추',
+    'game:1': ['standard', '상시 워프'],
+    'game:2': ['beginner', '초보자 워프'],
+    'game:11': ['character', '캐릭터 이벤트'],
+    'game:12': ['weapon', '광추 이벤트'],
+    'game:21': ['character', '콜라보 캐릭터'],
+    'game:22': ['weapon', '콜라보 광추'],
   },
 };
 
@@ -70,29 +102,34 @@ const signals: Record<string, string> = { 4: 'S급', 3: 'A급', 2: 'B급' };
 export function buildHistory(account: GachaAccount) {
   const { game, records } = account;
   const labels = game === 'zzz' ? signals : stars;
-  const groups = new Map<string, Pull[]>();
+  const pools = new Map<string, { group: string; label: string; knownRanks: boolean; pulls: Pull[] }>();
   const rows = records.map((record, index) => {
     const { banner_scheme, banner_type, rank } = record;
     const pool = `${banner_scheme}:${banner_type}`;
-    const backup = banner_scheme === 'rng.moe';
-    const poolLabel = backup ? `rng.moe 유형 ${banner_type}` : bannerNames[game][banner_type] ?? `유형 ${banner_type}`;
+    let banner = pools.get(pool);
+    if (!banner) {
+      const type = bannerTypes[game][pool];
+      const backup = banner_scheme === 'rng.moe';
+      const [group, label] = type ?? ['other', backup ? `rng.moe 유형 ${banner_type}` : `유형 ${banner_type}`];
+      banner = { group, label, knownRanks: !backup || !!type, pulls: [] };
+      pools.set(pool, banner);
+    }
     const rankLabel = rank === null ? '미상'
-      : backup ? `rng.moe 등급 ${rank}` : labels[rank] ?? `등급 ${rank}`;
+      : banner.knownRanks && labels[rank] ? labels[rank]
+      : banner_scheme === 'rng.moe' ? `rng.moe 등급 ${rank}` : `등급 ${rank}`;
     const row: Pull = {
-      ...record, index, pool, poolLabel, rankLabel,
-      top: !backup && rank === (game === 'zzz' ? '4' : '5'),
+      ...record, index, group: banner.group, pool, poolLabel: banner.label, rankLabel,
+      top: banner.knownRanks && rank === (game === 'zzz' ? '4' : '5'),
       position: null, batchSize: 1,
     };
-    const group = groups.get(pool);
-    if (group) group.push(row);
-    else groups.set(pool, [row]);
+    banner.pulls.push(row);
     return row;
   });
 
   const banners: Banner[] = [];
   const milestones: Milestone[] = [];
   const unknown = (row: Pull) => row.rank === null || !labels[row.rank];
-  for (const [key, pulls] of groups) {
+  for (const [key, { group, label, knownRanks, pulls }] of pools) {
     // API의 최신순과 같은 시각의 원본 순번을 보존한다. 순번은 실제 선후를 보장하지 않는다.
     for (let start = 0; start < pulls.length;) {
       let end = start + 1;
@@ -106,12 +143,12 @@ export function buildHistory(account: GachaAccount) {
 
     const hits = pulls.flatMap((row, i) => row.top ? [i] : []);
     const latest = pulls[hits[0]] ?? null;
-    const reason = pulls[0].banner_scheme === 'rng.moe' ? '등급 코드 기준 미확인'
+    const reason = !knownRanks ? '등급 코드 기준 미확인'
       : pulls.slice(0, hits[0]).some(unknown) ? '등급 미상 기록 포함'
       : !latest ? '최고 등급 기록 없음'
       : latest.batchSize > 1 ? '동시각 획득 순서 미확인' : '';
     banners.push({
-      key, label: pulls[0].poolLabel, total: pulls.length, latest,
+      key, group, label, total: pulls.length, latest,
       after: reason ? null : hits[0], reason,
     });
 
@@ -131,11 +168,14 @@ export function buildHistory(account: GachaAccount) {
 
   // 새 획득이 추가되어도 기존 배너 간의 카드 순서는 유지한다.
   banners.sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }) || a.key.localeCompare(b.key));
+  const groups = Object.entries(groupNames).map(([key, label]) => ({
+    key, label, total: banners.reduce((sum, b) => b.group === key ? sum + b.total : sum, 0),
+  })).filter(group => group.total > 0);
   milestones.sort((a, b) => a.row.index - b.row.index);
   const present = new Set(rows.map(row => row.rankLabel));
   const order = new Set([...Object.values(labels).reverse(), ...present]);
   const ranks = [...order].filter(label => present.has(label));
-  return { rows, banners, ranks, milestones };
+  return { rows, groups, banners, ranks, milestones };
 }
 
 function localDay() {
@@ -151,13 +191,17 @@ export function periodRange(period: GachaPeriod, today = localDay()) {
   return { start: start.toISOString().slice(0, 10), end: today };
 }
 
+export function matchesPool(row: Pull, pool: string) {
+  return !pool || row.group === pool || row.pool === pool;
+}
+
 export function filterHistory(rows: Pull[], filters: GachaFilters, today?: string) {
   const { pool, rank, period, search } = filters;
   const range = periodRange(period, today);
   const term = search.trim().toLowerCase();
   return rows.filter(row => {
     const day = row.time.slice(0, 10); // API에서 이미 호스트 현지 시각으로 변환했다.
-    return (!pool || row.pool === pool) && (!rank || row.rankLabel === rank)
+    return matchesPool(row, pool) && (!rank || row.rankLabel === rank)
       && (!range || (day >= range.start && day <= range.end))
       && (!term || row.name?.toLowerCase().includes(term) || row.item_id?.toLowerCase().includes(term));
   });
