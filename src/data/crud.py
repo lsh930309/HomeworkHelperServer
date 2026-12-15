@@ -807,6 +807,33 @@ def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bo
     return batch, False
 
 
+def _dashboard_gacha_labels(owners):
+    """같은 서버에서 끝자리가 겹칠 때는 전체 UID 정렬 순으로 표기를 구분한다."""
+    labels = {}
+    for owner in sorted(owners):
+        game, server, uid = owner
+        masked = "••••" + (uid[-4:] if len(uid) > 4 and uid.isdecimal() else "")
+        key = game, server, masked
+        labels[key] = labels.get(key, 0) + 1
+        if labels[key] > 1:
+            masked += f" ({labels[key]})"
+        yield owner, masked
+
+
+def get_dashboard_gacha_uid(db: Session, *, game: str, server: str, uid_masked: str) -> str:
+    """화면에서 선택한 계정을 현재 목록에서 찾는다. 백업의 전체 UID는 별도로 대조한다."""
+    history = models.GachaHistory
+    rows = db.query(history.uid).filter_by(game=game, server=server).distinct()
+    owners = {(game, server, uid) for uid, in rows}
+    target = get_gacha_history_targets(db).get(game)
+    if target and target["server"] == server:
+        owners.add((game, server, target["uid"]))
+    for (_, _, uid), masked in _dashboard_gacha_labels(owners):
+        if masked == uid_masked:
+            return uid
+    raise ValueError("현재 대시보드에 없는 계정입니다.")
+
+
 def get_dashboard_gacha_history(db: Session) -> dict:
     """저장 이력과 현재 수집 대상을 합쳐 대시보드 표시용 필드만 반환한다."""
     targets = {
@@ -827,14 +854,9 @@ def get_dashboard_gacha_history(db: Session) -> dict:
         batches.setdefault(batch_key, []).append(record)
 
     accounts = []
-    labels = {}
-    for owner, batches in sorted(grouped.items()):
-        game, server, uid = owner
-        masked = "••••" + (uid[-4:] if len(uid) > 4 and uid.isdecimal() else "")
-        key = game, server, masked
-        labels[key] = labels.get(key, 0) + 1
-        if labels[key] > 1:
-            masked += f" ({labels[key]})"
+    for owner, masked in _dashboard_gacha_labels(grouped):
+        game, server, _ = owner
+        batches = grouped[owner]
         records = []
         for (instant, _), batch in sorted(batches.items(), key=lambda item: item[0][0], reverse=True):
             ordered, known = _dashboard_gacha_batch(game, batch)

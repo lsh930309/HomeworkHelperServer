@@ -8,6 +8,9 @@ from pathlib import Path
 from src.core.star_rail_station import decompress_srs
 
 
+MAX_BACKUP_BYTES = 16 * 1024 * 1024
+
+
 # rng.moe 배너 번호에서 젠존제 채널 번호로 변환한다. 102·103은 StarDB의 복각 확장이다.
 ZZZ_RNG_CHANNELS = {"1001": "1", "2001": "2", "3001": "3", "5001": "5", "12001": "102", "13001": "103"}
 ZZZ_RNG_POOLS = {channel: pool for pool, channel in ZZZ_RNG_CHANNELS.items()}
@@ -28,23 +31,28 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
     return fields
 
 
+def parse_backup_json(text: str) -> dict:
+    """파일과 대시보드 모두 중복된 필드를 덮어쓰지 않고 거절한다."""
+    data = json.loads(text, object_pairs_hook=_unique_fields)
+    if not isinstance(data, dict):
+        raise ValueError
+    return data
+
+
 def read_backup_file(path: Path, *, srs_profile: str | None = None, uid: str | None = None) -> dict:
     """지정한 백업만 읽고 SRS는 선택한 프로필을 스타레일 교환 형식으로 변환한다."""
     try:
         if not path.is_file():
             raise ValueError
-        limit = 16 * 1024 * 1024
         with path.open("rb") as stream:
-            raw = stream.read(limit + 1)
-        if len(raw) > limit:
+            raw = stream.read(MAX_BACKUP_BYTES + 1)
+        if len(raw) > MAX_BACKUP_BYTES:
             raise ValueError
         text = raw.decode("utf-8-sig")
         srs = text.startswith("srs")
         if srs:
             text = decompress_srs(text[3:])
-        data = json.loads(text, object_pairs_hook=_unique_fields)
-        if not isinstance(data, dict):
-            raise ValueError
+        data = parse_backup_json(text)
         if srs:
             return _srs_profile(data, srs_profile, uid)
         if srs_profile is not None or not (

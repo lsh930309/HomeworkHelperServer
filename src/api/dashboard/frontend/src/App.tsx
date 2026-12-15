@@ -1,7 +1,7 @@
 import React from 'react';
 import * as echarts from 'echarts';
 import './style.css';
-import GachaDashboard from './GachaDashboard';
+import GachaDashboard, { type GachaSelection } from './GachaDashboard';
 import type { GachaHistory } from './gachaHistory';
 
 type Range = { start: string; end: string };
@@ -68,13 +68,13 @@ export default function App() {
 }
 
 function HistoryPanel() {
-  const [request, setRequest] = React.useState({ game: '' });
+  const [request, setRequest] = React.useState<GachaSelection>({});
   const [data, setData] = React.useState<GachaHistory | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  const refresh = (game: string) => {
+  const refresh = (account = request) => {
     setData(null);
     setError(null);
-    setRequest({ game });
+    setRequest({ game: account.game, server: account.server, uid_masked: account.uid_masked });
   };
   React.useEffect(() => {
     const controller = new AbortController();
@@ -87,10 +87,10 @@ function HistoryPanel() {
     return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
   }, [request]);
 
-  if (data) return <GachaDashboard accounts={data.accounts} initialGame={request.game} refresh={refresh}/>;
+  if (data) return <GachaDashboard accounts={data.accounts} initialAccount={request} refresh={refresh}/>;
   return <main className="app">
     {error ? <div className="error" role="alert">
-      가챠 기록을 불러오지 못했습니다. {error} <button onClick={() => refresh(request.game)}>다시 시도</button>
+      가챠 기록을 불러오지 못했습니다. {error} <button onClick={() => refresh()}>다시 시도</button>
     </div> : <div className="card loading" role="status">가챠 기록을 불러오는 중…</div>}
   </main>;
 }

@@ -74,7 +74,7 @@
 .gacha .owner label { display: flex; align-items: center; }
 .gacha .reload, .app .empty .reload { display: inline-flex; gap: 6px; align-items: center; color: #cfdae8; font-size: 13px; min-height: 36px; }
 .gacha .record-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.gacha .record-actions a {
+.gacha .transfer-open {
   display: grid;
   place-items: center;
   width: 36px;
@@ -84,7 +84,65 @@
   border-radius: 7px;
   background: #0f1621;
 }
-.gacha .record-actions a:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
+.gacha .transfer-open:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
+.gacha .wuwa-transfer {
+  width: min(32rem,94vw);
+  max-height: 92dvh;
+  margin: auto;
+  padding: clamp(18px,4vw,28px);
+  border: 1px solid #f8d79640;
+  border-radius: 18px;
+  background: linear-gradient(155deg,#1b2736,#101721 65%);
+  box-shadow: 0 28px 95px #0008;
+  font: inherit;
+  font-size: 14px;
+  color: #d0d8e4;
+}
+.gacha .wuwa-transfer[open] { display: grid; gap: 16px; }
+.gacha .wuwa-transfer::backdrop { background: #03070dc9; }
+.gacha .wuwa-transfer h2 { font-size: 21px; color: var(--text); margin-top: 5px; }
+.gacha .wuwa-transfer a { color: var(--gold); text-underline-offset: .2em; }
+.gacha .wuwa-transfer a:hover { color: white; }
+.gacha .wuwa-transfer button { min-height: 40px; padding: 8px 14px; border: 1px solid #b8c5d244; }
+.gacha .wuwa-transfer button:enabled:hover { border-color: var(--gold); }
+.gacha .wuwa-transfer button:disabled { opacity: .65; }
+.gacha .wuwa-transfer .transfer-file {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 56px;
+  color: var(--gold);
+  border-style: dashed;
+  background: #f8d79608;
+}
+.gacha .transfer-feedback:empty { display: none; }
+.gacha .transfer-feedback dl {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  margin: 0;
+  padding-block: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  text-align: center;
+}
+.gacha .transfer-feedback dl div + div { border-left: 1px solid var(--line); }
+.gacha .transfer-feedback dt { font-size: 13px; color: var(--muted); }
+.gacha .transfer-feedback dd { margin: 0; font-size: 20px; font-weight: 700; }
+.gacha .transfer-feedback b, .gacha .transfer-feedback div:first-child dd { color: #78debe; }
+.gacha .transfer-feedback dl + p { margin-top: 10px; }
+.gacha .transfer-warning { color: #ffad9d; }
+.gacha .transfer-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.gacha .transfer-actions .primary:enabled { color: #211805; font-weight: 700; background: var(--gold); }
+.gacha .transfer-actions .primary:enabled:hover { background: #ffebc1; }
 .gacha select, .gacha .search, .gacha .reset, .gacha .pager button, .gacha .jump {
   background: #0f1621;
   border: 1px solid #b8c5d233;

@@ -1,5 +1,6 @@
 """로컬 호스트의 가챠 수집 대상과 이력을 관리한다. 게임사 조회는 시작하지 않는다."""
 
+import json
 import logging
 import time
 from typing import Any
@@ -9,7 +10,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.gacha_catalog import register_catalog_item
+from src.core.gacha_history import MAX_BACKUP_BYTES, parse_backup_json
 from src.core.gacha_stardb import prepare_stardb, stardb_submission
+from src.core.gacha_wuwatracker import check_wuwatracker, prepare_wuwatracker
 from src.data import crud
 
 
@@ -193,6 +196,63 @@ def create_gacha_history_router(get_db) -> APIRouter:
     @router.post("/import")
     def import_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):
         return submit(request, db, payload, "import")
+
+    def wuwatracker(request, db, payload, action):
+        headers = {"Cache-Control": "no-store"}
+        fields = {"server", "uid_masked", "backup"}
+        if action == "import":
+            fields.add("expected")
+        try:
+            if (not isinstance(payload, dict) or not fields <= payload.keys() <= fields | {"confirm_server"}
+                    or not all(isinstance(payload[k], str) for k in ("server", "uid_masked", "backup"))
+                    or type(payload.get("confirm_server", False)) is not bool):
+                raise ValueError
+            text = payload["backup"]
+            if len(text.encode("utf-8")) > MAX_BACKUP_BYTES:
+                raise ValueError
+            data = parse_backup_json(text.removeprefix("\ufeff"))
+            server = payload["server"]
+            uid = crud.get_dashboard_gacha_uid(db, game="wuwa", server=server, uid_masked=payload["uid_masked"])
+            owner = {"game": "wuwa", "server": server, "uid": uid}
+            check_wuwatracker(data, **owner)
+            confirmed = payload.get("confirm_server", False)
+            if action == "export":
+                history = crud.get_gacha_history(db, **owner)
+                summary, merged = prepare_wuwatracker(history, data, confirm_server=confirmed)
+                # 브라우저에서 숫자 식별자를 다시 해석하지 않도록 완성한 JSON을 문자열로 준다.
+                backup = None if merged is None else json.dumps(
+                    merged, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+                )
+                return JSONResponse({"summary": summary, "backup": backup}, headers=headers)
+
+            source = {**owner, "data": data, "confirm_server": confirmed}
+            if action == "import":
+                expected = payload["expected"]
+                if not isinstance(expected, dict) or "uid" in expected:
+                    raise ValueError
+                source["expected"] = {**expected, "uid": uid}
+            result = submit(request, db, source, action)
+            del result["uid"]
+            return JSONResponse(result, headers=headers)
+        except HTTPException as exc:
+            exc.headers = headers
+            raise
+        except (ValueError, RecursionError, OverflowError):
+            raise HTTPException(422, "선택한 명조 계정과 WuWa Tracker 뽑기 백업을 확인하세요.", headers=headers) from None
+        except SQLAlchemyError:
+            raise HTTPException(500, "명조 기록을 조회하지 못했습니다.", headers=headers) from None
+
+    @router.post("/wuwatracker/preview")
+    def preview_wuwatracker(request: Request, payload: Any = Body(None), db=Depends(get_db)):
+        return wuwatracker(request, db, payload, "preview")
+
+    @router.post("/wuwatracker/import")
+    def import_wuwatracker(request: Request, payload: Any = Body(None), db=Depends(get_db)):
+        return wuwatracker(request, db, payload, "import")
+
+    @router.post("/wuwatracker/export")
+    def export_wuwatracker(request: Request, payload: Any = Body(None), db=Depends(get_db)):
+        return wuwatracker(request, db, payload, "export")
 
     @router.post("/collect")
     def collect_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):

@@ -1,4 +1,5 @@
 import React from 'react';
+import WuWaTransfer from './WuWaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
@@ -151,22 +152,14 @@ function BannerArt({ game, row, index }: { game: string; row: Pull; index: numbe
   </svg>;
 }
 
-type DashboardProps = { accounts: GachaAccount[]; initialGame: string; refresh: (game: string) => void };
+export type GachaSelection = Partial<Pick<GachaAccount, 'game' | 'server' | 'uid_masked'>>;
+type DashboardProps = {
+  accounts: GachaAccount[];
+  initialAccount: GachaSelection;
+  refresh: (account?: GachaSelection) => void;
+};
 
-const wuwaTrackerLinks = [
-  {
-    href: 'https://wuwatracker.com/ko/import',
-    label: 'WuWa Tracker에 기록 올리기 · 가져오기 화면 (새 탭)',
-    arrow: 'M12 15V3 M7 8l5-5 5 5',
-  },
-  {
-    href: 'https://wuwatracker.com/ko/settings?category=data',
-    label: 'WuWa Tracker 데이터 설정에서 백업 다운로드 (새 탭)',
-    arrow: 'M12 3v12 M7 10l5 5 5-5',
-  },
-];
-
-export default function GachaDashboard({ accounts, initialGame, refresh }: DashboardProps) {
+export default function GachaDashboard({ accounts, initialAccount, refresh }: DashboardProps) {
   const games = Object.keys(gameNames).filter(game => accounts.some(a => a.game === game));
   const preferred = (game: string) => {
     const choices = accounts.filter(a => a.game === game);
@@ -175,9 +168,11 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
   };
   const [account, select] = React.useState(() => {
     const first = games.find(game => accounts.some(a => a.game === game && a.records.length));
-    return preferred(initialGame) ?? preferred(first ?? games[0]);
+    const { game, server, uid_masked } = initialAccount;
+    return accounts.find(a => a.game === game && a.server === server && a.uid_masked === uid_masked)
+      ?? preferred(game ?? '') ?? preferred(first ?? games[0]);
   });
-  const refreshButton = <button className="reload" onClick={() => refresh(account?.game ?? '')} title="호스트에 저장된 기록 다시 읽기">
+  const refreshButton = <button className="reload" onClick={() => refresh(account)} title="호스트에 저장된 기록 다시 읽기">
     <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
       <path d="M3 3V8H8 M3 8A7 7 0 1 1 4 14"/>
     </svg>새로고침
@@ -219,15 +214,8 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
         </div>
         <div className="record-actions">
           {refreshButton}
-          {account.game === 'wuwa' && wuwaTrackerLinks.map(({ href, label, arrow }) =>
-            <a key={href} href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
-              title={label} aria-label={label}>
-              <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
-                stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d={arrow}/><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>
-              </svg>
-            </a>
-          )}
+          {account.game === 'wuwa' && <WuWaTransfer key={accounts.indexOf(account)}
+            account={account} onImported={() => refresh(account)}/>}
         </div>
       </div>
     </header>

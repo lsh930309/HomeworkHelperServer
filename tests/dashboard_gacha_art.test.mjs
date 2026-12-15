@@ -27,8 +27,13 @@ const { output } = await build({
         import { createElement } from 'react';
         import { renderToStaticMarkup } from 'react-dom/server';
         import Dashboard from './src/GachaDashboard';
-        export const render = (accounts, initialGame) =>
-          renderToStaticMarkup(createElement(Dashboard, { accounts, initialGame }));
+        import { TransferDialog } from './src/WuWaTransfer';
+        export { TransferDialog, postTransfer } from './src/WuWaTransfer';
+        export { default as React } from 'react';
+        export const render = (accounts, initialGame, initialAccount) =>
+          renderToStaticMarkup(createElement(Dashboard, { accounts, initialAccount: { game: initialGame, ...initialAccount } }));
+        export const dialog = (account, direction) =>
+          renderToStaticMarkup(createElement(TransferDialog, { account, direction }));
       `;
       if (normalizePath(id).endsWith('/zzz-labels.json')) {
         return JSON.stringify({ ...JSON.parse(readFileSync(id, 'utf8')), [missing]: '그림 없는 품목' });
@@ -39,7 +44,8 @@ const { output } = await build({
 });
 // 스택 트레이스에는 번들 전체 대신 짧은 파일명을 남긴다.
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
-const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory, render } = await import(
+const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory,
+  render, dialog, postTransfer, React, TransferDialog } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -51,42 +57,180 @@ const cardsIn = html => [...html.matchAll(/<button [^>]*class="pool-card [^>]+>.
 const statsIn = html => html.match(/<section class="account-stats".*?<\/section>/s)[0];
 const textIn = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
-test('명조 계정과 새로고침 뒤에 WuWa Tracker 올리기와 내려받기만 고정 주소로 표시한다', t => {
+test('명조 계정과 새로고침 뒤에 두 대화상자 버튼을 표시하고 고정 주소는 각 창에서만 연다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
   const source = { ...account('wuwa', [pull('1404')]), uid_masked: '••••1234' };
   const html = render([source]);
   const header = html.match(/<header\b.*?<\/header>/s)[0];
-  assert.match(header, /계정.*<select.*••••1234.*<button[^>]*>.*새로고침<\/button>.*<a /s);
-  const links = header.match(/<a [^>]*>.*?<\/a>/gs);
-  assert.equal(links?.length, 2);
-  for (const [link, href, action] of [
-    [links[0], 'https://wuwatracker.com/ko/import', /올리기/],
-    [links[1], 'https://wuwatracker.com/ko/settings?category=data', /다운로드|내려받기/],
+  assert.match(header, /계정.*<select.*••••1234.*새로고침<\/button>.*aria-haspopup="dialog"/s);
+  assert.doesNotMatch(html, /<dialog|wuwatracker\.com/);
+  const buttons = header.match(/<button [^>]*aria-haspopup="dialog"[^>]*>.*?<\/button>/gs);
+  assert.equal(buttons?.length, 2);
+  const settings = 'https://wuwatracker.com/ko/settings?category=data';
+  for (const [button, direction, action, urls] of [
+    [buttons[0], 'export', /복원/, ['https://wuwatracker.com/ko/import', settings]],
+    [buttons[1], 'import', /가져오기/, [settings]],
   ]) {
-    const attr = name => link.match(new RegExp(' ' + name + '="([^"]*)"', 'i'))?.[1];
-    assert.equal(attr('href'), href);
-    assert.equal(attr('target'), '_blank');
-    assert.deepEqual(attr('rel').split(/\s+/).sort(), ['noopener', 'noreferrer']);
-    assert.equal(attr('referrerpolicy'), 'no-referrer');
-    for (const label of [attr('aria-label'), attr('title')]) {
-      assert.match(label, /WuWa Tracker.*새 탭/);
+    for (const attr of ['aria-label', 'title']) {
+      const label = button.match(new RegExp(' ' + attr + '="([^"]*)"'))?.[1];
+      assert.match(label, /WuWa Tracker/);
       assert.match(label, action);
     }
-    assert.match(link, /<svg [^>]*aria-hidden="true"/);
-    assert.equal(textIn(link), '');
-    assert.doesNotMatch(link, /1234|1404|asia|\sping=/);
+    assert.match(button, /<svg [^>]*aria-hidden="true"/);
+    assert.equal(textIn(button), '');
+    const view = dialog(source, direction);
+    assert.match(view, /<dialog\b/);
+    assert.match(view, /<input [^>]*type="file"/);
+    assert.match(view, /••••1234/);
+    const links = view.match(/<a [^>]*>/g);
+    assert.equal(links?.length, urls.length);
+    const hrefs = [];
+    for (const link of links) {
+      const attr = name => link.match(new RegExp(' ' + name + '="([^"]*)"', 'i'))?.[1];
+      hrefs.push(attr('href'));
+      assert.equal(attr('target'), '_blank');
+      assert.match(attr('aria-label'), /새 탭/);
+      assert.deepEqual(attr('rel').split(/\s+/).sort(), ['noopener', 'noreferrer']);
+      assert.equal(attr('referrerpolicy'), 'no-referrer');
+      assert.doesNotMatch(link, /1234|1404|asia|\sping=/);
+    }
+    assert.deepEqual(hrefs.sort(), urls.sort());
   }
   assert.doesNotMatch(html, /(?:src|action)="(?:https?:)?\/\//);
   assert.equal(requests.mock.callCount(), 0);
 });
 
-test('명조 계정에 기록이 없어도 바로가기를 제공하고 다른 게임과 빈 계정 화면에는 숨긴다', () => {
+test('명조 계정에 기록이 없어도 버튼을 제공하고 다른 게임과 빈 계정 화면에는 숨긴다', () => {
   const accounts = [account('wuwa', []), account('zzz', [pull('1191')]), account('hsr', [])];
   for (const html of [render([]), render(accounts, 'zzz'), render(accounts, 'hsr')]) {
     assert.match(html, /새로고침/);
     assert.doesNotMatch(html, /wuwatracker\.com|WuWa Tracker/);
   }
-  assert.equal(render(accounts, 'wuwa').match(/href="https:\/\/wuwatracker\.com\//g)?.length, 2);
+  assert.equal(render(accounts, 'wuwa').match(/aria-haspopup="dialog"/g)?.length, 2);
+});
+
+test('가져오기 후 갱신한 목록에서 선택한 서버와 마스킹 계정 번호를 모두 유지한다', () => {
+  const first = { ...account('wuwa', [pull('1404')]), collection_enabled: true, uid_masked: '••••1234' };
+  const chosen = { ...first, collection_enabled: false, uid_masked: '••••1234 (2)' };
+  const other = { ...chosen, server: 'eu' };
+  const html = render([first, other, chosen], 'wuwa', { server: chosen.server, uid_masked: chosen.uid_masked });
+  assert.match(html, /<option [^>]*selected[^>]*>asia · ••••1234 \(2\)<\/option>/);
+  assert.match(render([first, other], 'wuwa', chosen), /<option [^>]*selected[^>]*>asia · ••••1234<\/option>/);
+});
+
+test('파일 원문을 로컬 경로에만 보내고 반영 요청에만 사용자가 본 집계를 포함한다', async t => {
+  const source = { ...account('wuwa', [pull('1404')]), uid_masked: '••••1234' };
+  const backup = '{"marker":9007199254740993, "pulls": []}';
+  const summary = { total: 1, new: 1, duplicates: 0, held: 0, reasons: [] };
+  const { signal } = new AbortController();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => summary };
+  });
+  for (const action of ['preview', 'import', 'export']) {
+    const expected = action === 'import' ? summary : undefined;
+    await postTransfer(action, source, backup, true, signal, expected);
+    assert.equal(calls.length, 1);
+    const { url, options } = calls.pop();
+    assert.equal(url, '/api/gacha-history/wuwatracker/' + action);
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.signal, signal);
+    assert.deepEqual(JSON.parse(options.body), {
+      backup, server: source.server, uid_masked: source.uid_masked, confirm_server: true,
+      ...(expected && { expected }),
+    });
+  }
+});
+
+function transferControls(t, direction) {
+  // 실제 대화상자의 입력·확인 핸들러에 파일과 응답을 전달한다. DOM과 효과는 실행하지 않는다.
+  const refs = [];
+  let index, result;
+  t.mock.method(React, 'useEffect', () => {});
+  t.mock.method(React, 'useRef', initial => refs[index++] ??= { current: initial });
+  t.mock.method(React, 'useState', () => [result, next => { result = next; }]);
+  globalThis.window = { setTimeout() {}, clearTimeout() {} };
+  t.after(() => { delete globalThis.window; });
+  function controls() {
+    index = 0;
+    const tree = TransferDialog({ account: account('wuwa', []), direction });
+    const elements = [];
+    function inspect(node) {
+      if (!React.isValidElement(node)) return;
+      elements.push(node);
+      React.Children.forEach(node.props.children, inspect);
+    }
+    inspect(tree);
+    return {
+      input: elements.find(el => el.type === 'input')?.props,
+      action: elements.find(el => el.type === 'button' && el.props.className === 'primary')?.props,
+    };
+  }
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', (url, opts) => new Promise(resolve => calls.push({
+    url, body: JSON.parse(opts.body), signal: opts.signal, reply: body => resolve({ ok: true, json: () => body }),
+  })));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  async function choose(text) {
+    const target = { files: [new Blob([text])], value: '선택한 파일' };
+    controls().input.onChange({ target });
+    await tick();
+    assert.equal(target.value, '');
+  }
+  return { controls, calls, tick, choose };
+}
+
+test('늦은 파일 응답을 무시하고 새로 선택한 원본과 확인한 미리보기만 저장한다', async t => {
+  const { controls, calls, tick, choose } = transferControls(t, 'import');
+  const source = '{"marker":9007199254740993, "pulls": []}';
+  await choose('{"previous":true}');
+  await choose(source);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls[1].body.confirm_server, false);
+  calls[1].reply({ held: 1, reasons: ['server_unconfirmed'] });
+  await tick();
+  controls().action.onClick();
+  const summary = { total: 1, new: 1, duplicates: 0, held: 0, reasons: [] };
+  calls[2].reply(summary);
+  calls[0].reply({ ...summary, new: 0, duplicates: 1 });
+  await tick();
+  assert.equal(controls().action.disabled, false);
+  controls().action.onClick();
+  assert.deepEqual(calls.map(call => call.url.split('/').at(-1)), ['preview', 'preview', 'preview', 'import']);
+  assert.deepEqual(calls[3].body, { ...calls[1].body, backup: source, confirm_server: true, expected: summary });
+  calls[3].reply({ inserted: 1 });
+  await tick();
+  assert.equal(controls().input, undefined);
+});
+
+test('복원 사본이 있을 때만 명시적 다운로드로 원문을 보존한다', async t => {
+  const { controls, calls, tick, choose } = transferControls(t, 'export');
+  const clicks = [];
+  let blob;
+  t.mock.method(URL, 'createObjectURL', file => { blob = file; return 'blob:local'; });
+  globalThis.document = { createElement: () => ({ click() { clicks.push([this.href, this.download]); } }) };
+  t.after(() => { delete globalThis.document; });
+  const backup = '{"marker":9007199254740993, "pulls": [{"name":"합성"}]}';
+  const summary = { total: 1, ready: 1, matched: 0, held: 0, reasons: [] };
+  await choose('{"pulls":[]}');
+  assert.equal(controls().action.disabled, true);
+  assert.equal(calls[0].url, '/api/gacha-history/wuwatracker/export');
+  calls[0].reply({ summary, backup });
+  await tick();
+  assert.equal(controls().action.disabled, false);
+  assert.equal(clicks.length, 0);
+  controls().action.onClick();
+  assert.deepEqual(clicks, [['blob:local', 'restored-wuwatracker-pulls.json']]);
+  assert.equal(await blob.text(), backup);
+  await choose(backup);
+  calls[1].reply({ summary: { ...summary, ready: 0, matched: 1 }, backup: null });
+  await tick();
+  assert.equal(controls().action.disabled, true);
+  controls().action.onClick();
+  assert.equal(clicks.length, 1);
 });
 
 test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
