@@ -9,8 +9,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.core import gacha_catalog_sources
 from src.core.gacha_catalog import register_catalog_item
 from src.core.gacha_history import MAX_BACKUP_BYTES, parse_backup_json
+from src.core.gacha_rngmoe import prepare_rngmoe
 from src.core.gacha_stardb import prepare_stardb, stardb_submission
 from src.core.gacha_wuwatracker import check_wuwatracker, prepare_wuwatracker
 from src.data import crud
@@ -53,6 +55,14 @@ def run_catalog_sync(wakeup, shutdown_event, database_coordinator, database_sess
                 logging.getLogger(__name__).warning("가챠 일정 점검을 다음 시도로 연기합니다.")
         if not shutdown_event.is_set():
             wakeup.wait(max(0, retry_at - time.monotonic()))
+
+
+def _rngmoe_config():
+    # 설정 조회 실패와 사용자가 선택한 백업의 판독 실패를 구분한다.
+    try:
+        return gacha_catalog_sources.rngmoe_config()
+    except (OSError, ValueError, RecursionError, OverflowError):
+        raise HTTPException(502, "rng.moe 공개 배너 설정을 가져오지 못했습니다.") from None
 
 
 def create_gacha_history_router(get_db) -> APIRouter:
@@ -153,7 +163,7 @@ def create_gacha_history_router(get_db) -> APIRouter:
         """동일한 시점의 대조 결과와 선택한 형식의 제출 자료를 반환한다."""
         return stardb_result(payload, db, export=True)
 
-    def submit(request, db, payload, action):
+    def submit(request, db, payload, action, *, site=None):
         # 자동 검증 오류에 계정이나 원본 백업이 포함되지 않도록 입력 전체를 돌려주지 않는다.
         if not isinstance(payload, dict):
             raise HTTPException(422, "기록을 객체로 지정하세요.")
@@ -174,7 +184,7 @@ def create_gacha_history_router(get_db) -> APIRouter:
             elif action == "collect":
                 result = crud.collect_gacha_history(db, **payload)
             else:
-                result = crud.import_gacha_history(db, **payload)
+                result = crud.import_gacha_history(db, **payload, site=site)
         except crud.GachaHistoryConflict:
             raise HTTPException(409, "기록이 충돌하거나 대상 또는 미리보기가 변경되어 저장하지 않았습니다.") from None
         except ValueError:
@@ -197,9 +207,11 @@ def create_gacha_history_router(get_db) -> APIRouter:
     def import_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):
         return submit(request, db, payload, "import")
 
-    def wuwatracker(request, db, payload, action):
+    def dashboard_transfer(request, db, payload, game, action):
         headers = {"Cache-Control": "no-store"}
         fields = {"server", "uid_masked", "backup"}
+        if game == "zzz":
+            fields.add("site")
         if action == "import":
             fields.add("expected")
         try:
@@ -207,18 +219,28 @@ def create_gacha_history_router(get_db) -> APIRouter:
                     or not all(isinstance(payload[k], str) for k in ("server", "uid_masked", "backup"))
                     or type(payload.get("confirm_server", False)) is not bool):
                 raise ValueError
+            site = payload.get("site")
+            if game == "zzz" and site not in ("stardb", "rngmoe"):
+                raise ValueError
             text = payload["backup"]
             if len(text.encode("utf-8")) > MAX_BACKUP_BYTES:
                 raise ValueError
             data = parse_backup_json(text.removeprefix("\ufeff"))
             server = payload["server"]
-            uid = crud.get_dashboard_gacha_uid(db, game="wuwa", server=server, uid_masked=payload["uid_masked"])
-            owner = {"game": "wuwa", "server": server, "uid": uid}
-            check_wuwatracker(data, **owner)
+            uid = crud.get_dashboard_gacha_uid(db, game=game, server=server, uid_masked=payload["uid_masked"])
+            owner = {"game": game, "server": server, "uid": uid}
+            if game == "wuwa":
+                check_wuwatracker(data, **owner)
             confirmed = payload.get("confirm_server", False)
             if action == "export":
                 history = crud.get_gacha_history(db, **owner)
-                summary, merged = prepare_wuwatracker(history, data, confirm_server=confirmed)
+                if site == "stardb":
+                    summary, candidates = prepare_stardb(history, data, confirm_server=confirmed, format="rng")
+                    merged = stardb_submission(candidates) if candidates else None
+                elif site == "rngmoe":
+                    summary, merged = prepare_rngmoe(history, data, load_config=_rngmoe_config)
+                else:
+                    summary, merged = prepare_wuwatracker(history, data, confirm_server=confirmed)
                 # 브라우저에서 숫자 식별자를 다시 해석하지 않도록 완성한 JSON을 문자열로 준다.
                 backup = None if merged is None else json.dumps(
                     merged, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
@@ -231,28 +253,42 @@ def create_gacha_history_router(get_db) -> APIRouter:
                 if not isinstance(expected, dict) or "uid" in expected:
                     raise ValueError
                 source["expected"] = {**expected, "uid": uid}
-            result = submit(request, db, source, action)
+            result = submit(request, db, source, action, site=site)
             del result["uid"]
             return JSONResponse(result, headers=headers)
         except HTTPException as exc:
             exc.headers = headers
             raise
         except (ValueError, RecursionError, OverflowError):
-            raise HTTPException(422, "선택한 명조 계정과 WuWa Tracker 뽑기 백업을 확인하세요.", headers=headers) from None
+            detail = ("선택한 명조 계정과 WuWa Tracker 뽑기 백업을 확인하세요." if game == "wuwa"
+                      else "선택한 젠존제 계정과 사이트의 내보내기 파일을 확인하세요.")
+            raise HTTPException(422, detail, headers=headers) from None
         except SQLAlchemyError:
-            raise HTTPException(500, "명조 기록을 조회하지 못했습니다.", headers=headers) from None
+            raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.", headers=headers) from None
 
     @router.post("/wuwatracker/preview")
     def preview_wuwatracker(request: Request, payload: Any = Body(None), db=Depends(get_db)):
-        return wuwatracker(request, db, payload, "preview")
+        return dashboard_transfer(request, db, payload, "wuwa", "preview")
 
     @router.post("/wuwatracker/import")
     def import_wuwatracker(request: Request, payload: Any = Body(None), db=Depends(get_db)):
-        return wuwatracker(request, db, payload, "import")
+        return dashboard_transfer(request, db, payload, "wuwa", "import")
 
     @router.post("/wuwatracker/export")
     def export_wuwatracker(request: Request, payload: Any = Body(None), db=Depends(get_db)):
-        return wuwatracker(request, db, payload, "export")
+        return dashboard_transfer(request, db, payload, "wuwa", "export")
+
+    @router.post("/zzz/preview")
+    def preview_zzz(request: Request, payload: Any = Body(None), db=Depends(get_db)):
+        return dashboard_transfer(request, db, payload, "zzz", "preview")
+
+    @router.post("/zzz/import")
+    def import_zzz(request: Request, payload: Any = Body(None), db=Depends(get_db)):
+        return dashboard_transfer(request, db, payload, "zzz", "import")
+
+    @router.post("/zzz/export")
+    def export_zzz(request: Request, payload: Any = Body(None), db=Depends(get_db)):
+        return dashboard_transfer(request, db, payload, "zzz", "export")
 
     @router.post("/collect")
     def collect_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):

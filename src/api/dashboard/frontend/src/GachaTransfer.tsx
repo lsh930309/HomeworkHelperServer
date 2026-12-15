@@ -2,12 +2,17 @@ import React from 'react';
 import type { GachaAccount } from './gachaHistory';
 
 const actions = [
-  { direction: 'export', label: 'WuWa Tracker 복원 파일 만들기', arrow: 'M12 15V3 M7 8l5-5 5 5' },
-  { direction: 'import', label: 'WuWa Tracker 백업을 호스트에 가져오기', arrow: 'M12 3v12 M7 10l5 5 5-5' },
+  { direction: 'export', wuwa: 'WuWa Tracker 복원 파일 만들기', zzz: '젠존제 제출·복원 파일 만들기', arrow: 'M12 15V3 M7 8l5-5 5 5' },
+  { direction: 'import', wuwa: 'WuWa Tracker 백업을 호스트에 가져오기', zzz: '젠존제 백업을 호스트에 가져오기', arrow: 'M12 3v12 M7 10l5 5 5-5' },
 ] as const;
+const sites = [
+  { id: 'stardb', label: 'StarDB' },
+  { id: 'rngmoe', label: 'rng.moe' },
+] as const;
+type ZzzSite = typeof sites[number]['id'];
 type Direction = typeof actions[number]['direction'];
 type Props = { account: GachaAccount; onImported: () => void };
-type Summary = { total: number; held: number; reasons: string[] };
+type Summary = { total: number; held: number; reasons: string[]; time_shifted?: number; renumbered?: number };
 type ImportSummary = Summary & { new: number; duplicates: number };
 type ExportSummary = Summary & { ready: number; matched: number };
 type Result =
@@ -18,34 +23,41 @@ type Result =
   | { stage: 'export'; source: string; confirmed: boolean; summary: ExportSummary; backup: string | null };
 
 const reasons: Record<string, string> = {
-  conflict: '같은 시각의 뽑기 기록이 서로 달라요.',
+  conflict: '같은 기록의 내용이나 순서가 달라요.',
   incomplete_group: '일부만 남은 뽑기 묶음이 있어요.',
   missing_timezone: '획득 시각의 시간대가 없어요.',
   missing_item: '품목 ID가 없는 기록이 있어요.',
-  invalid_id: '품목 번호를 확인할 수 없어요.',
+  invalid_id: '기록 또는 품목 번호를 확인할 수 없어요.',
   invalid_count: '획득 수량을 확인할 수 없어요.',
   unknown_banner: '배너 종류를 확인할 수 없어요.',
-  unknown_item: '품목 이름이나 등급을 확인할 수 없어요.',
+  unknown_item: '품목 정보나 등급을 확인할 수 없어요.',
   precision_loss: '획득 시각을 초 단위로 보존할 수 없어요.',
   wuwa_order: '뽑기 순서나 파일 정렬 순서를 확인할 수 없어요.',
+  manual: '수동으로 입력한 기록이 있어요.',
+  rng_precision_loss: '획득 시각을 밀리초 단위로 보존할 수 없어요.',
+  rng_schedule: '공개 배너 설정에서 회차를 확인할 수 없어요.',
+  rng_store: '전체 백업에서 기록 저장소를 확인할 수 없어요.',
+  rng_region: '지원하지 않는 서버 시간대예요.',
 };
 
 export async function postTransfer(action: 'preview' | 'import' | 'export', account: GachaAccount,
-  backup: string, confirmServer: boolean, signal: AbortSignal, expected?: ImportSummary) {
-  const response = await fetch('/api/gacha-history/wuwatracker/' + action, {
+  backup: string, confirmServer: boolean, signal: AbortSignal, expected?: ImportSummary, site?: ZzzSite) {
+  const path = account.game === 'zzz' ? 'zzz' : 'wuwatracker';
+  const response = await fetch('/api/gacha-history/' + path + '/' + action, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, cache: 'no-store',
     redirect: 'error',
-    body: JSON.stringify({ server: account.server, uid_masked: account.uid_masked,
+    body: JSON.stringify({ site, server: account.server, uid_masked: account.uid_masked,
       backup, confirm_server: confirmServer, expected }),
   });
   if (!response.ok) throw response.status;
   return response.json();
 }
 
-function downloadBackup(backup: string) {
+function downloadBackup(backup: string, site?: ZzzSite) {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([backup], { type: 'application/json' }));
-  link.download = 'restored-wuwatracker-pulls.json';
+  link.download = site === 'stardb' ? 'stardb-zzz-rng.json'
+    : site === 'rngmoe' ? 'restored-zzz-rngmoe.json' : 'restored-wuwatracker-pulls.json';
   try {
     link.click();
   } finally {
@@ -53,11 +65,13 @@ function downloadBackup(backup: string) {
   }
 }
 
-export default function WuWaTransfer({ account, onImported }: Props) {
+export default function GachaTransfer({ account, onImported }: Props) {
   const [direction, setDirection] = React.useState<Direction | null>(null);
+  const game = account.game;
+  if (game !== 'wuwa' && game !== 'zzz') return null;
   return <>
-    {actions.map(({ direction, label, arrow }) =>
-      <button className="transfer-open" key={direction} title={label} aria-label={label}
+    {actions.map(({ direction, arrow, ...labels }) =>
+      <button className="transfer-open" key={direction} title={labels[game]} aria-label={labels[game]}
         aria-haspopup="dialog" onClick={() => setDirection(direction)}>
         <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -76,31 +90,37 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
   const dialog = React.useRef<HTMLDialogElement>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const pending = React.useRef<AbortController | null>(null);
+  const [site, setSite] = React.useState<ZzzSite | undefined>(account.game === 'zzz' ? 'stardb' : undefined);
   const [result, setResult] = React.useState<Result | null>(null);
   const exporting = direction === 'export';
+  const submission = exporting && site === 'stardb';
   const saving = result?.stage === 'saving';
   const saved = result?.stage === 'saved';
   const preview = result?.stage === 'preview' || result?.stage === 'export' ? result : null;
   const summary = preview?.summary;
   const additions = summary && ('new' in summary ? summary.new : summary.ready);
   const needsServer = summary?.reasons.includes('server_unconfirmed');
-  const ready = summary && !summary.reasons.length && !summary.held && additions
+  const held = summary && (summary.reasons.length > 0 || summary.held > 0);
+  const ready = additions && !needsServer && (!held || submission)
     && (preview?.stage === 'preview' || !!preview?.backup);
+
+  function cancelPending() {
+    pending.current?.abort();
+    pending.current = null;
+  }
 
   React.useEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
     return () => {
-      pending.current?.abort();
-      pending.current = null;
+      cancelPending();
       modal.close();
     };
   }, []);
 
   function dismiss() {
     if (saving) return;
-    pending.current?.abort();
-    pending.current = null;
+    cancelPending();
     dialog.current?.close();
     if (saved) onImported();
     else onDismiss();
@@ -112,7 +132,7 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
       void compare(preview.source, preview.confirmed, preview.summary);
     } else if (preview?.backup) {
       try {
-        downloadBackup(preview.backup);
+        downloadBackup(preview.backup, site);
       } catch {
         setResult({ stage: 'error', message: '다운로드를 시작하지 못했어요. 브라우저 설정을 확인하세요.' });
       }
@@ -128,14 +148,14 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
     setResult({ stage: expected ? 'saving' : 'checking' });
     try {
       if (typeof file !== 'string' && file.size > 16 * 1024 * 1024) {
-        setResult({ stage: 'error', message: '16 MiB 이하의 튜닝 기록 JSON을 선택하세요.' });
+        setResult({ stage: 'error', message: '16 MiB 이하의 백업 JSON을 선택하세요.' });
         return;
       }
       const source = typeof file === 'string' ? file
         : new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
       request.signal.throwIfAborted();
       const action = expected ? 'import' : exporting ? 'export' : 'preview';
-      const body = await postTransfer(action, account, source, confirmed, request.signal, expected);
+      const body = await postTransfer(action, account, source, confirmed, request.signal, expected, site);
       request.signal.throwIfAborted();
       if (expected) {
         if (body.inserted !== expected.new) throw new Error();
@@ -148,7 +168,8 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
     } catch (status) {
       if (pending.current !== request) return;
       const message = status === 409 ? '기록이 변경됐어요. 새로고침 후 다시 비교하세요.'
-        : status === 422 ? '선택한 계정과 서버, 튜닝 기록 파일 형식을 확인하세요.'
+        : status === 422 ? '선택한 계정과 서버, 사이트의 백업 파일 형식을 확인하세요.'
+        : status === 502 && exporting && site === 'rngmoe' ? 'rng.moe 공개 배너 설정을 불러오지 못했어요. 잠시 후 다시 시도하세요.'
         : expected ? '저장 결과를 확인할 수 없어요. 새로고침 후 기록을 먼저 확인하세요.'
         : request.signal.aborted ? '비교 시간이 초과됐어요. 호스트 연결을 확인하고 다시 시도하세요.'
         : '파일을 대조하지 못했어요. UTF-8 JSON과 호스트 연결을 확인하세요.';
@@ -159,17 +180,39 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
     }
   }
 
-  return <dialog className="wuwa-transfer" ref={dialog} aria-labelledby="transfer-title"
+  const title = !exporting ? '호스트로 기록 가져오기' : submission ? 'StarDB 제출 파일 만들기'
+    : site === 'rngmoe' ? '전체 복원 파일 만들기' : '복원 파일 만들기';
+  return <dialog className="gacha-transfer" ref={dialog} aria-labelledby="transfer-title"
     onCancel={event => { event.preventDefault(); dismiss(); }}>
     <div className="transfer-heading">
-      <small>WuWa Tracker · {account.server} · {account.uid_masked}</small>
-      <h2 id="transfer-title">{exporting ? '복원 파일 만들기' : '호스트로 기록 가져오기'}</h2>
+      <small>{site ? '젠레스 존 제로' : 'WuWa Tracker'} · {account.server} · {account.uid_masked}</small>
+      <h2 id="transfer-title">{title}</h2>
     </div>
     {!saved && <>
-      <p>WuWa Tracker의 <a href="https://wuwatracker.com/ko/settings?category=data" target="_blank"
+      {site && <div className="transfer-sites" role="group" aria-label="기록 사이트">
+        {sites.map(({ id, label }) =>
+          <button key={id} aria-pressed={site === id} disabled={saving} onClick={() => {
+            if (site === id || saving) return;
+            cancelPending();
+            setResult(null);
+            setSite(id);
+          }}>{label}</button>
+        )}
+      </div>}
+      {site === 'stardb' && <p>
+        <a href="https://stardb.gg/ko/account" target="_blank" rel="noopener noreferrer"
+          referrerPolicy="no-referrer" aria-label="StarDB 계정 (새 탭)">StarDB 계정 ↗</a>의
+        ‘UIGF Export (pulls only)’로 받은 최신 UIGF 4.1 JSON을 선택하세요.
+      </p>}
+      {site === 'rngmoe' && <p>
+        <a href="https://zzz.rng.moe/en/settings" target="_blank" rel="noopener noreferrer"
+          referrerPolicy="no-referrer" aria-label="rng.moe 설정 (새 탭)">rng.moe 설정 ↗</a>에서 받은 최신 전체 백업 JSON을 선택하세요.
+        {' '}{exporting ? '추가할 기록이 있으면 공개 배너 설정을 조회합니다.' : '선택한 계정의 신호 기록만 가져옵니다.'}
+      </p>}
+      {!site && <p>WuWa Tracker의 <a href="https://wuwatracker.com/ko/settings?category=data" target="_blank"
         rel="noopener noreferrer" referrerPolicy="no-referrer" aria-label="데이터 설정 (새 탭)">데이터 설정 ↗</a>에서
-        ‘튜닝 기록 내보내기’로 받은 최신 JSON을 선택하세요.</p>
-      <input type="file" hidden ref={input} accept=".json,application/json" onChange={event => {
+        ‘튜닝 기록 내보내기’로 받은 최신 JSON을 선택하세요.</p>}
+      <input key={site} type="file" hidden ref={input} accept=".json,application/json" onChange={event => {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (file) void compare(file);
@@ -186,16 +229,32 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
       {needsServer && <p>파일에 서버 정보가 없어요. <strong>{account.server}</strong> 서버에서 뽑은 기록인가요?</p>}
       {summary && !needsServer && <>
         <dl>
-          <div><dt>신규</dt><dd>{additions?.toLocaleString('ko-KR')}</dd></div>
+          <div><dt>{submission ? '제출 후보' : '신규'}</dt><dd>{additions?.toLocaleString('ko-KR')}</dd></div>
           <div><dt>중복</dt><dd>{('duplicates' in summary ? summary.duplicates : summary.matched).toLocaleString('ko-KR')}</dd></div>
           <div><dt>보류</dt><dd>{summary.held.toLocaleString('ko-KR')}</dd></div>
         </dl>
-        {summary.reasons.length > 0 || summary.held > 0
-          ? <p className="transfer-warning">{summary.reasons.map(key => reasons[key]).join(' ') || '기록을 확인할 수 없어요.'} 전체 작업을 보류합니다.</p>
-          : !additions && <p>{exporting ? '백업에 보충할 기록이 없어요.' : '호스트에 추가할 기록이 없어요.'}</p>}
+        {!!summary.time_shifted && <p>중복 중 {summary.time_shifted.toLocaleString('ko-KR')}건은 시각이 8시간 달라
+          {' '}{exporting ? '백업' : '호스트'}의 기존 시각을 유지합니다.</p>}
+        {!!summary.renumbered && <p>복원 파일에서 배너 회차를 대조해 기존 기록 {summary.renumbered.toLocaleString('ko-KR')}건의 순번을 조정했습니다.</p>}
+        {held
+          ? <p className="transfer-warning">{summary.reasons.map(key => reasons[key]).join(' ') || '기록을 확인할 수 없어요.'}
+            {' '}{submission && ready ? '보류분을 제외한 후보만 담습니다.' : '전체 작업을 보류합니다.'}</p>
+          : !additions && <p>{submission ? 'StarDB에 제출할 새 기록이 없어요.'
+            : exporting ? '백업에 보충할 기록이 없어요.' : '호스트에 추가할 기록이 없어요.'}</p>}
       </>}
     </div>
-    {exporting && <small>다운로드한 파일은 데이터 설정의 ‘튜닝 기록 가져오기’에서 직접 적용하세요.
+    {submission && <div className="transfer-notice">
+      <strong>제출한 계정 ID와 기록이 공개될 수 있습니다.</strong>
+      <p>StarDB에 같은 계정을 연결한 뒤 <a href="https://stardb.gg/ko/zzz/rngmoe-import"
+        target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+        aria-label="StarDB 제출 화면 (새 탭)">제출 화면 ↗</a>에서
+        {' '}<b>HomeworkHelperServer</b> 프로필을 선택하세요. 이 파일은 rng.moe 복원에는 사용할 수 없습니다.</p>
+    </div>}
+    {exporting && site === 'rngmoe' && <div className="transfer-notice">
+      <strong>복원 시 모든 프로필과 설정이 교체됩니다.</strong>
+      <p>백업 이후 추가한 기록이 사라질 수 있습니다. 원본 백업은 따로 보관하세요.</p>
+    </div>}
+    {exporting && !site && <small>다운로드한 파일은 데이터 설정의 ‘튜닝 기록 가져오기’에서 직접 적용하세요.
       {' '}<a href="https://wuwatracker.com/ko/import" target="_blank" rel="noopener noreferrer"
         referrerPolicy="no-referrer" aria-label="게임 기록 등록 (새 탭)">게임 기록 등록 ↗</a></small>}
     <div className="transfer-actions">
@@ -203,7 +262,7 @@ export function TransferDialog({ account, direction, onDismiss, onImported }: Pr
       {needsServer && preview
         ? <button className="primary" onClick={() => compare(preview.source, true)}>네, {account.server} 서버입니다</button>
         : !saved && <button className="primary" disabled={!ready} onClick={apply}>
-          {exporting ? '복원 파일 다운로드' : '호스트에 저장'}
+          {submission ? 'RNG 제출 파일 다운로드' : exporting ? '복원 파일 다운로드' : '호스트에 저장'}
         </button>}
     </div>
   </dialog>;

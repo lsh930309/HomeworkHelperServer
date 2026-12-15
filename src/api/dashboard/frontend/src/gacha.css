@@ -85,7 +85,7 @@
   background: #0f1621;
 }
 .gacha .transfer-open:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
-.gacha .wuwa-transfer {
+.gacha .gacha-transfer {
   width: min(32rem,94vw);
   max-height: 92dvh;
   margin: auto;
@@ -98,15 +98,29 @@
   font-size: 14px;
   color: #d0d8e4;
 }
-.gacha .wuwa-transfer[open] { display: grid; gap: 16px; }
-.gacha .wuwa-transfer::backdrop { background: #03070dc9; }
-.gacha .wuwa-transfer h2 { font-size: 21px; color: var(--text); margin-top: 5px; }
-.gacha .wuwa-transfer a { color: var(--gold); text-underline-offset: .2em; }
-.gacha .wuwa-transfer a:hover { color: white; }
-.gacha .wuwa-transfer button { min-height: 40px; padding: 8px 14px; border: 1px solid #b8c5d244; }
-.gacha .wuwa-transfer button:enabled:hover { border-color: var(--gold); }
-.gacha .wuwa-transfer button:disabled { opacity: .65; }
-.gacha .wuwa-transfer .transfer-file {
+.gacha .gacha-transfer[open] { display: grid; gap: 16px; }
+.gacha .gacha-transfer::backdrop { background: #03070dc9; }
+.gacha .gacha-transfer h2 { font-size: 21px; color: var(--text); margin-top: 5px; }
+.gacha .gacha-transfer a { color: var(--gold); text-underline-offset: .2em; }
+.gacha .gacha-transfer a:hover { color: white; }
+.gacha .gacha-transfer button { min-height: 40px; padding: 8px 14px; border: 1px solid #b8c5d244; }
+.gacha .gacha-transfer button:enabled:hover { border-color: var(--gold); }
+.gacha .gacha-transfer button:disabled { opacity: .65; }
+.gacha .transfer-sites {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  padding: 4px;
+  gap: 4px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.gacha .transfer-sites button { border-color: transparent; color: var(--muted); font-weight: 650; }
+.gacha .transfer-sites button[aria-pressed=true] {
+  border-color: #f8d79655;
+  color: var(--gold);
+  background: #f8d79618;
+}
+.gacha .gacha-transfer .transfer-file {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -131,8 +145,17 @@
 .gacha .transfer-feedback dt { font-size: 13px; color: var(--muted); }
 .gacha .transfer-feedback dd { margin: 0; font-size: 20px; font-weight: 700; }
 .gacha .transfer-feedback b, .gacha .transfer-feedback div:first-child dd { color: #78debe; }
-.gacha .transfer-feedback dl + p { margin-top: 10px; }
+.gacha .transfer-feedback :is(dl,p) + p { margin-top: 10px; }
 .gacha .transfer-warning { color: #ffad9d; }
+.gacha .transfer-notice {
+  padding: 12px 14px;
+  background: #f8d7960d;
+  border-inline-start: 3px solid #f8d79699;
+  border-radius: 3px 8px 8px 3px;
+  font-size: 13px;
+}
+.gacha .transfer-notice strong { color: var(--gold); }
+.gacha .transfer-notice p { margin-top: 4px; }
 .gacha .transfer-actions {
   display: flex;
   justify-content: flex-end;

@@ -896,7 +896,7 @@ def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
             or ("timestamp_ms" in left) != ("timestamp_ms" in right))
 
 
-def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, mode: str):
+def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, mode: str, site: str | None = None):
     """직접 저장과 백업 미리보기 모두 같은 소유자·묶음 단위로 판정한다."""
     parsed = read_history(data, **owner)
     if type(confirm_server) is not bool:
@@ -905,6 +905,11 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
     wuwa = owner["game"] == "wuwa"
     importing = mode != "save"
     from_stardb = mode == "import" and stardb_profile(data, parsed) is not None
+    # 대시보드의 사이트 선택은 출처를 지정하지 않는다. 판독한 형식과 일치해야 한다.
+    if site is not None and not (
+        (site == "stardb" and from_stardb) or (site == "rngmoe" and parsed.get("format") == "rng.moe")
+    ):
+        raise ValueError("선택한 사이트에서 내보낸 젠존제 백업이 필요합니다.")
     records = parsed["records"]
     reasons = set()
     if not parsed["server_verified"] and not confirm_server:
@@ -1020,11 +1025,11 @@ def save_gacha_history(db: Session, *, game: str, server: str, uid: str, data: d
 
 def import_gacha_history(
     db: Session, *, game: str, server: str, uid: str, data: dict,
-    confirm_server: bool = False, expected: dict | None = None,
+    confirm_server: bool = False, expected: dict | None = None, site: str | None = None,
 ) -> dict:
     """미리보기는 읽기 전용이다. 사용자가 확인한 집계가 여전히 맞을 때만 반영한다."""
     owner = {"game": game, "server": server, "uid": uid}
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=confirm_server, mode="import")
+    preview, additions = _gacha_plan(db, owner, data, confirm_server=confirm_server, mode="import", site=site)
     if expected is None:
         return preview
     if preview["reasons"] or expected != preview:

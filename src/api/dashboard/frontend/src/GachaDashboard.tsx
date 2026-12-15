@@ -1,5 +1,5 @@
 import React from 'react';
-import WuWaTransfer from './WuWaTransfer';
+import GachaTransfer from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
@@ -214,8 +214,7 @@ export default function GachaDashboard({ accounts, initialAccount, refresh }: Da
         </div>
         <div className="record-actions">
           {refreshButton}
-          {account.game === 'wuwa' && <WuWaTransfer key={accounts.indexOf(account)}
-            account={account} onImported={() => refresh(account)}/>}
+          <GachaTransfer key={accounts.indexOf(account)} account={account} onImported={() => refresh(account)}/>
         </div>
       </div>
     </header>

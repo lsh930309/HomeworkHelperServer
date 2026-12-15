@@ -27,8 +27,8 @@ const { output } = await build({
         import { createElement } from 'react';
         import { renderToStaticMarkup } from 'react-dom/server';
         import Dashboard from './src/GachaDashboard';
-        import { TransferDialog } from './src/WuWaTransfer';
-        export { TransferDialog, postTransfer } from './src/WuWaTransfer';
+        import { TransferDialog } from './src/GachaTransfer';
+        export { TransferDialog, postTransfer } from './src/GachaTransfer';
         export { default as React } from 'react';
         export const render = (accounts, initialGame, initialAccount) =>
           renderToStaticMarkup(createElement(Dashboard, { accounts, initialAccount: { game: initialGame, ...initialAccount } }));
@@ -106,7 +106,30 @@ test('명조 계정에 기록이 없어도 버튼을 제공하고 다른 게임�
     assert.match(html, /새로고침/);
     assert.doesNotMatch(html, /wuwatracker\.com|WuWa Tracker/);
   }
+  assert.doesNotMatch(render(accounts, 'hsr'), /aria-haspopup="dialog"/);
   assert.equal(render(accounts, 'wuwa').match(/aria-haspopup="dialog"/g)?.length, 2);
+});
+
+test('젠존제는 두 방향 모두 StarDB를 기본으로 열고 명조에는 사이트 선택이 없다', t => {
+  const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
+  const zzz = account('zzz', [pull('1191')]);
+  const accounts = [account('wuwa', []), zzz];
+  const header = render(accounts, 'zzz').match(/<header\b.*?<\/header>/s)[0];
+  assert.equal(header.match(/aria-haspopup="dialog"/g)?.length, 2);
+  assert.doesNotMatch(header, /stardb\.gg|zzz\.rng\.moe|<dialog/);
+  for (const direction of ['import', 'export']) {
+    const html = dialog(zzz, direction);
+    assert.match(html, /<dialog\b/);
+    assert.match(html, /<button[^>]*aria-pressed="true"[^>]*>StarDB/);
+    assert.match(html, /<button[^>]*aria-pressed="false"[^>]*>rng\.moe/);
+    assert.match(html, /href="https:\/\/stardb\.gg\/ko\/account"/);
+    if (direction === 'export') {
+      assert.match(html, /href="https:\/\/stardb\.gg\/ko\/zzz\/rngmoe-import"/);
+      assert.match(html, /공개/);
+    }
+    assert.doesNotMatch(dialog(accounts[0], direction), /StarDB|rng\.moe/);
+  }
+  assert.equal(requests.mock.callCount(), 0);
 });
 
 test('가져오기 후 갱신한 목록에서 선택한 서버와 마스킹 계정 번호를 모두 유지한다', () => {
@@ -145,18 +168,22 @@ test('파일 원문을 로컬 경로에만 보내고 반영 요청에만 사용�
   }
 });
 
-function transferControls(t, direction) {
+function transferControls(t, direction, game = 'wuwa') {
   // 실제 대화상자의 입력·확인 핸들러에 파일과 응답을 전달한다. DOM과 효과는 실행하지 않는다.
-  const refs = [];
-  let index, result;
+  const refs = [], state = [];
+  let index;
   t.mock.method(React, 'useEffect', () => {});
   t.mock.method(React, 'useRef', initial => refs[index++] ??= { current: initial });
-  t.mock.method(React, 'useState', () => [result, next => { result = next; }]);
+  t.mock.method(React, 'useState', initial => {
+    const slot = index++;
+    if (!(slot in state)) state[slot] = initial;
+    return [state[slot], next => { state[slot] = next; }];
+  });
   globalThis.window = { setTimeout() {}, clearTimeout() {} };
   t.after(() => { delete globalThis.window; });
   function controls() {
     index = 0;
-    const tree = TransferDialog({ account: account('wuwa', []), direction });
+    const tree = TransferDialog({ account: account(game, []), direction });
     const elements = [];
     function inspect(node) {
       if (!React.isValidElement(node)) return;
@@ -165,6 +192,9 @@ function transferControls(t, direction) {
     }
     inspect(tree);
     return {
+      site: name => elements.find(el => el.type === 'button' && el.props.children === name).props,
+      links: elements.filter(el => el.type === 'a').map(el => el.props),
+      text: elements.flatMap(el => React.Children.toArray(el.props.children).filter(c => typeof c === 'string')).join(' '),
       input: elements.find(el => el.type === 'input')?.props,
       action: elements.find(el => el.type === 'button' && el.props.className === 'primary')?.props,
     };
@@ -206,13 +236,18 @@ test('늦은 파일 응답을 무시하고 새로 선택한 원본과 확인한 
   assert.equal(controls().input, undefined);
 });
 
-test('복원 사본이 있을 때만 명시적 다운로드로 원문을 보존한다', async t => {
-  const { controls, calls, tick, choose } = transferControls(t, 'export');
+function captureDownload(t) {
   const clicks = [];
   let blob;
   t.mock.method(URL, 'createObjectURL', file => { blob = file; return 'blob:local'; });
   globalThis.document = { createElement: () => ({ click() { clicks.push([this.href, this.download]); } }) };
   t.after(() => { delete globalThis.document; });
+  return { clicks, text: () => blob.text() };
+}
+
+test('복원 사본이 있을 때만 명시적 다운로드로 원문을 보존한다', async t => {
+  const { controls, calls, tick, choose } = transferControls(t, 'export');
+  const { clicks, text } = captureDownload(t);
   const backup = '{"marker":9007199254740993, "pulls": [{"name":"합성"}]}';
   const summary = { total: 1, ready: 1, matched: 0, held: 0, reasons: [] };
   await choose('{"pulls":[]}');
@@ -224,13 +259,70 @@ test('복원 사본이 있을 때만 명시적 다운로드로 원문을 보존�
   assert.equal(clicks.length, 0);
   controls().action.onClick();
   assert.deepEqual(clicks, [['blob:local', 'restored-wuwatracker-pulls.json']]);
-  assert.equal(await blob.text(), backup);
+  assert.equal(await text(), backup);
   await choose(backup);
   calls[1].reply({ summary: { ...summary, ready: 0, matched: 1 }, backup: null });
   await tick();
   assert.equal(controls().action.disabled, true);
   controls().action.onClick();
   assert.equal(clicks.length, 1);
+});
+
+test('젠존제는 StarDB 보류분을 제외한 제출 파일과 rng.moe 전체 복원본을 구분한다', async t => {
+  const { controls, calls, tick, choose } = transferControls(t, 'export', 'zzz');
+  const { clicks, text } = captureDownload(t);
+  const summary = { total: 2, matched: 0, ready: 1, held: 1, reasons: ['unknown_item'] };
+  await choose('{"nap":[]}');
+  assert.equal(calls[0].url, '/api/gacha-history/zzz/export');
+  assert.equal(calls[0].body.site, 'stardb');
+  calls[0].reply({ summary, backup: '{"submission":1}' });
+  await tick();
+  assert.match(controls().text, /보류분을 제외/);
+  assert.equal(controls().action.disabled, false);
+  controls().action.onClick();
+  assert.equal(await text(), '{"submission":1}');
+  controls().site('rng.moe').onClick();
+  assert.equal(controls().action.disabled, true);
+  assert.match(controls().text, /모든 프로필과 설정이 교체/);
+  const [link] = controls().links;
+  assert.equal(link.href, 'https://zzz.rng.moe/en/settings');
+  assert.equal(link.referrerPolicy, 'no-referrer');
+  await choose('{"data":{}}');
+  assert.equal(calls[1].body.site, 'rngmoe');
+  calls[1].reply({ summary: { ...summary, held: 0, matched: 1, reasons: [], renumbered: 1 }, backup: '{"all":1}' });
+  await tick();
+  assert.match(controls().text, /순번/);
+  assert.equal(clicks.length, 1);
+  controls().action.onClick();
+  assert.equal(await text(), '{"all":1}');
+  assert.deepEqual(clicks.map(([, name]) => name), ['stardb-zzz-rng.json', 'restored-zzz-rngmoe.json']);
+});
+
+test('사이트 변경 시 이전 서버 확인과 늦은 응답을 폐기하고 저장 중에는 전환하지 않는다', async t => {
+  const { controls, calls, tick, choose } = transferControls(t, 'import', 'zzz');
+  await choose('{"previous":true}');
+  calls[0].reply({ held: 1, reasons: ['server_unconfirmed'] });
+  await tick();
+  controls().action.onClick();
+  assert.equal(calls[1].body.confirm_server, true);
+  controls().site('rng.moe').onClick();
+  assert.ok(calls[1].signal.aborted);
+  assert.equal(controls().action.disabled, true);
+  const source = '{"current":true}';
+  await choose(source);
+  const summary = { total: 2, duplicates: 1, time_shifted: 1, new: 1, held: 0, reasons: [] };
+  calls[2].reply(summary);
+  calls[1].reply({ ...summary, new: 0, time_shifted: 0 });
+  await tick();
+  assert.match(controls().text, /8시간/);
+  controls().action.onClick();
+  assert.equal(controls().site('StarDB').disabled, true);
+  assert.equal(calls[3].url, '/api/gacha-history/zzz/import');
+  assert.deepEqual(calls[3].body, { site: 'rngmoe', server: 'asia', uid_masked: '••••',
+    backup: source, confirm_server: false, expected: summary });
+  calls[3].reply({ inserted: 1 });
+  await tick();
+  assert.equal(controls().input, undefined);
 });
 
 test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
