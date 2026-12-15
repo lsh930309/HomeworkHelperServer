@@ -14,7 +14,7 @@
 | `tools/windows_session_probe.py` | 일회성 InteractiveToken에서 비활성 데스크톱 관찰 또는 설치에 필요한 OBS 정상 종료. SYSTEM 토큰 복제·강제 종료 없음 |
 | `tools/windows_media_probe.py` | 설치 전 미디어·음량·포커스 검수와 격리된 실제 사이드바 렌더링. 운영 DB는 표시 필드만 읽고 조작은 명시한 시나리오만 수행 |
 | `tools/ssh_host_testbench.py` | 설치 패키지 shadow copy의 격리 API 시험. 운영 설치·서비스·전원·게임 시험에 사용하지 않음 |
-| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단과 [가져오기](#가챠-백업-미리보기와-가져오기), [젠존제 StarDB 대조](#젠존제-stardb-대조), [젠존제·명조 수집 설정과 조회](#가챠-수집-대상-설정과-조회), [공개 도감 등록](#가챠-품목의-공개-도감-등록) |
+| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단과 [가져오기](#가챠-백업-미리보기와-가져오기), [젠존제 StarDB 대조·제출 파일 생성·반영 확인](#젠존제-stardb-대조), [젠존제·명조 수집 설정과 조회](#가챠-수집-대상-설정과-조회), [공개 도감 등록](#가챠-품목의-공개-도감-등록) |
 | `tools/wuwa_resource_testbench.py` | 명조 글로벌 아시아 런처 인증을 호스트 안에서만 사용해 일반·초과 자원 필드를 1회 읽고 허용한 수치·상태만 출력 |
 | `tools/verify_remote_controller.py`, `tools/smoke_*.py` | 기존 원격 계약 자동 검증. 변경 범위에 필요한 검사만 선택 |
 | `tools/diagnose_button.py` | 명시적으로 요청된 Windows 입력 이벤트 조사. 일반 진단에서 자동 실행하지 않음 |
@@ -208,18 +208,50 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
 
 #### 젠존제 StarDB 대조
 
-호스트 API가 실행 중인 PC에서 StarDB로부터 내보낸 UIGF 4.1 JSON 파일과 **호스트에 저장된 기록**을
-대조한다. 예시의 서버와 파일명을 바꾸고 UID는 실행 후 숨김 입력창에 입력한다.
+StarDB에 빠진 **과거 기록**을 보충할 때 사용한다. 해당 배너에 이미 기록이 있으면 가장 오래된
+기록보다 앞선 항목만 보충한다. [대조 기준과 공개 범위](../data-safety-policy.md#젠존제-기록과-stardb-내보내기-파일-대조)를
+먼저 확인한다. 도구가 직접 사이트에 로그인하거나 기록을 올리지는 않는다.
+
+StarDB에서 내려받은 UIGF 4.1 JSON 파일을 준비한다. 아래 예시의 서버와 파일명을 바꾸고
+각 명령을 실행한 뒤 숨김 입력창에 UID를 입력한다. 사이트 파일에 서버 정보가 없으면 계정의
+서버를 직접 확인한 뒤 해당 명령에 `--confirm-server`를 추가한다.
+
+**1. 호스트 API가 실행 중인 PC에서 먼저 대조한다.**
 
 ```bash
 python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb.json --stardb-preview
 ```
 
-파일에 서버가 없으면 해당 UID의 서버를 직접 확인한 뒤 같은 명령에 `--confirm-server`를 추가한다.
-명령이 성공하면 종료 코드 0과 함께 호스트 기록의 전체·일치·후보·보류 건수와 보류 사유를 표시한다.
-후보 수는 파일을 내보낸 시점을 기준으로 하므로 실제 사이트 상태와 다를 수 있다. 이 명령은
-외부 전송이나 가져오기를 실행하지 않는다. 종료 코드 2가 나오면 파일 형식·서버·계정과
-로컬 호스트 연결을 확인한다. [대조 기준과 공개 범위](../data-safety-policy.md#젠존제-기록과-stardb-내보내기-파일-대조)를 참조한다.
+종료 코드 0이면 호스트 기록의 전체·일치·후보·보류 건수와 보류 사유를 확인할 수 있다.
+후보 수는 사이트 파일을 내보낸 시점을 기준으로 한다.
+
+**2. 같은 PC에서 제출할 기록을 새 파일로 저장한다.**
+
+```bash
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb.json --stardb-export past-pulls.json
+```
+
+현재 대조 결과와 공개 안내를 확인한 뒤 정확히 `내보내기`를 입력한다. 제출 파일에는 선택한 계정의
+UID와 개별 획득 기록이 들어가므로 안전하게 보관한다. 보류된 항목은 제외하고 기존 파일은 덮어쓰지 않는다.
+저장 성공, 취소 또는 모두 일치하여 후보가 없으면 종료 코드 0이다. 취소하거나 후보가 없으면 파일을
+만들지 않는다. 보류 사유로 후보가 전혀 없거나 파일 생성에 실패하면 종료 코드 2다.
+
+**업로드한 기록은 다른 사용자에게 공개될 수 있다.** 사이트에 로그인해 일반 가져오기로 해당 UID를 미리
+연결하고, 공개 범위에 동의할 때만 [StarDB 가져오기](https://stardb.gg/en/uigf-import)에서 직접
+`past-pulls.json`을 선택해 제출한다. 제출한 파일은 그대로 두고 사이트에서 다시 내보낸 백업을
+`stardb-after.json`으로 받는다.
+
+**3. 제출한 파일과 새 백업을 로컬에서 비교한다.**
+
+```bash
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb-after.json --stardb-verify past-pulls.json
+```
+
+이 단계에는 호스트 연결이 필요 없다. 일치한 건수(`confirmed`)와 확인되지 않은 건수(`remaining`)를
+표시한다. 모두 일치하면 `status=confirmed`와 종료 코드 0, 일부만 일치하거나 일치한 기록이 없으면
+각각 `partial` 또는 `unverified`와 종료 코드 2다. 결과가 불확실하면 다시 제출하기 전에 새 백업으로
+대조한다. 어느 단계에서든 입력 오류로 종료 코드 2가 나오면 파일·계정·서버를 확인하고,
+대조나 생성 단계라면 로컬 호스트 연결도 확인한다.
 
 ### 가챠 품목의 공개 도감 등록
 

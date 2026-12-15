@@ -2,8 +2,11 @@
 
 import io
 import json
+import os
 import sys
+from contextlib import contextmanager
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +17,7 @@ from test_gacha_history_storage import PATH, client, records, save, signals
 pytestmark = pytest.mark.usefixtures("resource_test_isolation")
 OWNER = dict(game="zzz", server="prod_gf_jp", uid="123456789")
 PREVIEW = PATH + "/stardb/preview"
+EXPORT = PATH + "/stardb/export"
 FIRST, SECOND, THIRD = ("9007199254740992001", "9007199254740992002", "9007199254740992003")
 
 
@@ -35,7 +39,7 @@ def history(client):
 
 
 def test_preview_is_local_and_only_reports_selected_account_totals(client):
-    save(client, OWNER, export(pull(FIRST), pull(SECOND), server=OWNER["server"]), 2)
+    save(client, OWNER, export(pull(FIRST), pull(SECOND, time="2026-06-01 11:59:59"), server=OWNER["server"]), 2)
     other = {**OWNER, "uid": "222222222"}
     save(client, other, signals(THIRD, owner=other), 1)
     before = history(client)
@@ -46,6 +50,21 @@ def test_preview_is_local_and_only_reports_selected_account_totals(client):
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json() == dict(total=2, matched=1, ready=1, held=0, reasons=[])
+    result = client.post(EXPORT, json={**OWNER, "data": remote, "confirm_server": True})
+    assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+    assert result.json()["summary"] == response.json()
+    batch = result.json()["data"]
+    assert set(batch) == {"info", "nap"}
+    assert batch["info"]["version"] == "v4.1" and batch["info"]["export_app"] == "HomeworkHelperServer"
+    assert int(batch["info"]["export_timestamp"]) > 0 and batch["info"]["export_app_version"]
+    profile, = batch["nap"]
+    assert str(profile["uid"]) == OWNER["uid"] and profile["timezone"] == 9
+    row, = profile["list"]
+    assert row["id"] == SECOND and row["time"] == "2026-06-01 12:59:59"
+    assert row["item_type"] in ("Agents", "Character")
+    assert FIRST not in result.text and other["uid"] not in result.text
+    # 제출 파일을 사이트 백업으로 다시 사용하면 미반영 기록을 중복으로 오인하게 된다.
+    assert client.post(EXPORT, json={**OWNER, "data": batch, "confirm_server": True}).status_code == 422
     assert history(client) == before
 
 
@@ -54,36 +73,46 @@ def test_server_confirmation_does_not_authorize_other_owners_or_uploads(client):
     payload = {**OWNER, "data": export(pull(SECOND))}
     held = client.post(PREVIEW, json=payload).json()
     assert held == dict(total=1, matched=0, ready=0, held=1, reasons=["server_unconfirmed"])
+    assert client.post(EXPORT, json=payload).json() == {"summary": held, "data": None}
     ambiguous = export(pull(FIRST))
     ambiguous["nap"] *= 2
+    foreign = export(pull(SECOND))
+    foreign["info"]["export_app"] = "OtherUIGF"
+    unidentified = export(pull(SECOND))
+    del unidentified["info"]["export_app"]
     for changes in (
         {"game": "hsr"}, {"game": "wuwa"}, {"uid": "222222222"}, {"data": ambiguous},
+        {"data": foreign}, {"data": unidentified},
         {"data": export(pull(FIRST), server="prod_gf_us")}, {"data": {"nap": []}},
         {"confirm_server": "false"}, {"site": "elsewhere"}, {"public": True}, {"force": True},
     ):
-        result = client.post(PREVIEW, json={**payload, "confirm_server": True, **changes})
-        assert result.status_code == 422
-        assert not any(value in result.text for value in (OWNER["uid"], FIRST, SECOND))
+        for url in (PREVIEW, EXPORT):
+            result = client.post(url, json={**payload, "confirm_server": True, **changes})
+            assert result.status_code == 422 and result.headers["Cache-Control"] == "no-store"
+            assert not any(value in result.text for value in (OWNER["uid"], FIRST, SECOND))
     assert [r["record_id"] for r in records(client, OWNER)] == [FIRST]
 
 
-def test_missing_fields_and_unrepresentable_rows_do_not_get_defaults(client):
+def test_unrepresentable_rows_do_not_get_defaults(client):
     from src.core.gacha_stardb import prepare_stardb
 
-    # 실제 자동 수집 경로처럼 언어와 수량이 없는 합성 행을 저장한다.
-    save(client, OWNER, signals(FIRST, owner=OWNER), 1)
     save(client, OWNER, export(pull(SECOND), server=OWNER["server"]), 1)
     complete = history(client)
-    remote = export(pull(THIRD))
+    remote = export(pull(THIRD, time="2026-06-02 12:00:00"))
     for changes, reason in (
-        ({"lang": None}, "missing_lang"), ({"count": None}, "missing_count"),
+        ({"count": "0"}, "invalid_count"), ({"count": "2"}, "invalid_count"),
+        ({"offset_minutes": None}, "missing_timezone"),
+        ({"record_id": str(2**63)}, "invalid_id"), ({"item_id": str(2**31)}, "invalid_id"),
+        ({"item_id": "1999"}, "unknown_item"), ({"rank": "2"}, "unknown_item"),
+        ({"banner_type": "7"}, "unknown_banner"),
+        ({"banner_type": "5"}, "unknown_item"), ({"item_id": "54001"}, "unknown_item"),
         ({"manual": True}, "manual"), ({"banner_type": "9999"}, "unknown_banner"),
         ({"time": "2026-06-01 12:00:00.123"}, "precision_loss"),
     ):
         local = deepcopy(complete)
-        local["records"][1].update(changes)
+        local["records"][0].update(changes)
         summary, candidates = prepare_stardb(local, remote, confirm_server=True)
-        assert summary["total"] == summary["held"] == 2
+        assert summary["total"] == summary["held"] == 1
         assert reason in summary["reasons"] and candidates is None
     assert history(client) == complete
 
@@ -114,51 +143,113 @@ def test_already_synced_live_and_rng_pulls_do_not_need_export_defaults(client):
     assert batch is None and history(client) == local
 
 
+def test_old_channel_codes_share_cutoff_and_match_reopened_zzz_profiles(client):
+    from src.core.gacha_stardb import verify_stardb_export
+
+    standard = pull(FIRST, gacha_type="2")
+    agent = pull(SECOND, gacha_type="12001")
+    engine = pull(THIRD, gacha_type="103", item_id="14140")
+    save(client, OWNER, export(standard, agent, engine, server=OWNER["server"]), 3)
+    site = export(pull("4", gacha_type="2001"), pull("5", gacha_type="12001", time="2026-06-02 12:00:00"))
+    result = client.post(EXPORT, json={**OWNER, "data": site, "confirm_server": True}).json()
+    assert result["summary"] == dict(total=3, matched=0, ready=2, held=1, reasons=["not_older"])
+    assert [(r["id"], r["gacha_type"]) for r in result["data"]["nap"][0]["list"]] == [
+        (SECOND, "102"), (THIRD, "103")]
+    after = export(agent, dict(engine, gacha_type="13001"))
+    assert verify_stardb_export(OWNER, result["data"], after, confirm_server=True) == dict(
+        status="confirmed", confirmed=2, remaining=0)
+
+
 @pytest.mark.parametrize("changes", [
     {"item_id": "1420"}, {"time": "2026-06-01 12:00:01"}, {"gacha_type": "3"}, {"gacha_id": "305"},
+    {"rank_type": "3"},
 ])
 def test_same_record_id_with_other_content_is_a_conflict(client, changes):
     from src.core.gacha_stardb import prepare_stardb
 
-    save(client, OWNER, export(pull(FIRST, gacha_id="307"), server=OWNER["server"]), 1)
+    save(client, OWNER, export(pull(FIRST, gacha_id="307", rank_type="4"), server=OWNER["server"]), 1)
     summary, candidates = prepare_stardb(history(client), export(pull(FIRST, **changes)), confirm_server=True)
     assert summary == dict(total=1, matched=0, ready=0, held=1, reasons=["conflict"])
     assert candidates is None
 
 
-def test_candidates_skip_mid_batch_duplicates_and_keep_past_pulls(client):
+def test_export_live_and_rng_pulls_omit_absent_metadata_and_foreign_banner_id(client):
+    live = signals(FIRST, owner=OWNER)
+    live["list"][0].update(item_id="1401", rank_type="4", name="원본 언어 미상")
+    save(client, OWNER, live, 1)
+    items = {"3001": [rng_signal(uid=SECOND, id=14140, gachaType=3001, rarity=4, timestamp=1700000000000)]}
+    site = {"region": OWNER["server"], "items": items}
+    profile = {"bindUid": int(OWNER["uid"]), "stores": {"8": site}}
+    save(client, OWNER, {"game": "zzz", "version": 1, "data": {"profiles": {"7": profile}}}, 1)
+    before = history(client)
+    result = client.post(EXPORT, json={**OWNER, "data": export(), "confirm_server": True}).json()
+    assert result["summary"] == dict(total=2, matched=0, ready=2, held=0, reasons=[])
+    profile, = result["data"]["nap"]
+    weapon, agent = profile["list"]
+    assert (weapon["id"], weapon["item_type"], weapon["item_id"], weapon["gacha_type"]) == (
+        SECOND, "W-Engines", "14140", "3")
+    assert weapon["time"] == "2023-11-15 06:13:20" and "gacha_id" not in weapon
+    assert agent["id"] == FIRST and agent["item_type"] in ("Agents", "Character")
+    assert all("count" not in row and "name" not in row for row in profile["list"])
+    assert history(client) == before
+
+
+def test_candidates_stop_strictly_before_each_pool_first_time_and_keep_past_pulls(client):
     from src.core.gacha_stardb import prepare_stardb
 
-    save(client, OWNER, export(pull(THIRD), pull(SECOND), pull(FIRST), server=OWNER["server"]), 3)
+    oldest = pull(THIRD, time="2026-06-01 10:00:00", name="앨리스")
+    past = pull(FIRST, time="2026-06-01 11:59:59")
+    same = pull("4")
+    newer = pull("5", time="2026-06-01 12:00:01")
+    bangboo = pull("6", gacha_type="5", item_id="54001", time="2026-06-02 12:00:00")
+    engine = pull("7", gacha_type="1", item_id="14140")
+    save(client, OWNER, export(newer, same, past, pull(SECOND), oldest, bangboo, engine, server=OWNER["server"]), 7)
     before = history(client)
-    remote = export(pull(SECOND))
-    remote["nap"].append(export(pull(FIRST), uid=222222222)["nap"][0])
+    # 최신순으로 받은 배너 2의 최초 시각을 기준으로 한다. 다른 UID는 기준에 영향을 주지 않는다.
+    remote = export(pull("8", time="2026-06-02 12:00:00"), pull(SECOND))
+    remote["nap"].append(export(pull(FIRST, time="2025-01-01 00:00:00"), uid=222222222)["nap"][0])
     summary, candidates = prepare_stardb(before, remote, confirm_server=True)
-    assert summary == dict(total=3, matched=1, ready=2, held=0, reasons=[])
+    assert summary == dict(total=7, matched=1, ready=4, held=2, reasons=["not_older"])
     assert set(candidates) == {"nap"}
     profile, = candidates["nap"]
     assert profile["uid"] == int(OWNER["uid"])
     assert profile["lang"] == "ko-kr" and profile["timezone"] == 8
-    assert [row["id"] for row in profile["list"]] == [THIRD, FIRST]
-    assert all(row["count"] == "1" and row["time"] == "2026-06-01 12:00:00" for row in profile["list"])
-    # 모의 수신처는 같은 배너에서 이미 본 ID를 만나면 이후 항목을 처리하지 않는다.
-    applied = [pull(SECOND)]
-    for row in profile["list"]:
-        if row["id"] == SECOND:
-            break
-        applied.append(row)
-    replay, batch = prepare_stardb(before, export(*applied), confirm_server=True)
-    assert replay == dict(total=3, matched=3, ready=0, held=0, reasons=[])
+    assert [row["id"] for row in profile["list"]] == [THIRD, FIRST, "7", "6"]
+    assert [row["item_type"] for row in profile["list"][2:]] == ["W-Engines", "Bangboo"]
+    assert all(row["count"] == "1" for row in profile["list"])
+    replay, batch = prepare_stardb(before, export(pull(SECOND), oldest, past, bangboo, engine), confirm_server=True)
+    assert replay == dict(total=7, matched=5, ready=0, held=2, reasons=["not_older"])
     assert batch is None
     assert history(client) == before
+
+
+def test_local_catalog_supports_new_items_but_conflicting_evidence_holds_them(client, monkeypatch):
+    from src.core import gacha_stardb
+
+    # 내장 이름이 없다고 숫자 길이로 품목 종류를 판단할 수 없다.
+    save(client, OWNER, export(pull(FIRST, item_id="9999", rank_type="4"), server=OWNER["server"]), 1)
+    payload = {**OWNER, "data": export(), "confirm_server": True}
+    assert client.post(EXPORT, json=payload).json()["data"] is None
+
+    def cached(game, item_id):
+        assert (game, item_id) == ("zzz", "9999")
+        return dict(kind="weapon", rank="4", name="새 엔진", hero=False)
+
+    monkeypatch.setattr(gacha_stardb, "read_catalog_item", cached)
+    batch = client.post(EXPORT, json=payload).json()["data"]
+    assert batch["nap"][0]["list"][0]["item_type"] == "W-Engines"
+    payload["data"] = export(pull(SECOND, gacha_type="1", item_id="9999", item_type="Agents"))
+    result = client.post(EXPORT, json=payload).json()
+    assert result["data"] is None and "unknown_item" in result["summary"]["reasons"]
 
 
 def test_replay_requires_independent_account_and_record_evidence(client):
     from src.core.gacha_stardb import assess_stardb_result
 
-    save(client, OWNER, export(pull(FIRST), pull(SECOND), pull(THIRD), server=OWNER["server"]), 3)
+    first = pull(FIRST, time="2026-06-02 12:00:00")
+    save(client, OWNER, export(first, pull(SECOND), pull(THIRD), server=OWNER["server"]), 3)
     before = history(client)
-    remote = export(pull(FIRST))
+    remote = export(first)
 
     def assess(status, body=None, after=None):
         return assess_stardb_result(before, remote, status, body, after=after, confirm_server=True)
@@ -170,13 +261,13 @@ def test_replay_requires_independent_account_and_record_evidence(client):
     response = dict(hsr=empty, gi=empty, zzz=dict(empty, imported=2))
     # 200 응답이나 예상 건수만으로 반영됐다고 단정하지 않는다.
     assert assess(200, response)["status"] == "unverified"
-    complete = export(pull(FIRST), pull(SECOND), pull(THIRD))
-    wrong_owner = export(pull(FIRST), pull(SECOND), pull(THIRD), uid=222222222)
+    complete = export(first, pull(SECOND), pull(THIRD))
+    wrong_owner = export(first, pull(SECOND), pull(THIRD), uid=222222222)
     assert assess(200, response, wrong_owner)["status"] == "unverified"
     assert assess(None, after=complete)["status"] == "confirmed"
     assert assess(200, response, complete)["confirmed"] == 2
 
-    partial = export(pull(FIRST), pull(SECOND), pull(THIRD, item_id="1420"))
+    partial = export(first, pull(SECOND), pull(THIRD, item_id="1420"))
     for counts in (dict(empty, imported=1, skipped_records=1), dict(empty, unchanged=2),
                    dict(empty, skipped_uids=1, skipped_records=2)):
         result = assess(200, dict(response, zzz=counts), partial)
@@ -220,3 +311,124 @@ def test_cli_previews_only_local_counts_and_hides_private_fields(client, tmp_pat
     assert probe.main(args) == 2
     out, err = capsys.readouterr()
     assert not out and err and OWNER["uid"] not in err and str(path) not in err
+
+
+@pytest.fixture
+def exchange_cli(client, tmp_path, monkeypatch, capsys):
+    from tools import gacha_history_probe as probe
+
+    source = tmp_path / "site-private.json"
+    target = tmp_path / "submission-private.json"
+    calls = []
+
+    def post(url, payload):
+        assert url == EXPORT
+        calls.append(url)
+        response = client.post(url, json=payload)
+        response.raise_for_status()
+        return response.json()
+
+    def run(backup, *, verify=False, confirm=True, answer="내보내기", code=0):
+        source.write_text(json.dumps(backup), encoding="utf-8")
+        monkeypatch.setattr(sys, "stdin", io.StringIO(OWNER["uid"] + "\n" + answer + "\n"))
+        args = ["--game", "zzz", "--server", OWNER["server"], "--file", str(source),
+                "--stardb-verify" if verify else "--stardb-export", str(target)]
+        if confirm:
+            args.append("--confirm-server")
+        calls.clear()
+        assert probe.main(args) == code
+        out, err = capsys.readouterr()
+        assert calls == ([] if verify else [EXPORT])
+        assert not any(value in out + err for value in (
+            OWNER["uid"], FIRST, SECOND, THIRD, source.name, target.name, "private-item", str(tmp_path),
+        ))
+        assert source.read_text(encoding="utf-8") == json.dumps(backup)
+        if not verify and out:
+            assert "공개" in err and "전송하지" in err
+        return json.loads(out) if out else None
+
+    monkeypatch.setattr(probe, "_post_history", post)
+    return target, run
+
+
+def test_cli_exports_and_verifies_only_the_submitted_batch(client, exchange_cli):
+    target, run = exchange_cli
+    data = signals(FIRST, SECOND, owner=OWNER)
+    for row in data["list"]:
+        row.update(item_id="1401", name="private-item", rank_type="4")
+    save(client, OWNER, data, 2)
+    first = pull(FIRST, time="2026-01-01 12:00:00", item_type="Agents")
+    second = dict(first, id=SECOND)
+    site = export(pull(THIRD), lang="en-us")
+    site["info"]["export_app"] = "stardb"
+    assert run(site) == dict(total=2, matched=0, ready=2, held=0, reasons=[])
+    original = target.read_bytes()
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o077 == 0
+    submitted = json.loads(original)
+    rows = submitted["nap"][0]["list"]
+    assert [row["id"] for row in rows] == [FIRST, SECOND]
+    assert all("count" not in row and "name" not in row for row in rows)
+    # 내보낸 뒤 추가된 과거 기록은 제출된 적이 없으므로 검증 대상이 아니다.
+    save(client, OWNER, export(pull("4", time="2025-01-01 12:00:00"), server=OWNER["server"]), 1)
+    before = history(client)
+    assert run(site, verify=True, code=2) == dict(status="unverified", confirmed=0, remaining=2)
+    site["nap"][0]["list"] += [first, dict(second, item_type="W-Engines")]
+    assert run(site, verify=True, code=2) == dict(status="partial", confirmed=1, remaining=1)
+    site["nap"][0]["list"][-1] = dict(second, rank_type="3")
+    assert run(site, verify=True, code=2) == dict(status="partial", confirmed=1, remaining=1)
+    site["nap"][0]["list"][-1] = dict(second, rank_type="4")
+    assert run(site, verify=True) == dict(status="confirmed", confirmed=2, remaining=0)
+    assert target.read_bytes() == original and history(client) == before
+
+
+def test_verify_requires_real_site_export_with_same_owner_and_zone(client, exchange_cli):
+    target, run = exchange_cli
+    save(client, OWNER, export(pull(FIRST), server=OWNER["server"]), 1)
+    assert run(export())["ready"] == 1
+    submitted = json.loads(target.read_bytes())
+    foreign = export(pull(FIRST))
+    foreign["info"]["export_app"] = "unrelated"
+    for invalid in (
+        submitted, foreign, export(pull(FIRST), timezone=9),
+        export(pull(FIRST), uid=222222222), export(pull(FIRST), server="prod_gf_us"),
+    ):
+        assert run(invalid, verify=True, code=2) is None
+    assert run(export(pull(FIRST)), verify=True, confirm=False, code=2) is None
+    submitted["nap"].append(export(pull(SECOND), uid=222222222)["nap"][0])
+    target.write_text(json.dumps(submitted), encoding="utf-8")
+    assert run(export(pull(FIRST)), verify=True, code=2) is None
+
+
+def test_cli_never_writes_without_candidates_confirmation_and_a_new_path(client, exchange_cli):
+    target, run = exchange_cli
+    save(client, OWNER, export(pull(FIRST), server=OWNER["server"]), 1)
+    assert run(export(pull(FIRST)))["matched"] == 1
+    assert run(export(pull(SECOND)), code=2)["held"] == 1
+    assert run(export(), confirm=False, code=2)["held"] == 1
+    assert run(export(), answer="취소")["ready"] == 1
+    assert not target.exists()
+    target.write_bytes(b"previous backup")
+    run(export(), code=2)
+    assert target.read_bytes() == b"previous backup"
+
+
+def test_cli_write_failure_never_leaves_a_partial_submission(client, exchange_cli, monkeypatch):
+    from tools import gacha_history_probe as probe
+
+    target, run = exchange_cli
+    save(client, OWNER, export(pull(FIRST), server=OWNER["server"]), 1)
+
+    @contextmanager
+    def broken_open(path, *args, **kwargs):
+        assert path == target
+        with open(path, *args, **kwargs) as stream:
+            def write(data):
+                stream.write(data[:5])
+                raise OSError(f"{target} {OWNER['uid']}")
+
+            yield SimpleNamespace(fileno=stream.fileno, write=write)
+
+    monkeypatch.setattr(probe, "open", broken_open, raising=False)
+    run(export(), code=2)
+    assert not target.exists()

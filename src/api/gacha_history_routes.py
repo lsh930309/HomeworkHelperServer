@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.gacha_catalog import register_catalog_item
-from src.core.gacha_stardb import prepare_stardb
+from src.core.gacha_stardb import prepare_stardb, stardb_submission
 from src.data import crud
 
 
@@ -105,9 +105,7 @@ def create_gacha_history_router(get_db) -> APIRouter:
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.") from None
 
-    @router.post("/stardb/preview")
-    def preview_stardb(payload: Any = Body(None), db=Depends(get_db)):
-        """한 계정의 저장 이력과 파일을 대조하고 집계만 반환한다."""
+    def stardb_result(payload, db, *, export):
         headers = {"Cache-Control": "no-store"}
         fields = {"game", "server", "uid", "data"}
         try:
@@ -115,12 +113,27 @@ def create_gacha_history_router(get_db) -> APIRouter:
                     or payload["game"] != "zzz" or type(payload.get("confirm_server", False)) is not bool):
                 raise ValueError
             history = crud.get_gacha_history(db, game="zzz", server=payload["server"], uid=payload["uid"])
-            summary, _ = prepare_stardb(history, payload["data"], confirm_server=payload.get("confirm_server", False))
-            return JSONResponse(summary, headers=headers)
+            summary, candidates = prepare_stardb(
+                history, payload["data"], confirm_server=payload.get("confirm_server", False),
+            )
+            if not export:
+                return JSONResponse(summary, headers=headers)
+            data = stardb_submission(candidates) if candidates else None
+            return JSONResponse({"summary": summary, "data": data}, headers=headers)
         except (ValueError, RecursionError, OverflowError):
             raise HTTPException(422, "젠존제 계정과 StarDB 내보내기 파일을 확인하세요.", headers=headers) from None
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.", headers=headers) from None
+
+    @router.post("/stardb/preview")
+    def preview_stardb(payload: Any = Body(None), db=Depends(get_db)):
+        """한 계정의 저장 이력과 파일을 대조하고 집계만 반환한다."""
+        return stardb_result(payload, db, export=False)
+
+    @router.post("/stardb/export")
+    def export_stardb(payload: Any = Body(None), db=Depends(get_db)):
+        """동일한 시점의 대조 결과와 과거 기록 제출 자료를 반환한다."""
+        return stardb_result(payload, db, export=True)
 
     def submit(request, db, payload, action):
         # 자동 검증 오류에 계정이나 원본 백업이 포함되지 않도록 입력 전체를 돌려주지 않는다.

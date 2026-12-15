@@ -364,23 +364,43 @@ Starward는 젠레스 존 제로의 내장 자료에만 사용한다. 방부도 
 
 ### 젠존제 기록과 StarDB 내보내기 파일 대조
 
-루프백 전용 `POST /api/gacha-history/stardb/preview`는 `game=zzz`, `server`, `uid`로 지정한
-호스트 이력을 [StarDB 내보내기](https://stardb.gg/api-doc/openapi.json) 파일(`data`, UIGF 4.1)의
-젠존제 프로필(`nap`)과 대조한다. 파일에 서버가 없으면 사용자가 서버를 확인해
-`confirm_server=true`로 지정하기 전까지 판정을 보류한다. 다른 UID나 명시된 서버와 충돌하는
-선택은 거절한다. 이 옵션은 대조에만 쓰며 외부 전송 권한을 부여하지 않는다.
+**과거 기록 보완용**이다. [StarDB의 공개 가져오기 코드](https://github.com/juliuskreutz/stardb-api/blob/0ab26f6719fbe693754dcdc18eec694e2cab048b/src/api/uigf_import/mod.rs#L369-L424)를
+기준으로 일반 계정은 배너 유형별로 사이트의 가장 오래된 기록보다 **앞선 시각**의 기록만 보충할 수 있다.
+사이트에 그 유형의 기록이 하나도 없으면 시각 제한을 적용하지 않는다. 같은 시각이나 이후에 생긴
+누락분은 보류한다. 실제 서비스에 적용된 버전이나 파일 수락 여부는 로컬에서 확인할 수 없다.
 
-호스트 기록 전체(`total`)를 일치(`matched`), 파일에 없는 후보(`ready`), 보류(`held`)로 나눈다.
-기록 ID는 문자열로 유지하고 배너 유형·품목 ID·UTC 시각을 함께 대조한다. 이미 일치한 기록은
-후보에서 뺀다. 새 후보를 판단할 때는 StarDB의 **내보내기** 형식에 맞춰 언어(`lang`)와
-수량(`count`)의 근거를 요구한다. 자동 수집이나 rng.moe 백업에 이 정보가 없으면 추정하지 않고
-보류한다. 이 기준은 사이트에서 실제로 받아들이는 모든 입력의 필수 조건을 뜻하지 않는다.
+루프백 전용 `POST /api/gacha-history/stardb/preview`와 `POST /api/gacha-history/stardb/export`는
+`game=zzz`, `server`, `uid`로 지정한 호스트 이력을 [StarDB 내보내기](https://stardb.gg/api-doc/openapi.json)
+파일(`data`)의 젠존제 프로필(`nap`) 하나와 대조한다. 사이트 파일은 UIGF 4.1이며
+`info.export_app`이 `stardb`여야 한다(대소문자 무시). 시간대와 언어, 기록별 수량도 확인한다.
+서버 정보가 없으면 사용자가 서버를 확인해 `confirm_server=true`를 지정하기 전까지 보류한다.
+다른 UID, 중복 프로필 또는 명시된 서버와 충돌하는 선택은 거절한다.
 
-응답에는 집계와 보류 사유(`reasons`)만 담고 `Cache-Control: no-store`를 지정한다. 대조 과정에서
-파일과 DB를 변경하지 않으며 사이트 로그인·조회·업로드도 실행하지 않는다.
-[StarDB 가져오기 안내](https://stardb.gg/en/uigf-import)는 사전 계정 연결을 요구하며
-[개인정보 처리방침](https://stardb.gg/en/privacy-policy)에 따르면 업로드한 기록이 다른 사용자에게
-공개될 수 있다.
+- `preview`는 전체(`total`), 일치(`matched`), 제출 후보(`ready`), 보류(`held`) 건수와
+  보류 사유(`reasons`)만 반환한다. 기록 ID는 문자열로 유지하며 배너 유형·품목 ID·UTC 시각을 함께
+  대조한다. 양쪽에 등급이 있는데 서로 다르면 일치로 세지 않는다. 같은 ID의 내용이 다르면 보류한다.
+  수동 입력, 알 수 없는 배너, 시간대 누락, 초 미만 정밀도 손실, 잘못된 ID·수량도 보류 사유다.
+- `export`는 한 번의 대조에서 얻은 집계(`summary`)와 단일 계정 제출 자료(`data`)를 반환한다.
+  후보가 없으면 `data`는 `null`이다. 두 응답 모두 `Cache-Control: no-store`를 지정한다.
+  호스트 DB와 원본 파일은 그대로 유지한다. 로그인 정보를 요청하거나 외부 사이트에 접속하지 않는다.
+
+[UIGF 4.1](https://uigf.org/en/standards/uigf-legacy-v4.1.html)의 배너 유형 `1·2·3·5`와
+[StarDB가 지원하는 복각 유형](https://github.com/juliuskreutz/stardb-api/blob/0ab26f6719fbe693754dcdc18eec694e2cab048b/src/main.rs#L177-L212)
+`102·103`은 각각 별도로 판정한다. 옛 번호 `1001·2001·3001·5001·12001·13001`을 순서대로
+`1·2·3·5·102·103`으로 변환한다. 복각 유형은 StarDB 확장이므로 다른 UIGF 도구에서 지원하지 않을 수 있다.
+
+제출 자료는 `info.export_app=HomeworkHelperServer`로 표시하고 오래된 기록부터 담는다.
+품목 종류는 내장 목록·로컬 도감·사이트 파일의 근거로 확인한다. 종류를 특정할 수 없거나
+배너·등급과 맞지 않으면 보류한다. StarDB가 기록마다 한 개씩 내보내므로 수량이 명시된 후보는
+`count="1"`만 허용하고 수량을 모르면 필드를 생략한다. 언어가 확인되어 사이트와 일치할 때만
+번역명을 담는다. 일치하는 언어가 없으면 프로필의 `lang`도 생략한다.
+rng.moe 고유 회차 번호는 `gacha_id`로 옮기지 않는다.
+
+[파일 생성과 반영 확인](guides/operations-guide.md#젠존제-stardb-대조)은 사용자가 지정한 파일로만
+진행한다. 파일 저장 확인은 외부 전송에 동의하는 절차가 아니다. [StarDB 개인정보 처리방침](https://stardb.gg/en/privacy-policy)에
+따르면 사용자가 사이트에 올린 기록은 다른 사용자에게 공개될 수 있다.
+사후 대조는 제출 파일에 들어 있던 기록만 새 사이트 백업과 비교한다. 제출 파일 자체는 사이트 백업으로
+받지 않으며 그사이 호스트가 수집한 기록은 비교 대상에 추가하지 않는다.
 
 ### 가챠 수집 대상과 갱신
 
