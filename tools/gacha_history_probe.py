@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""가챠 백업 진단·가져오기, rng.moe 복원 파일 생성, StarDB 대조·제출 파일 생성·반영 확인, 자동 수집 설정과 도감 등록을 한다."""
+"""가챠 백업 진단·가져오기, WuWa Tracker·rng.moe 복원 파일 생성, StarDB 대조·제출 파일 생성·반영 확인, 자동 수집 설정과 도감 등록을 한다."""
 from __future__ import annotations
 
 import argparse
@@ -42,6 +42,7 @@ _REASONS = {
     "rng_schedule": "공개 배너 설정에서 해당 회차를 확인할 수 없습니다.",
     "rng_store": "전체 백업에 필요한 가챠 저장소 정보가 없습니다.",
     "rng_region": "지원하지 않는 서버 시간대입니다.",
+    "wuwa_order": "뽑기 순번이나 원본 기록의 배열 순서를 확인할 수 없습니다.",
 }
 
 
@@ -109,17 +110,27 @@ def _print_summary(summary: dict) -> None:
     print(json.dumps(display, ensure_ascii=False), flush=True)
 
 
-def _rngmoe(args: argparse.Namespace, owner: dict) -> int:
-    from src.core import gacha_catalog_sources
-    from src.core.gacha_rngmoe import prepare_rngmoe
-
+def _restore_backup(args: argparse.Namespace, owner: dict) -> int:
     data = read_backup_file(args.file, uid=owner["uid"])
-    # 계정과 저장소를 확인한 후에만 조회한다. 개별 기록은 대조 단계에서 한 번 판독한다.
-    rng_store(data, owner["server"], owner["uid"])
+    # 백업 형식과 계정을 확인한 후에만 조회한다. 개별 기록은 대조 단계에서 한 번 판독한다.
+    if args.game == "wuwa":
+        from src.core.gacha_wuwatracker import check_wuwatracker, prepare_wuwatracker
+
+        check_wuwatracker(data, **owner)
+        target = args.wuwatracker_export
+    else:
+        from src.core import gacha_catalog_sources
+        from src.core.gacha_rngmoe import prepare_rngmoe
+
+        rng_store(data, owner["server"], owner["uid"])
+        target = args.rngmoe_export
     history = _post_history("/api/gacha-history/records", owner)
     if any(history[key] != value for key, value in owner.items()):
         raise ValueError
-    summary, merged = prepare_rngmoe(history, data, load_config=gacha_catalog_sources.rngmoe_config)
+    if args.game == "wuwa":
+        summary, merged = prepare_wuwatracker(history, data, confirm_server=args.confirm_server)
+    else:
+        summary, merged = prepare_rngmoe(history, data, load_config=gacha_catalog_sources.rngmoe_config)
     _print_summary(summary)
     if summary["held"] or summary["reasons"]:
         print("보류된 기록이 있어 복원 파일을 만들지 않았습니다.", file=sys.stderr)
@@ -127,18 +138,22 @@ def _rngmoe(args: argparse.Namespace, owner: dict) -> int:
     if not summary["ready"]:
         print("추가할 기록이 없어 복원 파일을 만들지 않았습니다.", file=sys.stderr)
         return 0
-    if args.rngmoe_export is None:
+    if target is None:
         return 0
     if merged is None:
         raise ValueError
-    print("복원 파일에는 모든 프로필의 계정 정보와 기록이 들어갑니다. rng.moe에서 복원하면 모든 프로필이 "
-          "교체됩니다. 백업 후 바뀐 기록과 설정은 사라질 수 있습니다.", file=sys.stderr)
+    if args.game == "wuwa":
+        print("WuWa Tracker 로컬 복원용 뽑기 파일에는 계정 UID와 기록이 들어갑니다. "
+              "사이트에 업로드하지 않습니다.", file=sys.stderr)
+    else:
+        print("복원 파일에는 모든 프로필의 계정 정보와 기록이 들어갑니다. rng.moe에서 복원하면 모든 프로필이 "
+              "교체됩니다. 백업 후 바뀐 기록과 설정은 사라질 수 있습니다.", file=sys.stderr)
     if not _confirmed("저장"):
         print("저장을 취소했습니다.", file=sys.stderr)
         return 0
-    if not _write_backup_file(args.rngmoe_export, merged):
+    if not _write_backup_file(target, merged):
         return 2
-    print("전체 복원 파일을 저장했습니다. 사이트에 기록을 보내지 않았습니다.", file=sys.stderr)
+    print("복원 파일을 저장했습니다. 사이트에 기록을 보내지 않았습니다.", file=sys.stderr)
     return 0
 
 
@@ -256,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _ProbeParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--game", choices=("wuwa", "zzz", "hsr", "gfl2"), required=True)
     parser.add_argument("--server", help="파일 진단·가져오기 또는 자동 수집에 사용할 서버")
-    parser.add_argument("--file", type=Path, help="진단·가져오기 대상 파일 또는 StarDB·rng.moe에서 내려받은 백업")
+    parser.add_argument("--file", type=Path, help="진단·가져오기 대상 파일 또는 WuWa Tracker·StarDB·rng.moe 백업")
     parser.add_argument("--srs-profile", help="Star Rail Station의 프로필 번호")
     parser.add_argument("--confirm-server", action="store_true", help="파일에 없는 서버를 직접 확인했을 때 지정")
     parser.add_argument("--stardb-format", choices=("uigf", "rng"),
@@ -265,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="--stardb-verify와 함께 신규 반영과 기존 이력 보존을 확인할 제출 전 StarDB 백업")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="호스트 DB와 비교만 하기")
+    mode.add_argument("--wuwatracker-preview", action="store_true", help="명조 호스트 기록과 WuWa Tracker 뽑기 백업 대조")
+    mode.add_argument("--wuwatracker-export", type=Path, metavar="JSON", help="빠진 묶음을 더해 새 WuWa Tracker 뽑기 파일 생성")
     mode.add_argument("--rngmoe-preview", action="store_true", help="젠존제 호스트 기록과 rng.moe 전체 백업 대조")
     mode.add_argument("--rngmoe-export", type=Path, metavar="JSON", help="누락된 기록을 더해 새 rng.moe 전체 복원 파일 생성")
     mode.add_argument("--stardb-preview", action="store_true", help="젠존제 호스트 기록과 StarDB 내보내기 파일 대조")
@@ -285,7 +302,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError
         stardb = stardb_prepare or args.stardb_verify is not None
         rngmoe = args.rngmoe_preview or args.rngmoe_export is not None
-        if args.confirm_server and not (args.preview or args.apply or stardb):
+        wuwatracker = args.wuwatracker_preview or args.wuwatracker_export is not None
+        if args.confirm_server and not (args.preview or args.apply or stardb or wuwatracker):
+            raise ValueError
+        if wuwatracker and (args.game != "wuwa" or args.srs_profile is not None):
             raise ValueError
         if (stardb or rngmoe) and (args.game != "zzz" or args.srs_profile is not None):
             raise ValueError
@@ -319,11 +339,14 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError
         uid = _read_private()
         owner = {"game": args.game, "server": args.server, "uid": uid}
-        if rngmoe:
+        if rngmoe or wuwatracker:
             try:
-                return _rngmoe(args, owner)
+                return _restore_backup(args, owner)
             except (Exception, KeyboardInterrupt):
-                print("rng.moe 전체 백업과 계정, 로컬 호스트 연결 및 공개 배너 설정 조회를 확인하세요.", file=sys.stderr)
+                if wuwatracker:
+                    print("WuWa Tracker 뽑기 백업과 서버, 계정, 로컬 호스트 연결을 확인하세요.", file=sys.stderr)
+                else:
+                    print("rng.moe 전체 백업과 계정, 로컬 호스트 연결 및 공개 배너 설정 조회를 확인하세요.", file=sys.stderr)
                 return 2
         if stardb:
             try:

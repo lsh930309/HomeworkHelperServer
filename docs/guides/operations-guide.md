@@ -149,8 +149,9 @@ service.log가 있다고 추측하지 않는다.
 ### 명조·젠존제·스타레일 가챠 기록 파일 확인
 
 명조·젠존제·스타레일의 백업 파일을 지정한다. 인증값·쿠키·조회 링크는 입력하지 않는다.
-기본 실행은 로컬 파일 진단이다. 호스트에 없는 기록을 찾으려면 [가져오기 미리보기](#가챠-백업-미리보기와-가져오기)를,
-StarDB 파일에 없는 호스트 기록을 찾으려면 [젠존제 StarDB 대조](#젠존제-stardb-대조)를 쓴다.
+기본 실행은 로컬 파일 진단이다. 호스트에 없는 기록은 [가져오기 미리보기](#가챠-백업-미리보기와-가져오기)에서 확인한다.
+반대로 호스트 기록으로 파일을 보완하려면 [WuWa Tracker](#명조-wuwa-tracker-뽑기-복원-파일-생성),
+[StarDB](#젠존제-stardb-대조), [rng.moe](#젠존제-rngmoe-전체-복원-파일-생성) 중 해당 절차를 따른다.
 
 - **명조 WuWa Tracker**의 `playerId`와 `pulls`를 읽는다. 행의 `group`과 `isSorted`는 그대로
   보존하며 고유 기록 ID로 간주하지 않는다.
@@ -208,6 +209,31 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
 - 보류, 충돌, 연결 오류 등으로 반영을 확인할 수 없으면 종료 코드 2를 반환한다.
   연결이 끊긴 경우 같은 파일을 다시 미리 보고 [저장 및 복원 규칙](../data-safety-policy.md#가챠-기록의-저장과-복원)에
   따라 신규·중복 건수를 확인한다. 가져온 기록을 외부 사이트에 업로드하지 않는다.
+
+#### 명조 WuWa Tracker 뽑기 복원 파일 생성
+
+[WuWa Tracker 데이터 설정](https://wuwatracker.com/ko/settings?category=data)에서 **뽑기 전용 JSON**을
+내려받아 원본을 보관한다. 프로필 백업은 사용할 수 없다. 호스트 API가 실행 중인 PC에서 서버와 파일명을
+바꾸고 UID는 숨김 입력창에 입력한다. 아래 예시는 파일에 서버가 없어 직접 아시아 서버임을 확인한 경우다.
+서버를 확인하기 전에는 `--confirm-server`를 생략한다. 이때 파일에 서버가 없으면 대조가 보류된다.
+
+```bash
+python tools/gacha_history_probe.py --game wuwa --server asia --file wuwatracker-pulls.json --confirm-server --wuwatracker-preview
+```
+
+선택한 계정의 호스트 기록(`total`) 중 일치(`matched`), 추가 가능(`ready`), 보류(`held`) 건수와 사유를
+확인한다. [배너와 시각이 같은 묶음](../data-safety-policy.md#명조-wuwa-tracker-뽑기-백업-보완)을 통째로
+보완할 수 있을 때만 아래 명령으로 새 파일을 만든다.
+
+```bash
+python tools/gacha_history_probe.py --game wuwa --server asia --file wuwatracker-pulls.json --confirm-server --wuwatracker-export restored-wuwatracker-pulls.json
+```
+
+다시 표시된 집계를 확인하고 `저장`을 입력한다. 저장 성공, 취소, 추가할 기록 없음은 종료 코드 0이다.
+보류·충돌·입력 오류·연결 실패·저장 실패는 종료 코드 2다. 기존 파일은 덮어쓰지 않는다.
+위 파일명은 예시다. **로컬 기록을 복원하려면** [WuWa Tracker 데이터 설정](https://wuwatracker.com/ko/settings?category=data)에서
+[튜닝 기록 가져오기](https://github.com/wuwatracker/i18n/blob/main/ko.json#L560-L575)를 열고 새 파일을 선택한다.
+도구가 파일을 업로드하거나 사이트 통계에 반영하지 않는다.
 
 #### 젠존제 StarDB 대조
 

@@ -268,7 +268,7 @@ def test_records_endpoint_restricts_owner_body_and_hides_errors(client):
     save(client, OWNER, export(site_row(FIRST), server=OWNER["server"]), 1)
     other = {**OWNER, "uid": "234567890"}
     assert client.post(POST, json=other).json() == {**other, "records": []}
-    for body in ({**OWNER, "data": {}}, {**OWNER, "game": "wuwa"}, {"uid": OWNER["uid"]}):
+    for body in ({**OWNER, "data": {}}, {**OWNER, "game": "hsr"}, {"uid": OWNER["uid"]}):
         result = client.post(POST, json=body)
         assert result.status_code == 422 and result.headers["Cache-Control"] == "no-store"
         assert OWNER["uid"] not in result.text and FIRST not in result.text
