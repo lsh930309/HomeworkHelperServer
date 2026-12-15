@@ -1,7 +1,7 @@
 import React from 'react';
 import { gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
-  buildHistory, charge, comparisonSpread, filterHistory, gameNames, matchesPool, periodRange, summarize,
+  buildHistory, charge, filterHistory, gameNames, matchesPool, periodRange, summarize,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
@@ -203,80 +203,22 @@ const currencyNames = {
 };
 
 type Stats = ReturnType<typeof buildHistory>['stats'];
-const comparisons: [string, number | null][] = [
-  ['미지정', null], ['1천 명', 1000], ['10만 명', 100000], ['1천만 명', 10000000], ['1억 명', 100000000], ['무한대', Infinity],
-];
 
-function luckPosition(q: number) {
-  const tail = Math.min(q, 100 - q);
-  if (tail >= 49.95) return '이론 중앙';
-  const share = tail < 0.01 ? '0.01% 미만' : tail.toFixed(tail < 1 ? 2 : 1) + '%';
-  return (q > 50 ? '이론 상위 ' : '이론 하위 ') + share;
-}
-
-function luckValue(total: number, n: number, pickup: boolean) {
-  return pickup ? (100 * total / n).toFixed(1) + '%' : (total / n).toFixed(1) + '회';
-}
-
-function LuckSummary({ luck, pickup = false }: { luck: Luck | null; pickup?: boolean }) {
+function LuckSummary({ luck, intervals }: { luck: Luck | null; intervals?: number }) {
   if (!luck) return null;
+  const { n, expected, observed, deltaPp } = luck;
+  const pickup = intervals === undefined;
+  const value = pickup ? (100 * expected / n).toFixed(1) + '%' : (expected / n).toFixed(1) + '회';
+  const magnitude = Math.abs(deltaPp).toFixed(2);
+  const [tone, sign, assessment] = magnitude === '0.00' ? ['neutral', '', '기대 수준']
+    : deltaPp > 0 ? ['positive', '+', '운 좋음'] : ['negative', '−', '운 나쁨'];
   return <dd className="luck-summary">
-    <span>기대 {luckValue(luck.expected, luck.n, pickup)}</span>
-    <b className={luck.percentile >= 50 ? 'above' : 'below'}>{luckPosition(luck.percentile)}</b>
+    <span>{!pickup && intervals !== n && count(n) + '개 구간 기준 ' + (observed / n).toFixed(1) + '회 · '}기대 {value}</span>
+    <span className={'luck-delta ' + tone}>
+      <span>{pickup ? '반천 성공률' : '최고 등급 획득률'}</span>
+      <b>{sign}{magnitude}%p · {assessment}</b>
+    </span>
   </dd>;
-}
-
-function LuckScale({ luck, pickup = false }: { luck: Luck; pickup?: boolean }) {
-  const { n, z, percentile } = luck;
-  return <div className="luck-scale">
-    <div>
-      <b>{pickup ? '반천 운' : '획득 운'} · {luckPosition(percentile)}</b>
-      <span>z {Math.abs(z) < .005 ? '≈ 0' : (z > 0 ? '+' : '') + z.toFixed(2)}</span>
-    </div>
-    <svg aria-hidden="true" width="100%" height="16">
-      <rect y="6" width="100%" height="4" rx="2" fill="#3b4859"/>
-      <rect x="50%" y="2" width="1" height="12" fill="#b7c1cf"/>
-      <circle cx={percentile + '%'} cy="8" r="5" fill="currentColor" stroke="#101822" strokeWidth="1.5"/>
-    </svg>
-    <span>관측 {luckValue(luck.observed, n, pickup)} · 기대 {luckValue(luck.expected, n, pickup)}
-      {' · '}n = {count(n)}{pickup ? '회' : '구간'}</span>
-    {pickup && <div>실제 {count(luck.observed)}승 · 기대 {count(luck.expected)}승</div>}
-  </div>;
-}
-
-function spreadText(luck: Luck | null, peers: number | null) {
-  if (!luck || peers === null) return '—';
-  const spread = comparisonSpread(luck.percentile, peers);
-  if (peers === Infinity) return '±0%p';
-  return spread < .0001 ? '0.0001%p 미만' : '±' + spread.toFixed(4) + '%p';
-}
-
-function LuckComparison({ stats: { stackLuck, pickupLuck, intervals } }: { stats: Stats }) {
-  if (!stackLuck && !pickupLuck) return null;
-  return <details className="luck-comparison">
-    <summary>비교 인원과 운</summary>
-    <div className="luck-columns">
-      <div>
-        {stackLuck && <LuckScale luck={stackLuck}/>}
-        {pickupLuck && <LuckScale luck={pickupLuck} pickup/>}
-        <p>내 기록 수 n과 배너 구성이 같은 경우를 가정합니다. 평균 스택은 낮을수록, 반천 성공률은 높을수록 유리합니다. z는 기대값에서 몇 표준편차만큼 벗어났는지를 나타냅니다. 두 지표 모두 중앙선은 기대값이며, 오른쪽일수록 z가 높고 운이 좋습니다.</p>
-        {stackLuck && stackLuck.n < intervals && <p>평균에 포함된 {count(intervals - stackLuck.n)}개 구간은 확률 모형을 적용할 수 없어 운 비교에서 제외했습니다.</p>}
-      </div>
-      <div>
-        <table className="luck-spread">
-          <caption>비교 인원별 관측 비율의 1표준편차</caption>
-          <thead><tr><th scope="col">비교자 N</th><th scope="col">획득 운</th><th scope="col">반천 운</th></tr></thead>
-          <tbody className="luck-values">
-            {comparisons.map(([label, peers]) => <tr key={label}>
-              <th scope="row">{label}</th><td>{spreadText(stackLuck, peers)}</td><td>{spreadText(pickupLuck, peers)}</td>
-            </tr>)}
-          </tbody>
-        </table>
-        <p>N은 나를 제외한 가상 비교자 수입니다. 상위라면 나보다 운이 좋은 사람, 하위라면 운이 나쁜 사람의 비율을 관측합니다. 이론 비율을 q(0~1)로 놓으면 관측 비율의 표준편차는 100√(q(1−q)/N) %p입니다. N이 100배가 되면 표준편차는 10분의 1로 줄어들고 내 이론 위치는 그대로입니다.</p>
-      </div>
-    </div>
-    <p>획득 운은 공개 종합 확률과 확률 상승 구간을 바탕으로 추정하고, 첫 50회 보장은 따로 계산합니다. 반천 운은 배너별 픽업 확률을 적용합니다. 독립 시행과 정규근사를 가정하므로 기록 수가 적거나 동률이 많으면 오차가 커집니다. 실제 이용자 순위나 다음 뽑기 확률을 나타내지 않습니다.</p>
-  </details>;
 }
 
 function AccountStats({ stats, game }: { stats: Stats; game: GachaAccount['game'] }) {
@@ -289,13 +231,13 @@ function AccountStats({ stats, game }: { stats: Stats; game: GachaAccount['game'
         <dt>최고 등급 평균 스택</dt>
         <dd>{stats.average === null ? '—' : stats.average.toFixed(1) + '회'}</dd>
         <dd>완결 구간 {count(stats.intervals)}개</dd>
-        <LuckSummary luck={stats.stackLuck}/>
+        <LuckSummary luck={stats.stackLuck} intervals={stats.intervals}/>
       </div>
       <div>
         <dt>통합 반천 성공률</dt>
         <dd>{stats.winRate === null ? '—' : stats.winRate.toFixed(1) + '%'}</dd>
         <dd>성공 {count(stats.wins)} / {count(stats.attempts)}회</dd>
-        <LuckSummary luck={stats.pickupLuck} pickup/>
+        <LuckSummary luck={stats.pickupLuck}/>
       </div>
       <div>
         <dt>누적 원화 환산</dt>
@@ -303,7 +245,6 @@ function AccountStats({ stats, game }: { stats: Stats; game: GachaAccount['game'
         <dd>{count(stats.pricedPulls)}회 환산 · 실결제액과 다름</dd>
       </div>
     </dl>
-    <LuckComparison stats={stats}/>
     <details>
       <summary>계산 기준</summary>
       <p>이 계정의 모든 기간을 합산합니다. 배너 유형별로 가장 오래된 기록 직전을 0스택으로 보고 첫 최고 등급 획득까지의 구간도 평균에 포함합니다. 선택권과 유형·횟수를 확인할 수 없는 구간은 제외합니다.</p>

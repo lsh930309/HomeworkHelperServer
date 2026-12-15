@@ -10,7 +10,7 @@ const ts = createRequire(source)('typescript');
 const { outputText } = ts.transpileModule(readFileSync(source, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
-const { buildHistory, comparisonSpread, filterHistory, periodRange, summarize } = await import(
+const { buildHistory, filterHistory, periodRange, summarize } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
 
@@ -403,11 +403,9 @@ test('계정 평균은 완결 구간만, 통합 반천 성공률은 확정과 �
   assert.deepEqual([stackLuck.n, stackLuck.observed], [8, 11]);
   // 상시 초회 50회 제한 + 일반 90회형 5구간 + 엔진 80회형 2구간
   close(stackLuck.expected, 455.8084820609);
-  close(stackLuck.z, (455.8084820609 - 11) / Math.sqrt(4283.2512153986));
+  close(stackLuck.deltaPp, 70.97214962);
   // 반천 50% 3회와 75% 2회, 확천 및 상시 제외
-  assert.deepEqual([pickupLuck.n, pickupLuck.observed, pickupLuck.expected], [5, 4, 3]);
-  close(pickupLuck.z, 1 / Math.sqrt(1.125));
-  close(pickupLuck.percentile, 82.71107069, 0.0001);
+  assert.deepEqual(pickupLuck, { n: 5, observed: 4, expected: 3, deltaPp: 20 });
   const incomplete = history([pull('2026-01-01', '3')]).stats;
   assert.deepEqual([incomplete.intervals, incomplete.average, incomplete.attempts, incomplete.winRate],
     [0, null, 0, null]);
@@ -418,38 +416,37 @@ function close(actual, expected, epsilon = 1e-6) {
     '기댓값 ' + expected + ', 실제 ' + actual);
 }
 
-test('게임별 일반 구간과 최초 50회 제한은 서로 다른 분산으로 획득 운을 계산한다', () => {
-  // 독립 계산 기준값. 매 회차에 처음 획득하는 확률로 평균과 분산을 직접 합산하고
-  // 40회에 획득한 사례의 백분위는 Python statistics.NormalDist로 산출했다.
-  for (const [game, type, mean, variance, percentile] of [
-    ['wuwa', '1', 55.55555556, 591.44357939, 73.87934325],
-    ['zzz', '2', 62.5, 597.89499650, 82.12591363],
-    ['hsr', '11', 62.5, 597.89499650, 82.12591363],
-    ['zzz', '3', 50, 556.18355350, 66.42260193],
-    ['zzz', '5', 50, 556.18355350, 66.42260193],
-    ['hsr', '12', 53.47593583, 515.91497411, 72.35077527],
-    ['wuwa', '5', 41.34466923, 219.90788843, 53.61252042],
-    ['zzz', '1', 43.30848206, 181.40912591, 59.70195674],
-    ['hsr', '2', 43.30848206, 181.40912591, 59.70195674],
+test('40회 만에 획득한 실제 2.5%와 게임별 일반·최초 50회 보장 기대 획득률의 차이를 구한다', () => {
+  // 최초 50회 기댓값은 매 회차에 처음 획득하는 확률로 가중 평균한 값이다.
+  for (const [game, type, mean, deltaPp] of [
+    ['wuwa', '1', 55.55555556, 0.7],
+    ['zzz', '2', 62.5, 0.9],
+    ['hsr', '11', 62.5, 0.9],
+    ['zzz', '3', 50, 0.5],
+    ['zzz', '5', 50, 0.5],
+    ['hsr', '12', 53.47593583, 0.63],
+    ['wuwa', '5', 41.34466923, 0.08130850],
+    ['zzz', '1', 43.30848206, 0.19098349],
+    ['hsr', '2', 43.30848206, 0.19098349],
   ]) {
     const { stackLuck, pickupLuck } = history(initial(40, type, '007', game === 'zzz' ? '4' : '5'), game).stats;
     assert.deepEqual([stackLuck.n, stackLuck.observed], [1, 40]);
     close(stackLuck.expected, mean);
-    close(stackLuck.z, (mean - 40) / Math.sqrt(variance));
-    close(stackLuck.percentile, percentile, 0.0001);
+    close(stackLuck.deltaPp, deltaPp);
     assert.equal(pickupLuck, null);
   }
 });
 
-test('적게 뽑은 경우와 많이 이긴 경우에 각각 더 유리한 이론 위치를 표시한다', () => {
+test('적게 뽑거나 반천에 이기면 양수이고 기대와 같으면 0%p다', () => {
   const slow = history(initial(74, '1', '1404')).stats;
   const fast = history(initial(1, '1', '1104')).stats;
-  close(slow.stackLuck.percentile, 22.41002433, 0.0001);
-  close(fast.stackLuck.percentile, 98.75604244, 0.0001);
-  close(slow.pickupLuck.percentile, 84.13447461, 0.0001);
-  close(fast.pickupLuck.percentile, 15.86552539, 0.0001);
+  close(slow.stackLuck.deltaPp, -0.44864865);
+  close(fast.stackLuck.deltaPp, 98.2);
+  assert.equal(slow.pickupLuck.deltaPp, 50);
+  assert.equal(fast.pickupLuck.deltaPp, -50);
   const weapon = history(initial(50, '3', '14119', '4'), 'zzz').stats;
-  close(weapon.stackLuck.percentile, 50, 0.0001);
+  assert.equal(weapon.stackLuck.deltaPp, 0);
+  assert.equal(weapon.pickupLuck.deltaPp, 25);
   const guaranteed = history(initial(40, '2', '21020015')).stats;
   assert.equal(guaranteed.stackLuck.n, 1);
   assert.equal(guaranteed.pickupLuck, null);
@@ -466,16 +463,6 @@ test('모형 밖의 구간을 이론 비교에서 제외하되 원래의 평균�
   ], 'hsr').stats;
   assert.deepEqual([beginner.intervals, beginner.average], [2, 10.5]);
   assert.deepEqual([beginner.stackLuck.n, beginner.stackLuck.observed], [1, 1]);
-});
-
-test('비교 인원 100배마다 관측 비율의 표준편차는 10분의 1이며 무한대에서는 0이다', () => {
-  const spread = n => comparisonSpread(20, n);
-  close(spread(1_000), 1.264911064);
-  close(spread(100_000), spread(1_000) / 10);
-  close(spread(10_000_000), spread(100_000) / 10);
-  close(spread(100_000_000), 0.004);
-  close(comparisonSpread(80, 1_000), spread(1_000));
-  assert.equal(spread(Infinity), 0);
 });
 
 test('원화는 일반 충전 기준으로 계정 합산 뒤 한 번만 반올림하고 전용권과 미확인 유형은 제외한다', () => {

@@ -282,7 +282,7 @@ test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 �
   assert.match(html, /0스택/);
 });
 
-test('계정의 두 이론 위치와 비교 인원별 관측 비율의 표준편차를 구분한다', () => {
+test('획득률과 반천 성공률의 기대 대비 차이를 각각 부호와 평가 문구로 표시한다', () => {
   const html = render([account('wuwa', Array.from({ length: 74 }, (_, i) =>
     pull(i ? '21050076' : '1404', {
       rank: i ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
@@ -290,27 +290,23 @@ test('계정의 두 이론 위치와 비교 인원별 관측 비율의 표준편
   const stats = html.match(/<section class="account-stats".*?<\/section>/s)[0];
   const summaries = [...stats.matchAll(/<dd class="luck-summary">(.*?)<\/dd>/gs)].map(m => m[1]);
   assert.equal(summaries.length, 2);
-  assert.match(summaries[0], /기대 55\.6회.*이론 하위 22\.4%/s);
-  assert.match(summaries[1], /기대 50\.0%.*이론 상위 15\.9%/s);
-  assert.match(stats, /<summary>비교 인원과 운<\/summary>/);
-  const table = stats.match(/<tbody class="luck-values">(.*?)<\/tbody>/s)[1];
-  const rows = [...table.matchAll(/<tr>(.*?)<\/tr>/gs)].map(m =>
-    [...m[1].matchAll(/<t[hd][^>]*>([^<]+)</g)].map(c => c[1]));
-  assert.deepEqual(rows, [
-    ['미지정', '—', '—'],
-    ['1천 명', '±1.3186%p', '±1.1554%p'],
-    ['10만 명', '±0.1319%p', '±0.1155%p'],
-    ['1천만 명', '±0.0132%p', '±0.0116%p'],
-    ['1억 명', '±0.0042%p', '±0.0037%p'],
-    ['무한대', '±0%p', '±0%p'],
-  ]);
+  assert.match(summaries[0], /기대 55\.6회.*luck-delta negative.*최고 등급 획득률.*−0\.45%p · 운 나쁨/s);
+  assert.match(summaries[1], /기대 50\.0%.*luck-delta positive.*반천 성공률.*\+50\.00%p · 운 좋음/s);
+  assert.doesNotMatch(stats, /비교 인원|표준편차|이론 상위|이론 하위/);
 });
 
-test('픽업 경쟁이 없는 무기는 비교자 수가 무한대여도 반천 운을 표시하지 않는다', () => {
-  const html = render([account('wuwa', [pull('21020015', { banner_type: '2', rank: '5' })])]);
+test('소수 둘째 자리에서 0이 되는 차이는 부호를 생략하고 비경쟁 무기에는 반천 평가를 생략한다', () => {
+  // 278회 중 5회 획득은 1.79856%로 기대 1.8%에 아주 조금 못 미친다.
+  const records = Array.from({ length: 278 }, (_, i) => {
+    const hit = [0, 55, 110, 166, 222].includes(i);
+    return pull(hit ? '21020015' : '21050076', {
+      banner_type: '2', rank: hit ? '5' : '3', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+    });
+  });
+  const html = render([account('wuwa', records)]);
   assert.equal(html.match(/class="luck-summary"/g).length, 1);
-  assert.match(html, /무한대<\/th><td>±0%p<\/td><td>—<\/td>/);
-  assert.doesNotMatch(html, /NaN|Infinity/);
+  assert.match(html, /luck-delta neutral.*최고 등급 획득률.*>0\.00%p · 기대 수준/s);
+  assert.doesNotMatch(html, /NaN|Infinity|[+−-]0\.00%p/);
 });
 
 test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {

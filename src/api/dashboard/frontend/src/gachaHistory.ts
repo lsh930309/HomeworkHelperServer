@@ -202,39 +202,19 @@ function markCharacterCopies(game: GachaAccount['game'], rows: Pull[]) {
 // 한국 일반 충전 묶음 기준의 재화 가치다. 실제 결제 금액이나 최초 충전 보너스를 추정하지 않는다.
 export const charge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
 
-export type Luck = { n: number; observed: number; expected: number; z: number; percentile: number };
+export type Luck = { n: number; observed: number; expected: number; deltaPp: number };
 
-// 확률 상승 기울기를 종합 확률의 역수인 평균에 맞춘다. 50회 초회 보장은 기본 확률만 쓴다.
-function stackDistribution(base: number, cap: number, soft: number | null, overall?: number) {
-  function moments(slope: number) {
-    let remaining = 1, mean = 0, second = 0;
-    for (let k = 1; k <= cap; k++) {
-      const rise = soft && k >= soft ? slope * (k - soft + 1) : 0;
-      const mass = remaining * (k === cap ? 1 : Math.min(1, base + rise));
-      remaining -= mass;
-      mean += mass * k;
-      second += mass * k * k;
-    }
-    return { soft, mean, variance: second - mean * mean };
-  }
-  if (!overall) return moments(0);
-  let low = 0, high = 1;
-  for (let i = 0; i < 52; i++) {
-    const mid = (low + high) / 2;
-    if (moments(mid).mean > 1 / overall) low = mid;
-    else high = mid;
-  }
-  return moments((low + high) / 2);
+// 일반 구간은 종합 확률의 역수, 첫 50회 보장은 기본 확률로 50회까지 누적한 기대 횟수다.
+function firstFifty(base: number) {
+  return { soft: null, mean: (1 - (1 - base) ** 50) / base };
 }
-
-// 계정과 무관한 여섯 분포는 모듈을 읽을 때 한 번만 계산한다.
-const hoyo90 = stackDistribution(0.006, 90, 74, 0.016);
-const hoyo50 = stackDistribution(0.006, 50, null);
-type Distributions = Partial<Record<number, ReturnType<typeof stackDistribution>>>;
-const distributions: Record<GachaAccount['game'], Distributions> = {
-  wuwa: { 50: stackDistribution(0.008, 50, null), 80: stackDistribution(0.008, 80, 66, 0.018) },
-  zzz: { 50: hoyo50, 80: stackDistribution(0.01, 80, 65, 0.02), 90: hoyo90 },
-  hsr: { 50: hoyo50, 80: stackDistribution(0.008, 80, 66, 0.0187), 90: hoyo90 },
+const hoyo90 = { soft: 74, mean: 1 / 0.016 };
+const hoyo50 = firstFifty(0.006);
+type StackRules = Partial<Record<number, { soft: number | null; mean: number }>>;
+const stackRules: Record<GachaAccount['game'], StackRules> = {
+  wuwa: { 50: firstFifty(0.008), 80: { soft: 66, mean: 1 / 0.018 } },
+  zzz: { 50: hoyo50, 80: { soft: 65, mean: 1 / 0.02 }, 90: hoyo90 },
+  hsr: { 50: hoyo50, 80: { soft: 66, mean: 1 / 0.0187 }, 90: hoyo90 },
 };
 
 function stackLimit(game: GachaAccount['game'], group: string, cap: number | null, first: boolean) {
@@ -242,33 +222,16 @@ function stackLimit(game: GachaAccount['game'], group: string, cap: number | nul
   return !first && group === 'beginner' ? null : cap;
 }
 
-// 표준정규 누적확률의 급수 전개. 양쪽 8σ 밖의 꼬리는 표시 정밀도보다 작다.
-function percentile(z: number) {
-  if (Math.abs(z) >= 8) return z > 0 ? 100 : 0;
-  let sum = 0, term = z;
-  for (let i = 3; i < 255 && sum + term !== sum; i += 2) {
-    sum += term;
-    term *= z * z / i;
-  }
-  const probability = 0.5 + sum * Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI);
-  return 100 * Math.max(0, Math.min(1, probability));
-}
-
-function luck(kind: 'stack' | 'pickup', n: number, observed: number, expected: number, variance: number): Luck | null {
+function luck(kind: 'stack' | 'pickup', n: number, observed: number, expected: number): Luck | null {
   if (!n) return null;
-  const z = (kind === 'stack' ? expected - observed : observed - expected) / Math.sqrt(variance);
-  return { n, observed, expected, z, percentile: percentile(z) };
-}
-
-export function comparisonSpread(percentile: number, peers: number) {
-  const q = percentile / 100;
-  return 100 * Math.sqrt(q * (1 - q) / peers);
+  // 뽑기 횟수는 획득률의 분모, 반천 성공 수는 성공률의 분자다.
+  const deltaPp = kind === 'stack' ? 100 * (n / observed - n / expected) : 100 * (observed - expected) / n;
+  return { n, observed, expected, deltaPp };
 }
 
 function accountStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[]) {
   let intervals = 0, total = 0, wins = 0, attempts = 0;
-  let stackCount = 0, stackTotal = 0, stackExpected = 0, stackVariance = 0;
-  let pickupExpected = 0, pickupVariance = 0;
+  let stackCount = 0, stackTotal = 0, stackExpected = 0, pickupExpected = 0;
   for (const { row, segment, previous } of milestones) {
     const type = bannerTypes[game][row.pool];
     if (segment && row.group !== 'other' && row.group !== 'ticket') {
@@ -276,21 +239,18 @@ function accountStats(game: GachaAccount['game'], banners: Banner[], milestones:
       total += segment.length;
       const limit = stackLimit(game, row.group, type[2], !previous);
       // 첫 보장이 끝난 초보자 배너의 추가 획득은 실제 평균에는 포함하고 이론 비교에서는 뺀다.
-      const model = limit && distributions[game][limit];
-      if (model) {
+      const rule = limit && stackRules[game][limit];
+      if (rule) {
         stackCount++;
         stackTotal += segment.length;
-        stackExpected += model.mean;
-        stackVariance += model.variance;
+        stackExpected += rule.mean;
       }
     }
     const result = row.pity?.result;
     if (type?.[3] && (result === 'win' || result === 'loss')) {
       if (result === 'win') wins++;
       attempts++;
-      const p = type[3] / 100;
-      pickupExpected += p;
-      pickupVariance += p * (1 - p);
+      pickupExpected += type[3] / 100;
     }
   }
   let pricedPulls = 0, excludedPulls = 0, discountedPulls = 0;
@@ -304,8 +264,8 @@ function accountStats(game: GachaAccount['game'], banners: Banner[], milestones:
   return {
     intervals, average: intervals ? total / intervals : null,
     wins, attempts, winRate: attempts ? wins * 100 / attempts : null,
-    stackLuck: luck('stack', stackCount, stackTotal, stackExpected, stackVariance),
-    pickupLuck: luck('pickup', attempts, wins, pickupExpected, pickupVariance),
+    stackLuck: luck('stack', stackCount, stackTotal, stackExpected),
+    pickupLuck: luck('pickup', attempts, wins, pickupExpected),
     pricedPulls, excludedPulls, discountedPulls, currency,
     won: pricedPulls ? Math.round(currency * charge.won / charge.currency) : null,
   };
@@ -350,7 +310,7 @@ export function buildHistory(account: GachaAccount) {
     const pickup = type?.[3];
     const firstCap = stackLimit(game, group, cap, true);
     // 커뮤니티의 확률 상승 추정 시점부터 5회는 주황, 그 이후는 빨강으로 표시한다.
-    const soft = cap ? distributions[game][cap]?.soft ?? null : null;
+    const soft = cap ? stackRules[game][cap]?.soft ?? null : null;
     const late = soft === null ? null : soft + 5;
     // GET은 최신순이다. 원본 순번이 확인된 묶음에서만 첫 획득을 1로 표시한다.
     for (let start = 0; start < pulls.length;) {
