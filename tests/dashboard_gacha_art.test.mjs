@@ -244,10 +244,10 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
 });
 
 test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배너명은 하단 내역에 남긴다', () => {
-  const source = account('wuwa', Array.from({ length: 139 }, (_, i) => {
+  const source = account('wuwa', Array.from({ length: 140 }, (_, i) => {
     const hit = [0, 1, 67, 138].includes(i);
     return pull(hit ? '1404' : '1211', {
-      time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(), rank: hit ? '5' : '4',
+      time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(), rank: hit ? '5' : i === 139 ? null : '4',
     });
   }));
   const html = render([source]);
@@ -266,6 +266,21 @@ test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배�
   assert.match(html.match(/<tbody>.*?<\/tbody>/s)[0], /한정 캐릭터 배너/);
 });
 
+test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 성공 왕관을 표시한다', () => {
+  const html = render([account('wuwa', Array.from({ length: 74 }, (_, i) =>
+    pull(i ? '21050076' : '1511', {
+      banner_type: '10', rank: i ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+    })))]);
+  const hit = html.match(/<button class="stop .*?<\/button>/s)[0];
+  assert.match(hit, /item-name character-win">루시/);
+  assert.match(hit, /class="copy">명함/);
+  assert.match(hit, /class="pity late">74회/);
+  assert.match(hit, /74회 · 천장급/);
+  assert.match(hit, /aria-label="반천장 성공"/);
+  assert.doesNotMatch(hit, /최소|미확인/);
+  assert.match(html, /0스택/);
+});
+
 test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {
   const html = render([account('wuwa', ['1404', '1603', '1104', '1404'].map((id, i) =>
     pull(id, { rank: '5', time: '2026-01-0' + (4 - i) + 'T00:00:00Z' })))]);
@@ -275,21 +290,22 @@ test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에
   const stops = [...html.matchAll(/<button class="stop .*?<\/button>/gs)].map(m => m[0]);
   const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
   for (const area of [stops.join(''), table]) {
-    assert.equal(area.match(/class="pity early">1회/g).length, 3);
-    assert.equal(area.match(/aria-label="반천장 성공"/g).length, 1);
-    assert.match(area, /최소 1회/);
+    assert.equal(area.match(/class="pity early">1회/g).length, 4);
+    assert.equal(area.match(/aria-label="반천장 성공"/g).length, 2);
+    assert.doesNotMatch(area, /최소 1회/);
   }
   assert.match(stops[0], /aria-label="반천장 성공"/);
   assert.match(stops[0], /item-name character-win">기염/);
   assert.match(stops[0], /class="copy">1돌/);
   assert.match(stops[3], /class="copy">명함/);
-  assert.doesNotMatch(stops.slice(1).join(''), /character-win/);
+  assert.match(stops[3], /item-name character-win">기염/);
+  assert.doesNotMatch(stops.slice(1, 3).join(''), /character-win/);
   assert.match(stops[1], /class="guarantee">확천</);
   assert.match(table, /class="guarantee">확천</);
   assert.match(stops[2], /픽뚫/);
   const stats = html.match(/<section class="account-stats".*?<\/section>/s)[0];
-  assert.match(stats, /최고 등급 평균 스택.*?1\.0회.*?완결 구간 3개/s);
-  assert.match(stats, /통합 반천 성공률.*?50\.0%.*?성공 1 \/ 2회/s);
+  assert.match(stats, /최고 등급 평균 스택.*?1\.0회.*?완결 구간 4개/s);
+  assert.match(stats, /통합 반천 성공률.*?66\.7%.*?성공 2 \/ 3회/s);
   assert.match(stats, /누적 원화 환산.*?9,426원.*?실결제액과 다름/s);
 });
 

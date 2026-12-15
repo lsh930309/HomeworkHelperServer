@@ -22,7 +22,6 @@ export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; se
 export type NamedRecord = GachaRecord & { originalName?: string | null };
 type Pity = {
   count: number | null;
-  minimum: boolean;
   tone: 'early' | 'middle' | 'late' | null;
   label: '비틱' | '확률업' | '천장급' | '천장' | null;
   result: 'win' | 'loss' | 'guaranteed' | 'unknown' | null;
@@ -47,7 +46,6 @@ export type Banner = {
   latest: Pull | null;
   after: number | null;
   cap: number | null;
-  minimum: boolean;
   next: string;
   soft: number | null;
   late: number | null;
@@ -157,19 +155,15 @@ function featured(game: GachaAccount['game'], row: Pull): boolean | null {
   return eventAgents.has(agent) ? true : null;
 }
 
-function sameRerun(row: Pull, previous: Pull | null) {
-  return !!row.banner_id && row.banner_id === previous?.banner_id;
-}
-
 function resultFor(game: GachaAccount['game'], row: Pull, previous: Pull | null,
-                   pickup: BannerType[3], rerun: boolean): Pity['result'] {
+                   pickup: BannerType[3], knownInterval: boolean): Pity['result'] {
   if (!pickup || pickup === 100) return null;
+  if (!knownInterval) return 'unknown';
   const target = featured(game, row);
   if (target === null) return 'unknown';
   if (!target) return 'loss';
-  if (!previous) return 'unknown';
-  // 재개봉·메아리의 회차 첫 S급은 특별 보장이다. 회차 경계가 불명확하면 승리를 붙이지 않는다.
-  if (rerun && !sameRerun(row, previous)) return 'unknown';
+  // 유형별 저장 시작점은 반천으로 가정한다. 개별 회차 변경으로 보장을 재설정하지 않는다.
+  if (!previous) return 'win';
   const prior = featured(game, previous);
   return prior === null ? 'unknown' : prior ? 'win' : 'guaranteed';
 }
@@ -211,7 +205,7 @@ export const charge = { perPull: 160, discounted: 128, won: 119000, currency: 80
 function accountStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[]) {
   let intervals = 0, total = 0, wins = 0, attempts = 0;
   for (const { row, segment } of milestones) {
-    if (segment && row.group !== 'other') {
+    if (segment && row.group !== 'other' && row.group !== 'ticket') {
       intervals++;
       total += segment.length;
     }
@@ -272,7 +266,7 @@ export function buildHistory(account: GachaAccount) {
     const type = bannerTypes[game][key];
     const cap = type?.[2] ?? null;
     const pickup = type?.[3];
-    const rerun = game === 'zzz' && (key === 'game:102' || key === 'game:103');
+    const firstCap = game === 'zzz' && group === 'standard' ? 50 : cap;
     // 커뮤니티의 확률 상승 추정 시점부터 5회는 주황, 그 이후는 빨강으로 표시한다.
     const soft = cap === 90 ? 74 : cap === 80 ? (game === 'zzz' ? 65 : 66) : null;
     const late = soft === null ? null : soft + 5;
@@ -290,6 +284,8 @@ export function buildHistory(account: GachaAccount) {
 
     const hits = pulls.flatMap((row, i) => row.top ? [i] : []);
     const latest = pulls[hits[0]] ?? null;
+    const currentCap = latest ? cap : firstCap;
+    const after = hits[0] ?? pulls.length;
     const target = latest && pickup && pickup !== 100 ? featured(game, latest) : null;
     // 초행길 워프는 5성 보장을 소진해도 총 50회까지 이용할 수 있다.
     const departure = game === 'hsr' && group === 'beginner';
@@ -297,45 +293,44 @@ export function buildHistory(account: GachaAccount) {
       : !!latest && (group === 'beginner' || group === 'ticket'
         || (game === 'wuwa' && (key === 'game:9' || (key === 'game:8' && target))));
     const spent = departure && !!latest;
-    const issue = ended ? '배너 종료'
+    const reason = ended ? '배너 종료'
       : spent ? '첫 5성 보장 사용'
       : !knownRanks ? '등급 코드 기준 미확인'
-      : !cap ? '보장 기준 미확인'
-      : pulls.slice(0, hits[0]).some(unknown) ? '등급 미상 기록 포함'
-      : (hits[0] ?? pulls.length) >= cap ? '보장 횟수 초과'
+      : !currentCap ? '보장 기준 미확인'
+      : pulls.slice(0, after).some(unknown) ? '등급 미상 기록 포함'
+      : after >= currentCap ? '보장 횟수 초과'
       : latest && unordered(latest) ? '동시각 획득 순서 미확인' : '';
-    const minimum = !latest && !issue;
-    const reason = minimum ? '최고 등급 기록 없음' : issue;
     const next = ended ? ''
       : spent ? '추가 보장 없음'
       : pickup === 100 ? (group === 'bangboo' || group === 'standard' ? '선택 대상 확정' : '픽업 확정')
       : !pickup ? (game === 'zzz' && group === 'standard' && !latest ? '최초 50회 내 S급' : '')
-      : rerun && !sameRerun(pulls[0], latest) ? '회차 첫 S급만 특별 보장'
-      : reason || target === null ? (game === 'hsr' ? `기본 ${pickup}/${100 - pickup} · 보장 미상` : '픽업 보장 미확인')
-      : target ? `반천장 · ${pickup}/${100 - pickup}` : '천장 · 픽업 확정';
+      : reason || (latest && target === null) ? (game === 'hsr' ? `기본 ${pickup}/${100 - pickup} · 보장 미상` : '픽업 보장 미확인')
+      : target === false ? '확천 · 픽업 확정' : `반천장 · ${pickup}/${100 - pickup}`;
     banners.push({
       key, group, label, total: pulls.length, latest,
-      after: reason ? null : hits[0], reason, minimum, cap: ended || spent ? null : cap, soft, late, next,
+      after: reason ? null : after, reason, cap: ended || spent ? null : currentCap,
+      soft: currentCap === 50 ? null : soft, late: currentCap === 50 ? null : late, next,
     });
 
     hits.forEach((offset, i) => {
       const row = pulls[offset];
-      const previous = pulls[hits[i + 1]];
-      // 이전 최고 등급은 제외하고 선택한 최고 등급은 포함한다.
+      const previous = pulls[hits[i + 1]] ?? null;
+      // 첫 구간은 이 유형의 가장 오래된 저장 행 직전을 0스택으로 둔다.
+      const limit = !previous ? firstCap : group === 'beginner' ? null : cap;
       const segment = pulls.slice(offset, hits[i + 1]);
-      const uncertain = unordered(row) || (previous && unordered(previous)) ? '동시각 획득 순서 미확인'
+      const reason = unordered(row) || (previous && unordered(previous)) ? '동시각 획득 순서 미확인'
         : segment.some(unknown) ? '등급 미상 기록 포함'
-        : cap && segment.length > cap ? '보장 횟수 초과' : '';
-      const reason = uncertain || (!previous ? '이전 최고 등급 기록 없음' : '');
-      const tone = reason || !soft || !late ? null
+        : limit && segment.length > limit ? '보장 횟수 초과' : '';
+      const tone = reason || !limit || group === 'ticket' ? null
+        : segment.length === limit ? 'late'
+        : limit === 50 || !soft || !late ? null
         : segment.length < soft ? 'early' : segment.length < late ? 'middle' : 'late';
       row.pity = {
-        count: uncertain ? null : segment.length,
-        minimum: !previous && !uncertain,
+        count: reason ? null : segment.length,
         tone,
-        label: !tone ? null : segment.length === cap ? '천장'
+        label: !tone ? null : segment.length === limit ? '천장'
           : tone === 'early' ? '비틱' : tone === 'middle' ? '확률업' : '천장급',
-        result: resultFor(game, row, reason ? null : previous, pickup, rerun),
+        result: resultFor(game, row, previous, pickup, !reason),
       };
       milestones.push({
         row, offset, previous: reason ? null : previous, segment: reason ? null : segment, reason,

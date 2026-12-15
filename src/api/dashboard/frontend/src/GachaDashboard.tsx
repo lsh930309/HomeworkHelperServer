@@ -28,7 +28,7 @@ function Portrait({ game, row, children }: { game: string; row: Pull; children?:
 }
 
 const tones = { early: '비틱', middle: '확률업', late: '천장급 · 천장' };
-const outcomes = { win: '반천장 성공', loss: '픽뚫', guaranteed: '확정 획득', unknown: '픽업 판정 미확인' };
+const outcomes = { win: '반천장 성공', loss: '픽뚫', guaranteed: '확천', unknown: '픽업 판정 미확인' };
 
 function WinIcon() {
   return <svg className="pity-win" viewBox="0 0 24 24" role="img" aria-label={outcomes.win} fill="currentColor">
@@ -47,23 +47,22 @@ function ItemName({ row }: { row: Pull }) {
 
 function PullCount({ row, detail }: { row: Pull; detail?: boolean }) {
   if (!row.pity) return null;
-  const { count: pulls, minimum, tone, result } = row.pity;
-  const label = pulls === null ? '횟수 미상' : (minimum ? '최소 ' : '') + count(pulls) + '회';
+  const { count: pulls, tone, result } = row.pity;
+  const label = pulls === null ? '횟수 미상' : count(pulls) + '회';
   const hint = [label, row.pity.label, result && outcomes[result]].filter(Boolean).join(' · ');
   if (detail) return <>
     <span className={'stack-badge ' + (tone ?? 'partial')}>
       {label}{row.pity.label && ' · ' + row.pity.label}
     </span>
     <span className={'outcome-badge ' + (result ?? 'none')}>
-      {result === 'win' ? <><WinIcon/>반천</> : result === 'guaranteed' ? '확천'
-        : result === 'loss' ? '픽뚫' : result === 'unknown' ? '판정 미상' : '픽업 경쟁 없음'}
+      {result === 'win' ? <><WinIcon/>반천</> : result ? outcomes[result] : '픽업 경쟁 없음'}
     </span>
   </>;
   return <span className="pull-count" title={hint}>
     <span className={'pity ' + (tone ?? 'partial')}>{label}</span>
     {result === 'win' && <WinIcon/>}
     {result === 'loss' && <span className="miss">{outcomes.loss}</span>}
-    {result === 'guaranteed' && <span className="guarantee">확천</span>}
+    {result === 'guaranteed' && <span className="guarantee">{outcomes.guaranteed}</span>}
   </span>;
 }
 
@@ -227,8 +226,8 @@ function AccountStats({ stats, game }: { stats: ReturnType<typeof buildHistory>[
     </dl>
     <details>
       <summary>계산 기준</summary>
-      <p>이 계정의 모든 배너와 기간을 합산합니다. 평균 스택은 같은 배너 유형에서 직전 최고 등급부터 다음 최고 등급까지 횟수가 확인되는 구간만 사용합니다.</p>
-      <p>반천 성공률은 캐릭터와 무기의 반천 성공 수를 반천 성공과 픽뚫의 합으로 나눕니다. 확천, 판정 미상, 픽업 경쟁이 없는 획득은 제외합니다.</p>
+      <p>이 계정의 모든 기간을 합산합니다. 배너 유형별로 가장 오래된 기록 직전을 0스택으로 보고 첫 최고 등급 획득까지의 구간도 평균에 포함합니다. 선택권과 유형·횟수를 확인할 수 없는 구간은 제외합니다.</p>
+      <p>픽뚫이 있는 배너는 반천에서 시작합니다. 반천 성공률은 캐릭터와 무기의 첫 획득부터 집계한 성공 수를 성공과 픽뚫의 합으로 나눕니다. 확천, 판정 미상, 픽업 경쟁이 없는 획득은 제외합니다. 누락된 기록이 있으면 실제 스택과 승패가 다를 수 있습니다.</p>
       <p>명함과 돌파 표시는 저장된 캐릭터 획득 순서 기준이며 실제 보유·육성 상태와 다를 수 있습니다.</p>
       <p>뽑기 1회당 {unit} {charge.perPull}개를 적용합니다. {paid} 1개를 {unit} 1개로 바꿀 때 한국 일반 충전 묶음인 {paid} {count(charge.currency)}개의 가격은 {count(charge.won)}원입니다. 무료로 얻은 재화와 뽑기권도 포함한 환산액입니다.</p>
       <p>{game === 'zzz' ? '상시 채널의 첫 10연 할인 여부는 확인할 수 없어 일반 단가를 적용합니다.'
@@ -342,7 +341,8 @@ function Journey({ account }: { account: GachaAccount }) {
       <div className="detail-hit">
         <ItemName row={selected.row}/><PullCount row={selected.row} detail/>
       </div>
-      <p>{selected.previous && stamp(selected.previous.time) + ' 획득 직후부터 '}{stamp(selected.row.time)}</p>
+      <p>{selected.previous ? stamp(selected.previous.time) + ' 획득 직후부터 '
+        : selected.segment && selected.row.group !== 'ticket' && '첫 저장 기록부터 '}{stamp(selected.row.time)}</p>
       <p>{selected.row.poolLabel} · {selected.segment
         ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
           .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
@@ -401,10 +401,10 @@ function Journey({ account }: { account: GachaAccount }) {
           <span><WinIcon/> {outcomes.win}</span>
         </span>
         <details><summary>횟수와 천장 기준</summary>
-          <p>카드의 큰 숫자는 배너별 전체 건수입니다. 획득 횟수는 직전 최고 등급 다음부터 이번 획득까지, 스택은 마지막 최고 등급 이후부터 셉니다. 앞 기록이 없으면 확인된 최소 횟수만 표시합니다.</p>
-          <p>반천장에서는 픽업과 그 외 품목이 모두 나올 수 있습니다. 픽뚫 뒤에는 다음 최고 등급이 픽업으로 확정됩니다. 왕관은 확정 보장 없이 픽업에 성공했을 때만 표시합니다.</p>
-          {account.game === 'wuwa' && <p>명조 무기는 픽뚫이 없습니다. 콜라보 기록은 같은 캠페인에서만 스택을 공유합니다.</p>}
-          {account.game === 'zzz' && <p>복각은 일반 한정과 별도로 누적하며, 회차마다 첫 S급은 선택 대상이 확정됩니다.</p>}
+          <p>카드의 큰 숫자는 배너별 전체 건수입니다. 배너 유형별로 첫 저장 기록 직전을 0스택으로 보고 회차가 바뀌어도 이어서 셉니다. 최고 등급을 획득한 뽑기까지 횟수에 포함하고 다음 뽑기부터 스택을 다시 쌓습니다.</p>
+          <p>픽뚫이 있는 배너는 반천에서 시작합니다. 반천에서 픽업에 성공하면 왕관이 표시됩니다. 픽뚫 뒤에는 다음 최고 등급이 픽업으로 확정되는 확천이 적용됩니다.</p>
+          {account.game === 'wuwa' && <p>명조 무기는 픽뚫이 없습니다. 선택권은 스택과 천장을 계산하지 않습니다. 콜라보는 캠페인을 구분하지 않아 실제 이월 스택과 다를 수 있습니다.</p>}
+          {account.game === 'zzz' && <p>상시 채널은 첫 S급까지 50회, 이후 90회 보장을 적용합니다. 복각은 일반 한정과 별도로 누적합니다. 회차별 비정기 보장은 구분하지 않고 일반 반천·확천 기준으로 계산합니다.</p>}
           <p>커뮤니티 통계를 참고해 확률이 오르기 전은 비틱, 상승 초반은 확률업, 후반은 천장급으로 표시합니다. 최고 등급 보장 상한에 정확히 도달하면 천장입니다. 저장 기록이 누락되면 실제 스택과 다를 수 있습니다.</p>
           {banners.map(b => b.soft && b.late && b.cap && <p className="ranges" key={b.key}>{b.label}
             <span className="early">1~{b.soft - 1}회</span>
