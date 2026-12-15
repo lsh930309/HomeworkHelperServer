@@ -153,6 +153,19 @@ function BannerArt({ game, row, index }: { game: string; row: Pull; index: numbe
 
 type DashboardProps = { accounts: GachaAccount[]; initialGame: string; refresh: (game: string) => void };
 
+const wuwaTrackerLinks = [
+  {
+    href: 'https://wuwatracker.com/ko/import',
+    label: 'WuWa Tracker에 기록 올리기 · 가져오기 화면 (새 탭)',
+    arrow: 'M12 15V3 M7 8l5-5 5 5',
+  },
+  {
+    href: 'https://wuwatracker.com/ko/settings?category=data',
+    label: 'WuWa Tracker 데이터 설정에서 백업 다운로드 (새 탭)',
+    arrow: 'M12 3v12 M7 10l5 5 5-5',
+  },
+];
+
 export default function GachaDashboard({ accounts, initialGame, refresh }: DashboardProps) {
   const games = Object.keys(gameNames).filter(game => accounts.some(a => a.game === game));
   const preferred = (game: string) => {
@@ -204,7 +217,18 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
             {account.game === 'hsr' ? '백업 보관' : account.collection_enabled ? '자동 수집 켜짐' : '자동 수집 꺼짐'}
           </span>
         </div>
-        {refreshButton}
+        <div className="record-actions">
+          {refreshButton}
+          {account.game === 'wuwa' && wuwaTrackerLinks.map(({ href, label, arrow }) =>
+            <a key={href} href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+              title={label} aria-label={label}>
+              <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+                stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d={arrow}/><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>
+              </svg>
+            </a>
+          )}
+        </div>
       </div>
     </header>
     <Journey key={accounts.indexOf(account)} account={account}/>

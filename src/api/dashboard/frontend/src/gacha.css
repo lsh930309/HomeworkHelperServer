@@ -48,7 +48,7 @@
 .gacha button, .gacha .stop .gem { transition: background .18s,color .18s,border-color .18s,box-shadow .18s; }
 .gacha button:disabled { cursor: default; color: #9ba5b3; }
 .gacha :where(button:hover:not(:disabled)) { color: #ffedc5; }
-.gacha :is(button,select,input):focus-visible, .gacha .search:focus-within { outline: 2px solid var(--gold); outline-offset: 4px; }
+.gacha :is(button,select,input,a):focus-visible, .gacha .search:focus-within { outline: 2px solid var(--gold); outline-offset: 4px; }
 .gacha :is(h1,h2,h3,p) { margin: 0; }
 .gacha :is(h1,h2) { font-weight: 670; letter-spacing: -.05em; line-height: 1.3; }
 .gacha :is(h1,h2,.bar,.games,.owner,.sectiontitle,.bottom,.trail,.detail,.period,.search-filters,.search,.reset,.breakdown,.counts,.pager) {
@@ -73,6 +73,18 @@
 .gacha .owner { font-size: 13px; color: var(--muted); min-width: 0; flex-wrap: wrap; }
 .gacha .owner label { display: flex; align-items: center; }
 .gacha .reload, .app .empty .reload { display: inline-flex; gap: 6px; align-items: center; color: #cfdae8; font-size: 13px; min-height: 36px; }
+.gacha .record-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.gacha .record-actions a {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: #cfdae8;
+  border: 1px solid #b8c5d233;
+  border-radius: 7px;
+  background: #0f1621;
+}
+.gacha .record-actions a:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
 .gacha select, .gacha .search, .gacha .reset, .gacha .pager button, .gacha .jump {
   background: #0f1621;
   border: 1px solid #b8c5d233;
@@ -576,7 +588,7 @@
   .gacha .owner select { padding-inline: 5px; margin-left: 2px; font-size: 13px; }
   .gacha .owner label, .gacha .status { font-size: 12px; }
   .gacha .games { gap: 3%; justify-content: space-around; flex-wrap: wrap; }
-  .gacha .reload { order: 1; }
+  .gacha .record-actions { order: 1; }
   .gacha .owner { order: 2; }
   .gacha .games button { font-size: clamp(12px,3.4vw,14px); gap: 4px; }
   .gacha .game-logo { width: 23px; height: 23px; border-radius: 5px; }
@@ -603,6 +615,7 @@
   .gacha :is(.sub,small,.breakdown) { font-size: 12px; }
 }
 @media (max-width:370px) {
+  .gacha .bar { column-gap: 6px; }
   .gacha .account-stats { font-size: 12px; }
   .gacha .stat-panel { padding-inline: 9px; }
   .gacha .luck-delta { padding-inline: 4px; }

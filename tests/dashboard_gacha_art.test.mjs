@@ -27,7 +27,8 @@ const { output } = await build({
         import { createElement } from 'react';
         import { renderToStaticMarkup } from 'react-dom/server';
         import Dashboard from './src/GachaDashboard';
-        export const render = accounts => renderToStaticMarkup(createElement(Dashboard, { accounts }));
+        export const render = (accounts, initialGame) =>
+          renderToStaticMarkup(createElement(Dashboard, { accounts, initialGame }));
       `;
       if (normalizePath(id).endsWith('/zzz-labels.json')) {
         return JSON.stringify({ ...JSON.parse(readFileSync(id, 'utf8')), [missing]: '그림 없는 품목' });
@@ -49,6 +50,44 @@ const pull = (id, fields = {}) => ({
 const cardsIn = html => [...html.matchAll(/<button [^>]*class="pool-card [^>]+>.*?<\/button>/gs)].map(m => m[0]);
 const statsIn = html => html.match(/<section class="account-stats".*?<\/section>/s)[0];
 const textIn = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+test('명조 계정과 새로고침 뒤에 WuWa Tracker 올리기와 내려받기만 고정 주소로 표시한다', t => {
+  const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
+  const source = { ...account('wuwa', [pull('1404')]), uid_masked: '••••1234' };
+  const html = render([source]);
+  const header = html.match(/<header\b.*?<\/header>/s)[0];
+  assert.match(header, /계정.*<select.*••••1234.*<button[^>]*>.*새로고침<\/button>.*<a /s);
+  const links = header.match(/<a [^>]*>.*?<\/a>/gs);
+  assert.equal(links?.length, 2);
+  for (const [link, href, action] of [
+    [links[0], 'https://wuwatracker.com/ko/import', /올리기/],
+    [links[1], 'https://wuwatracker.com/ko/settings?category=data', /다운로드|내려받기/],
+  ]) {
+    const attr = name => link.match(new RegExp(' ' + name + '="([^"]*)"', 'i'))?.[1];
+    assert.equal(attr('href'), href);
+    assert.equal(attr('target'), '_blank');
+    assert.deepEqual(attr('rel').split(/\s+/).sort(), ['noopener', 'noreferrer']);
+    assert.equal(attr('referrerpolicy'), 'no-referrer');
+    for (const label of [attr('aria-label'), attr('title')]) {
+      assert.match(label, /WuWa Tracker.*새 탭/);
+      assert.match(label, action);
+    }
+    assert.match(link, /<svg [^>]*aria-hidden="true"/);
+    assert.equal(textIn(link), '');
+    assert.doesNotMatch(link, /1234|1404|asia|\sping=/);
+  }
+  assert.doesNotMatch(html, /(?:src|action)="(?:https?:)?\/\//);
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+test('명조 계정에 기록이 없어도 바로가기를 제공하고 다른 게임과 빈 계정 화면에는 숨긴다', () => {
+  const accounts = [account('wuwa', []), account('zzz', [pull('1191')]), account('hsr', [])];
+  for (const html of [render([]), render(accounts, 'zzz'), render(accounts, 'hsr')]) {
+    assert.match(html, /새로고침/);
+    assert.doesNotMatch(html, /wuwatracker\.com|WuWa Tracker/);
+  }
+  assert.equal(render(accounts, 'wuwa').match(/href="https:\/\/wuwatracker\.com\//g)?.length, 2);
+});
 
 test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
   const files = new Map(output.map(file => [file.fileName, file.source]));

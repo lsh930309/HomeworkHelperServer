@@ -34,7 +34,7 @@ flowchart LR
 | 📚 명조·젠존제·스타레일 가챠 백업 미리보기와 가져오기 · [젠존제 StarDB 파일 대조](docs/guides/operations-guide.md#젠존제-stardb-대조) | [호스트 소스의 명령줄 도구](docs/guides/operations-guide.md#가챠-백업-미리보기와-가져오기) |
 | 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 화면을 열면 자동 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |
 | 🖼️ 명조·젠존제의 새 품목 이름과 그림 자동 보완 · [공개 일정으로 픽업 대상 확인](docs/data-safety-policy.md#공개-배너-일정과-픽업-판정) · 소녀전선2 공개 도감 등록 | [가챠 기록의 한국어 이름과 그림](docs/data-safety-policy.md#품목-이름과-그림) |
-| 🗂️ 배너별 기록·스택·픽업 보장 확인 · 선택한 배너의 평균 스택·반천 성공률과 기대값 비교 · 원화 환산 · 품목 검색 · 자동 수집 상태 확인 | [호스트 통계 대시보드 → 가챠 기록](docs/data-safety-policy.md#대시보드의-가챠-기록-조회) |
+| 🗂️ 배너별 기록·스택·픽업 보장 확인 · 선택한 배너의 평균 스택·반천 성공률과 기대값 비교 · 원화 환산 · 품목 검색 · 자동 수집 상태 확인 · [명조 WuWa Tracker 바로가기](docs/data-safety-policy.md#명조-wuwa-tracker-바로가기) | [호스트 통계 대시보드 → 가챠 기록](docs/data-safety-policy.md#대시보드의-가챠-기록-조회) |
 | ⚡ 게임 자원·회복 시간 확인 | Windows 메인 창 · 사이드바 · Mac 클라이언트 |
 | 📷 촬영·갤러리·음량·녹화 | Windows 사이드바 |
 | 🌙 원격 부팅·Moonlight 연결 | Mac 클라이언트 |
