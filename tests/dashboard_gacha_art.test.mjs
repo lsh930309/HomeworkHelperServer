@@ -47,6 +47,8 @@ const pull = (id, fields = {}) => ({
   banner_id: null, item_id: id, name: null, rank: '3', ...fields,
 });
 const cardsIn = html => [...html.matchAll(/<button [^>]*class="pool-card [^>]+>.*?<\/button>/gs)].map(m => m[0]);
+const statsIn = html => html.match(/<section class="account-stats".*?<\/section>/s)[0];
+const textIn = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
 test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
   const files = new Map(output.map(file => [file.fileName, file.source]));
@@ -159,6 +161,10 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.doesNotMatch(html, /pool-groups|rng\.moe/);
   assert.equal(html.match(/role="group" aria-label="배너 선택"/g).length, 1);
   assert.match(html, /class="pool-scope"[^>]*>캐릭터 전체 · 3건/);
+  const stats = statsIn(html);
+  assert.match(stats, /aria-label="캐릭터 전체 통계"/);
+  assert.match(textIn(stats), /캐릭터 전체 · 전체 기간.*완결 구간 2개 기대 62\.5회.*환산 3회 폴리크롬 480개/);
+  assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
   assert.match(html, /이전 배너/);
   assert.match(html, /다음 배너/);
   assert.match(html, /aria-pressed="true">전체 기간/);
@@ -193,7 +199,8 @@ test('최고 등급을 판정할 수 없는 계정은 카드 없이 미확인 �
   assert.equal(cardsIn(html).length, 0);
   assert.doesNotMatch(html, /aria-label="배너 선택"|이전 배너|다음 배너/);
   assert.doesNotMatch(html, /aria-label="획득 보기"/);
-  assert.doesNotMatch(html, /luck-comparison|luck-summary/);
+  assert.doesNotMatch(statsIn(html), /luck-delta|stat-model/);
+  assert.match(textIn(statsIn(html)), /스택·반천 집계 대상 없음.*누적 원화 환산 —.*환산 0회/);
   const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
   assert.equal(table.match(/<tr /g).length, 2);
   assert.ok(table.includes('리나') && table.includes(itemArt('zzz', '1211')));
@@ -212,6 +219,14 @@ test('최고 등급을 못 뽑은 캐릭터·무기·상시는 카드만 숨기�
     const cards = cardsIn(html);
     assert.equal(cards.length, hasWeapon ? 1 : 0);
     if (hasWeapon) assert.match(cards[0], /한정 무기 배너/);
+    const stats = statsIn(html);
+    if (hasWeapon) {
+      assert.match(textIn(stats), /무기 전체.*반천 성공률 해당 없음.*환산 1회/);
+    } else {
+      assert.doesNotMatch(stats, /luck-delta|0\.0%/);
+      assert.deepEqual([...stats.matchAll(/<h4>([^<]+)<\/h4>/g)].map(m => m[1]), ['캐릭터', '무기', '상시 공명자']);
+      assert.match(textIn(stats), /반천 성공률 — 성공 0 \/ 0회 기대 —.*환산 3회/);
+    }
     assert.doesNotMatch(html, /이전 배너|다음 배너/);
     const options = html.match(/<select aria-label="배너 유형".*?<\/select>/s)[0];
     assert.match(options, /전체 배너 · 3건/);
@@ -279,7 +294,7 @@ test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 �
   assert.match(hit, /74회 · 천장급/);
   assert.match(hit, /aria-label="반천장 성공"/);
   assert.doesNotMatch(hit, /최소|미확인/);
-  assert.match(html, /0스택/);
+  assert.match(textIn(statsIn(html)), /평균 스택 74\.0회.*완결 구간 1개.*반천 성공률 100\.0%.*성공 1 \/ 1회/);
 });
 
 test('획득률과 반천 성공률의 기대 대비 차이를 각각 부호와 평가 문구로 표시한다', () => {
@@ -287,12 +302,26 @@ test('획득률과 반천 성공률의 기대 대비 차이를 각각 부호와 
     pull(i ? '21050076' : '1404', {
       rank: i ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
     })))]);
-  const stats = html.match(/<section class="account-stats".*?<\/section>/s)[0];
-  const summaries = [...stats.matchAll(/<dd class="luck-summary">(.*?)<\/dd>/gs)].map(m => m[1]);
-  assert.equal(summaries.length, 2);
-  assert.match(summaries[0], /기대 55\.6회.*luck-delta negative.*최고 등급 획득률.*−0\.45%p · 운 나쁨/s);
-  assert.match(summaries[1], /기대 50\.0%.*luck-delta positive.*반천 성공률.*\+50\.00%p · 운 좋음/s);
+  const stats = statsIn(html);
+  const [stack, pickup, cost] = stats.split('<div class="stat-panel ').slice(1);
+  assert.match(stack, /class="stat-main".*luck-delta negative.*<dl>/s);
+  assert.match(textIn(stack), /최고 등급 평균 스택 74\.0회 획득률 −0\.45%p · 운 나쁨 완결 구간 1개 기대 55\.6회/);
+  assert.match(pickup, /class="stat-main".*luck-delta positive.*<dl>/s);
+  assert.match(textIn(pickup), /반천 성공률 100\.0% \+50\.00%p · 운 좋음 성공 1 \/ 1회 기대 50\.0%/);
+  assert.doesNotMatch(cost, /luck-delta/);
   assert.doesNotMatch(stats, /비교 인원|표준편차|이론 상위|이론 하위/);
+});
+
+test('젠존제 무기만 획득했다면 캐릭터 기록이 있어도 무기 75%와 그 비용을 먼저 보여 준다', () => {
+  const html = render([account('zzz', [
+    pull('1191', { banner_type: '2', rank: '3' }),
+    pull('14119', { banner_type: '3', rank: '4' }),
+  ])]);
+  const stats = textIn(statsIn(html));
+  assert.match(stats, /무기 전체 · 전체 기간.*완결 구간 1개 기대 50\.0회/);
+  assert.match(stats, /반천 성공률 100\.0% \+25\.00%p · 운 좋음 성공 1 \/ 1회 기대 75\.0%/);
+  assert.match(stats, /2,356원.*환산 1회 폴리크롬 160개/);
+  assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
 });
 
 test('소수 둘째 자리에서 0이 되는 차이는 부호를 생략하고 비경쟁 무기에는 반천 평가를 생략한다', () => {
@@ -304,8 +333,9 @@ test('소수 둘째 자리에서 0이 되는 차이는 부호를 생략하고 �
     });
   });
   const html = render([account('wuwa', records)]);
-  assert.equal(html.match(/class="luck-summary"/g).length, 1);
-  assert.match(html, /luck-delta neutral.*최고 등급 획득률.*>0\.00%p · 기대 수준/s);
+  assert.equal(statsIn(html).match(/class="luck-delta /g).length, 1);
+  assert.match(html, /luck-delta neutral.*획득률.*>0\.00%p · 기대 수준/s);
+  assert.match(textIn(statsIn(html)), /반천 성공률 해당 없음/);
   assert.doesNotMatch(html, /NaN|Infinity|[+−-]0\.00%p/);
 });
 
@@ -331,10 +361,10 @@ test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에
   assert.match(stops[1], /class="guarantee">확천</);
   assert.match(table, /class="guarantee">확천</);
   assert.match(stops[2], /픽뚫/);
-  const stats = html.match(/<section class="account-stats".*?<\/section>/s)[0];
-  assert.match(stats, /최고 등급 평균 스택.*?1\.0회.*?완결 구간 4개/s);
-  assert.match(stats, /통합 반천 성공률.*?66\.7%.*?성공 2 \/ 3회/s);
-  assert.match(stats, /누적 원화 환산.*?9,426원.*?실결제액과 다름/s);
+  const stats = textIn(statsIn(html));
+  assert.match(stats, /최고 등급 평균 스택 1\.0회.*완결 구간 4개/);
+  assert.match(stats, /반천 성공률 66\.7%.*성공 2 \/ 3회 기대 50\.0%/);
+  assert.match(stats, /누적 원화 환산 9,426원 무료 재화 포함 환산 4회 별의 소리 640개/);
 });
 
 test('다른 배너에서 동시 획득한 캐릭터는 돌파 순번이 불명이어도 각 반천 성공을 강조한다', () => {

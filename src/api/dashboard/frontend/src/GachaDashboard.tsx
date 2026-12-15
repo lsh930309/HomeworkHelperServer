@@ -1,7 +1,7 @@
 import React from 'react';
 import { gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
-  buildHistory, charge, filterHistory, gameNames, matchesPool, periodRange, summarize,
+  buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
@@ -198,68 +198,76 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
   </main>;
 }
 
-const currencyNames = {
-  wuwa: ['별의 소리', '달빛'], zzz: ['폴리크롬', '모노크롬'], hsr: ['성옥', '오래된 꿈'],
-};
+const currencyNames = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥' };
 
-type Stats = ReturnType<typeof buildHistory>['stats'];
-
-function LuckSummary({ luck, intervals }: { luck: Luck | null; intervals?: number }) {
+function LuckBadge({ luck, stack }: { luck: Luck | null; stack?: boolean }) {
   if (!luck) return null;
-  const { n, expected, observed, deltaPp } = luck;
-  const pickup = intervals === undefined;
-  const value = pickup ? (100 * expected / n).toFixed(1) + '%' : (expected / n).toFixed(1) + '회';
-  const magnitude = Math.abs(deltaPp).toFixed(2);
+  const magnitude = Math.abs(luck.deltaPp).toFixed(2);
   const [tone, sign, assessment] = magnitude === '0.00' ? ['neutral', '', '기대 수준']
-    : deltaPp > 0 ? ['positive', '+', '운 좋음'] : ['negative', '−', '운 나쁨'];
-  return <dd className="luck-summary">
-    <span>{!pickup && intervals !== n && count(n) + '개 구간 기준 ' + (observed / n).toFixed(1) + '회 · '}기대 {value}</span>
-    <span className={'luck-delta ' + tone}>
-      <span>{pickup ? '반천 성공률' : '최고 등급 획득률'}</span>
-      <b>{sign}{magnitude}%p · {assessment}</b>
-    </span>
-  </dd>;
+    : luck.deltaPp > 0 ? ['positive', '+', '운 좋음'] : ['negative', '−', '운 나쁨'];
+  return <span className={'luck-delta ' + tone}>
+    {stack && <span>획득률</span>}
+    <b>{sign}{magnitude}%p · {assessment}</b>
+  </span>;
 }
 
-function AccountStats({ stats, game }: { stats: Stats; game: GachaAccount['game'] }) {
-  const [unit, paid] = currencyNames[game];
-  const excluded = game === 'zzz' ? '방부 및 미확인 배너' : game === 'wuwa' ? '선택권 및 미확인 배너' : '미확인 배너';
-  return <section className="account-stats" aria-label="계정 전체 통계">
-    <h3>계정 전체 통계</h3>
-    <dl>
-      <div>
-        <dt>최고 등급 평균 스택</dt>
-        <dd>{stats.average === null ? '—' : stats.average.toFixed(1) + '회'}</dd>
-        <dd>완결 구간 {count(stats.intervals)}개</dd>
-        <LuckSummary luck={stats.stackLuck} intervals={stats.intervals}/>
+function BannerStats({ stats, game, scope }: {
+  stats: ReturnType<typeof selectionStats>; game: GachaAccount['game']; scope: string;
+}) {
+  const { models, pricedPulls, currency, won } = stats;
+  return <section className="account-stats" aria-label={scope + ' 통계'}>
+    <h3>{scope} <span>· 전체 기간</span></h3>
+    <div className={models.length === 1 ? 'stat-panels' : 'stat-panels combined'}>
+      {models.map(({ key, label, average, intervals, stackLuck, competing, winRate, wins, attempts, pickupLuck }) =>
+        <div className="stat-model" key={key}>
+          {models.length > 1 && <h4>{label}</h4>}
+          <div className="stat-panel stack-stat">
+            <div className="stat-main">
+              <span>최고 등급 평균 스택</span>
+              <strong>{average === null ? '—' : average.toFixed(1) + '회'}</strong>
+              <LuckBadge luck={stackLuck} stack/>
+            </div>
+            <dl>
+              <div><dt>완결 구간</dt><dd>{count(intervals)}개</dd></div>
+              {stackLuck && stackLuck.n !== intervals && <div>
+                <dt>{count(stackLuck.n)}개 구간 기준</dt><dd>{(stackLuck.observed / stackLuck.n).toFixed(1)}회</dd>
+              </div>}
+              <div><dt>기대</dt><dd>{stackLuck ? (stackLuck.expected / stackLuck.n).toFixed(1) + '회' : '—'}</dd></div>
+            </dl>
+          </div>
+          <div className="stat-panel pickup-stat">
+            <div className="stat-main">
+              <span>반천 성공률</span>
+              {competing ? <>
+                <strong>{winRate === null ? '—' : winRate.toFixed(1) + '%'}</strong>
+                <LuckBadge luck={pickupLuck}/>
+              </> : <strong className="no-contest">해당 없음</strong>}
+            </div>
+            {competing && <dl>
+              <div><dt>성공</dt><dd>{count(wins)} / {count(attempts)}회</dd></div>
+              <div><dt>기대</dt><dd>{pickupLuck ? (100 * pickupLuck.expected / pickupLuck.n).toFixed(1) + '%' : '—'}</dd></div>
+            </dl>}
+          </div>
+        </div>
+      )}
+      {!models.length && <p>스택·반천 집계 대상 없음</p>}
+      <div className="stat-panel cost-stat">
+        <div className="stat-main">
+          <span>누적 원화 환산</span>
+          <strong>{won === null ? '—' : count(won) + '원'}</strong>
+          {won !== null && <small>무료 재화 포함</small>}
+        </div>
+        <dl>
+          <div><dt>환산</dt><dd>{count(pricedPulls)}회</dd></div>
+          <div><dt>{currencyNames[game]}</dt><dd>{count(currency)}개</dd></div>
+        </dl>
       </div>
-      <div>
-        <dt>통합 반천 성공률</dt>
-        <dd>{stats.winRate === null ? '—' : stats.winRate.toFixed(1) + '%'}</dd>
-        <dd>성공 {count(stats.wins)} / {count(stats.attempts)}회</dd>
-        <LuckSummary luck={stats.pickupLuck}/>
-      </div>
-      <div>
-        <dt>누적 원화 환산</dt>
-        <dd>{stats.won === null ? '—' : count(stats.won) + '원'}</dd>
-        <dd>{count(stats.pricedPulls)}회 환산 · 실결제액과 다름</dd>
-      </div>
-    </dl>
-    <details>
-      <summary>계산 기준</summary>
-      <p>이 계정의 모든 기간을 합산합니다. 배너 유형별로 가장 오래된 기록 직전을 0스택으로 보고 첫 최고 등급 획득까지의 구간도 평균에 포함합니다. 선택권과 유형·횟수를 확인할 수 없는 구간은 제외합니다.</p>
-      <p>픽뚫이 있는 배너는 반천에서 시작합니다. 반천 성공률은 캐릭터와 무기의 첫 획득부터 집계한 성공 수를 성공과 픽뚫의 합으로 나눕니다. 확천, 판정 미상, 픽업 경쟁이 없는 획득은 제외합니다. 누락된 기록이 있으면 실제 스택과 승패가 다를 수 있습니다.</p>
-      <p>명함과 돌파 표시는 저장된 캐릭터 획득 순서 기준이며 실제 보유·육성 상태와 다를 수 있습니다.</p>
-      <p>뽑기 1회당 {unit} {charge.perPull}개를 적용합니다. {paid} 1개를 {unit} 1개로 바꿀 때 한국 일반 충전 묶음인 {paid} {count(charge.currency)}개의 가격은 {count(charge.won)}원입니다. 무료로 얻은 재화와 뽑기권도 포함한 환산액입니다.</p>
-      <p>{game === 'zzz' ? '상시 채널의 첫 10연 할인 여부는 확인할 수 없어 일반 단가를 적용합니다.'
-        : '초보자 할인 배너 ' + count(stats.discountedPulls) + '회는 1회당 ' + charge.discounted + '개로 계산합니다.'}
-        {' '}{excluded} {count(stats.excludedPulls)}회를 제외한 {unit} {count(stats.currency)}개 기준입니다.</p>
-    </details>
+    </div>
   </section>;
 }
 
 function Journey({ account }: { account: GachaAccount }) {
-  const { rows, groups, banners, ranks, milestones, stats } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
+  const { rows, groups, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
   const visible = banners.filter((b): b is BannerCard => b.latest !== null);
   const [filters, setFilters] = React.useState<GachaFilters>({ ...all, pool: visible[0]?.group ?? '' });
   const [page, setPage] = React.useState(0);
@@ -278,6 +286,9 @@ function Journey({ account }: { account: GachaAccount }) {
   const pages = Math.ceil(results.length / pageSize);
   const banner = banners.find(b => b.key === filters.pool);
   const group = groups.find(g => g.key === (banner?.group ?? filters.pool));
+  const scope = banner?.label ?? (group ? group.label + ' 전체' : '계정 전체');
+  const stats = React.useMemo(() => selectionStats(account.game, banners, milestones, filters.pool),
+    [account.game, banners, milestones, filters.pool]);
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
   const segmentCounts = selected?.segment ? summarize(selected.segment) : {};
   const theme = (key: string) => {
@@ -373,12 +384,12 @@ function Journey({ account }: { account: GachaAccount }) {
   </div>;
 
   return <div className="wrap journey">
-    <AccountStats stats={stats} game={account.game}/>
+    <BannerStats stats={stats} game={account.game} scope={scope}/>
     <section aria-label="배너별 기록">
       <div className="sectiontitle card-heading">
         <h2>배너별 여정</h2>
         <span className="pool-scope" role="status">
-          {banner?.label ?? (group ? group.label + ' 전체' : '계정 전체')} · {count(banner?.total ?? group?.total ?? rows.length)}건
+          {scope} · {count(banner?.total ?? group?.total ?? rows.length)}건
         </span>
         <span className="sub">계정 최근 획득 {stamp(rows[0].time)}</span>
         {visible.length > 1 && <div className="card-nav">
@@ -414,25 +425,11 @@ function Journey({ account }: { account: GachaAccount }) {
           </button>;
         })}
       </div>}
-      {!!visible.length && <div className="footnotes">
-        <span className="pity-key">
-          <span className="early">{tones.early}</span>
-          <span className="middle">{tones.middle}</span>
-          <span className="late">{tones.late}</span>
-          <span><WinIcon/> {outcomes.win}</span>
-        </span>
-        <details><summary>횟수와 천장 기준</summary>
-          <p>카드의 큰 숫자는 배너별 전체 건수입니다. 배너 유형별로 첫 저장 기록 직전을 0스택으로 보고 회차가 바뀌어도 이어서 셉니다. 최고 등급을 획득한 뽑기까지 횟수에 포함하고 다음 뽑기부터 스택을 다시 쌓습니다.</p>
-          <p>픽뚫이 있는 배너는 반천에서 시작합니다. 반천에서 픽업에 성공하면 왕관이 표시됩니다. 픽뚫 뒤에는 다음 최고 등급이 픽업으로 확정되는 확천이 적용됩니다.</p>
-          {account.game === 'wuwa' && <p>명조 무기는 픽뚫이 없습니다. 선택권은 스택과 천장을 계산하지 않습니다. 콜라보는 캠페인을 구분하지 않아 실제 이월 스택과 다를 수 있습니다.</p>}
-          {account.game === 'zzz' && <p>상시 채널은 첫 S급까지 50회, 이후 90회 보장을 적용합니다. 복각은 일반 한정과 별도로 누적합니다. 회차별 비정기 보장은 구분하지 않고 일반 반천·확천 기준으로 계산합니다.</p>}
-          <p>커뮤니티 통계를 참고해 확률이 오르기 전은 비틱, 상승 초반은 확률업, 후반은 천장급으로 표시합니다. 최고 등급 보장 상한에 정확히 도달하면 천장입니다. 저장 기록이 누락되면 실제 스택과 다를 수 있습니다.</p>
-          {banners.map(b => b.soft && b.late && b.cap && <p className="ranges" key={b.key}>{b.label}
-            <span className="early">1~{b.soft - 1}회</span>
-            <span className="middle">{b.soft}~{b.late - 1}회</span>
-            <span className="late">{b.late}~{b.cap}회</span>
-          </p>)}
-        </details>
+      {!!visible.length && <div className="pity-key">
+        <span className="early">{tones.early}</span>
+        <span className="middle">{tones.middle}</span>
+        <span className="late">{tones.late}</span>
+        <span><WinIcon/> {outcomes.win}</span>
       </div>}
       <div className="milestones">
         <div className="sectiontitle trail-heading">

@@ -47,8 +47,6 @@ export type Banner = {
   after: number | null;
   cap: number | null;
   next: string;
-  soft: number | null;
-  late: number | null;
   reason: string;
 };
 export type Milestone = {
@@ -200,7 +198,7 @@ function markCharacterCopies(game: GachaAccount['game'], rows: Pull[]) {
 }
 
 // 한국 일반 충전 묶음 기준의 재화 가치다. 실제 결제 금액이나 최초 충전 보너스를 추정하지 않는다.
-export const charge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
+const charge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
 
 export type Luck = { n: number; observed: number; expected: number; deltaPp: number };
 
@@ -229,15 +227,14 @@ function luck(kind: 'stack' | 'pickup', n: number, observed: number, expected: n
   return { n, observed, expected, deltaPp };
 }
 
-function accountStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[]) {
+function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup: BannerType[3]) {
   let intervals = 0, total = 0, wins = 0, attempts = 0;
-  let stackCount = 0, stackTotal = 0, stackExpected = 0, pickupExpected = 0;
+  let stackCount = 0, stackTotal = 0, stackExpected = 0;
   for (const { row, segment, previous } of milestones) {
-    const type = bannerTypes[game][row.pool];
-    if (segment && row.group !== 'other' && row.group !== 'ticket') {
+    if (segment) {
       intervals++;
       total += segment.length;
-      const limit = stackLimit(game, row.group, type[2], !previous);
+      const limit = stackLimit(game, row.group, bannerTypes[game][row.pool][2], !previous);
       // 첫 보장이 끝난 초보자 배너의 추가 획득은 실제 평균에는 포함하고 이론 비교에서는 뺀다.
       const rule = limit && stackRules[game][limit];
       if (rule) {
@@ -247,26 +244,42 @@ function accountStats(game: GachaAccount['game'], banners: Banner[], milestones:
       }
     }
     const result = row.pity?.result;
-    if (type?.[3] && (result === 'win' || result === 'loss')) {
-      if (result === 'win') wins++;
-      attempts++;
-      pickupExpected += type[3] / 100;
-    }
+    if (result === 'win') wins++;
+    if (result === 'win' || result === 'loss') attempts++;
   }
-  let pricedPulls = 0, excludedPulls = 0, discountedPulls = 0;
-  for (const { key, group, total } of banners) {
-    if (group === 'bangboo' || group === 'ticket' || group === 'other') excludedPulls += total;
-    else pricedPulls += total;
-    // 초보자 전용 10회 뽑기만 8회분으로 계산한다. 젠존제 상시의 할인 사용 여부는 알 수 없다.
-    if ((game === 'wuwa' && key === 'game:5') || (game === 'hsr' && key === 'game:2')) discountedPulls += total;
-  }
-  const currency = (pricedPulls - discountedPulls) * charge.perPull + discountedPulls * charge.discounted;
+  const competing = pickup === 50 || pickup === 75;
   return {
     intervals, average: intervals ? total / intervals : null,
-    wins, attempts, winRate: attempts ? wins * 100 / attempts : null,
+    competing, wins, attempts, winRate: attempts ? wins * 100 / attempts : null,
     stackLuck: luck('stack', stackCount, stackTotal, stackExpected),
-    pickupLuck: luck('pickup', attempts, wins, pickupExpected),
-    pricedPulls, excludedPulls, discountedPulls, currency,
+    pickupLuck: competing ? luck('pickup', attempts, wins, attempts * pickup / 100) : null,
+  };
+}
+
+export function selectionStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[], pool: string) {
+  const models = new Map<string, { label: string; pickup: BannerType[3] }>();
+  let pricedPulls = 0, currency = 0;
+  for (const banner of banners) {
+    const { key, group, label, total } = banner;
+    if (!matchesPool(banner, pool) || group === 'ticket' || group === 'other') continue;
+    // 캐릭터와 무기는 분류별로 같은 확률을 쓴다. 상시·초보자는 같은 분류 안에서도 규칙이 다르다.
+    const pickup = bannerTypes[game][key][3];
+    if (pool !== key && (group === 'character' || group === 'weapon')) {
+      models.set(group, { label: groupNames[group], pickup });
+    } else {
+      models.set(key, { label, pickup });
+    }
+    if (group === 'bangboo') continue;
+    // 최고 등급 획득 전까지 쌓이는 뽑기도 환산한다. 젠존제 상시의 할인 사용 여부는 알 수 없다.
+    const discounted = (game === 'wuwa' && key === 'game:5') || (game === 'hsr' && key === 'game:2');
+    pricedPulls += total;
+    currency += total * (discounted ? charge.discounted : charge.perPull);
+  }
+  return {
+    models: Array.from(models, ([key, { label, pickup }]) => ({
+      key, label, ...modelStats(game, milestones.filter(hit => matchesPool(hit.row, key)), pickup),
+    })),
+    pricedPulls, currency,
     won: pricedPulls ? Math.round(currency * charge.won / charge.currency) : null,
   };
 }
@@ -350,8 +363,7 @@ export function buildHistory(account: GachaAccount) {
       : target === false ? '확천 · 픽업 확정' : `반천장 · ${pickup}/${100 - pickup}`;
     banners.push({
       key, group, label, total: pulls.length, latest,
-      after: reason ? null : after, reason, cap: ended || spent ? null : currentCap,
-      soft: currentCap === 50 ? null : soft, late: currentCap === 50 ? null : late, next,
+      after: reason ? null : after, reason, cap: ended || spent ? null : currentCap, next,
     });
 
     hits.forEach((offset, i) => {
@@ -391,7 +403,7 @@ export function buildHistory(account: GachaAccount) {
   const present = new Set(rows.map(row => row.rankLabel));
   const order = new Set([...Object.values(labels).reverse(), ...present]);
   const ranks = [...order].filter(label => present.has(label));
-  return { rows, groups, banners, ranks, milestones, stats: accountStats(game, banners, milestones) };
+  return { rows, groups, banners, ranks, milestones };
 }
 
 function localDay() {
@@ -407,8 +419,8 @@ export function periodRange(period: GachaPeriod, today = localDay()) {
   return { start: start.toISOString().slice(0, 10), end: today };
 }
 
-export function matchesPool(row: Pull, pool: string) {
-  return !pool || row.group === pool || row.pool === pool;
+export function matchesPool(row: Pull | Banner, pool: string) {
+  return !pool || row.group === pool || ('pool' in row ? row.pool : row.key) === pool;
 }
 
 export function filterHistory(rows: Pull[], filters: GachaFilters, today?: string) {

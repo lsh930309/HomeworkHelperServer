@@ -10,7 +10,7 @@ const ts = createRequire(source)('typescript');
 const { outputText } = ts.transpileModule(readFileSync(source, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
-const { buildHistory, filterHistory, periodRange, summarize } = await import(
+const { buildHistory, filterHistory, periodRange, selectionStats, summarize } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
 
@@ -22,6 +22,13 @@ const pull = (day, rank, fields = {}) => ({
 const history = (records, game = 'wuwa') => buildHistory({
   game, server: 'asia', uid_masked: '••••', collection_enabled: false, records,
 });
+const statsFor = ({ banners, milestones }, game = 'wuwa', pool = '') =>
+  selectionStats(game, banners, milestones, pool);
+function singleModel(data, game) {
+  const { models } = statsFor(data, game);
+  assert.equal(models.length, 1);
+  return models[0];
+}
 
 test('배너별 최근 최고 등급과 두 획득 사이의 건수는 같은 유형에서만 센다', () => {
   const { rows, banners, milestones } = history([
@@ -293,7 +300,9 @@ test('명조 콜라보 첫 루시는 해당 유형 첫 기록부터 74회와 반
   const before = history(records.slice(1)).banners[0];
   assert.equal(before.after, 73);
   assert.match(before.next, /반천/);
-  const { milestones: [hit], stats } = history(records);
+  const data = history(records);
+  const [hit] = data.milestones;
+  const stats = singleModel(data);
   assert.equal(hit.previous, null);
   assert.equal(hit.segment.length, 74);
   assert.equal(hit.row.copy, '명함');
@@ -301,7 +310,7 @@ test('명조 콜라보 첫 루시는 해당 유형 첫 기록부터 74회와 반
   assert.deepEqual([stats.average, stats.intervals, stats.attempts, stats.winRate], [74, 1, 1, 100]);
   const loss = history([pull('2026-01-01', '5', { item_id: '1104' })]);
   assert.equal(loss.rows[0].pity.result, 'loss');
-  assert.equal(loss.stats.winRate, 0);
+  assert.equal(singleModel(loss).winRate, 0);
   assert.match(loss.banners[0].next, /확천/);
 });
 
@@ -310,7 +319,9 @@ test('첫 구간도 순서·등급 미상 또는 상한 초과면 승리나 횟�
   for (const records of [
     [hit, { ...previous, time: hit.time }], [hit, { ...previous, rank: null }], initial(81, '1', '1404'),
   ]) {
-    const { stats, rows } = history(records);
+    const data = history(records);
+    const { rows } = data;
+    const stats = singleModel(data);
     assert.equal(rows[0].pity.count, null);
     assert.equal(rows[0].pity.label, null);
     assert.deepEqual([stats.intervals, stats.attempts], [0, 0]);
@@ -323,7 +334,8 @@ test('최초 50회 보장과 후속 상한을 구분하고 단발 선택권을 �
   ]) {
     const first = history(initial(50, type, id, top), game);
     assert.equal(first.rows[0].pity.label, '천장');
-    assert.deepEqual([first.stats.average, first.stats.attempts], [50, 0]);
+    const stats = singleModel(first, game);
+    assert.deepEqual([stats.average, stats.attempts], [50, 0]);
   }
   const later = history([
     ...initial(60, '1', '1101', '4'), pull('2025-01-01', '4', { item_id: '1211' }),
@@ -332,7 +344,7 @@ test('최초 50회 보장과 후속 상한을 구분하고 단발 선택권을 �
   assert.equal(later.banners[0].cap, 90);
   const ticket = history(initial(1, '7', '1104'));
   assert.equal(ticket.rows[0].pity.label, null);
-  assert.deepEqual([ticket.stats.intervals, ticket.stats.attempts], [0, 0]);
+  assert.deepEqual(statsFor(ticket).models, []);
 });
 
 test('최고 등급 획득 간격 색은 게임별 확률 상승과 후반 경계에서 전환한다', () => {
@@ -386,7 +398,7 @@ test('동시각에 반복된 캐릭터는 순번을 확인할 때만 각각의 �
   assert.deepEqual(copies({ ...tied, banner_type: '2' }), ['2돌', null, null]);
 });
 
-test('계정 평균은 완결 구간만, 통합 반천 성공률은 확정과 경쟁 없는 배너를 뺀 승패만 센다', () => {
+test('젠존제 계정 전체와 개별 선택 모두 캐릭터 50%와 무기 75%, 상시 첫 보장을 분리한다', () => {
   const records = [
     ['1', '1211'], ['1', '1101'],
     ['2', '1191'], ['2'], ['2', '1211'], ['2', '1191'], ['2', '1191'],
@@ -394,21 +406,79 @@ test('계정 평균은 완결 구간만, 통합 반천 성공률은 확정과 �
   ].map(([banner_type, item_id], i) => pull('2026-01-' + (10 + i), item_id ? '4' : '2', {
     banner_type, item_id: item_id ?? '12001',
   })).reverse();
-  const { stats } = history(records, 'zzz');
-  // 상시 1·1회, 캐릭터 1·2·1·1회, 무기 1·3회. 승패는 캐릭터 2승 1패와 무기 2승.
-  assert.equal(stats.intervals, 8);
-  assert.equal(stats.average, 11 / 8);
-  assert.deepEqual([stats.wins, stats.attempts, stats.winRate], [4, 5, 80]);
-  const { stackLuck, pickupLuck } = stats;
-  assert.deepEqual([stackLuck.n, stackLuck.observed], [8, 11]);
-  // 상시 초회 50회 제한 + 일반 90회형 5구간 + 엔진 80회형 2구간
-  close(stackLuck.expected, 455.8084820609);
-  close(stackLuck.deltaPp, 70.97214962);
-  // 반천 50% 3회와 75% 2회, 확천 및 상시 제외
-  assert.deepEqual(pickupLuck, { n: 5, observed: 4, expected: 3, deltaPp: 20 });
-  const incomplete = history([pull('2026-01-01', '3')]).stats;
+  const data = history(records, 'zzz');
+  const select = pool => statsFor(data, 'zzz', pool);
+  const { models, pricedPulls } = select('');
+  assert.equal(pricedPulls, 11);
+  assert.deepEqual(models.map(m => m.key), ['character', 'weapon', 'game:1']);
+  const [character, weapon, standard] = models;
+  // 캐릭터 1·2·1·1회 중 한 번은 픽뚫 뒤 확정이므로 반천 3전만 비교한다.
+  assert.deepEqual([character.intervals, character.average, character.wins, character.attempts], [4, 1.25, 2, 3]);
+  close(character.winRate, 66.66666667);
+  assert.deepEqual([character.stackLuck.n, character.stackLuck.observed, character.stackLuck.expected], [4, 5, 250]);
+  close(character.stackLuck.deltaPp, 78.4);
+  assert.equal(character.pickupLuck.expected, 1.5);
+  close(character.pickupLuck.deltaPp, 16.66666667);
+  assert.deepEqual([weapon.intervals, weapon.average, weapon.wins, weapon.attempts, weapon.winRate], [2, 2, 2, 2, 100]);
+  assert.deepEqual(weapon.stackLuck, { n: 2, observed: 4, expected: 100, deltaPp: 48 });
+  assert.deepEqual(weapon.pickupLuck, { n: 2, observed: 2, expected: 1.5, deltaPp: 25 });
+  assert.deepEqual([standard.intervals, standard.average, standard.competing, standard.pickupLuck], [2, 1, false, null]);
+  close(standard.stackLuck.expected, 105.80848206);
+  for (const [pool, group, model, count] of [
+    ['game:2', 'character', character, 5], ['game:3', 'weapon', weapon, 4],
+  ]) {
+    const card = select(pool);
+    assert.equal(card.pricedPulls, count);
+    assert.equal(card.models.length, 1);
+    assert.equal(card.models[0].key, pool);
+    assert.equal(card.models[0].competing, true);
+    assert.deepEqual(card.models[0].pickupLuck, model.pickupLuck);
+    assert.deepEqual(card.models[0].stackLuck, model.stackLuck);
+    assert.deepEqual(select(group).models, [model]);
+  }
+  const incomplete = singleModel(history([pull('2026-01-01', '3')]));
   assert.deepEqual([incomplete.intervals, incomplete.average, incomplete.attempts, incomplete.winRate],
     [0, null, 0, null]);
+});
+
+test('분류로 돌아오면 같은 모델의 복각·콜라보를 합치고 진행 중인 뽑기는 환산에만 더한다', () => {
+  const data = history([
+    pull('2026-01-08', '3', { item_id: '21050076' }),
+    pull('2026-01-07', '5', { banner_type: '2', item_id: '21020015' }),
+    pull('2026-01-06', '5', { banner_type: '10', item_id: '1511' }),
+    pull('2026-01-05', '5', { banner_type: '12', item_id: '1404' }),
+    pull('2026-01-04', '3', { banner_type: '12' }),
+    pull('2026-01-03', '3', { banner_type: '12' }),
+    pull('2026-01-02', '5', { item_id: '1104' }),
+    pull('2026-01-01', '3', { banner_type: '8' }),
+  ]);
+  const select = pool => statsFor(data, 'wuwa', pool);
+  for (const [pool, count, mean, rate, won] of [
+    ['game:1', 2, 1, 0, 4713], ['game:12', 3, 3, 100, 7069], ['game:2', 1, 1, null, 2356],
+    ['game:8', 1, null, null, 2356], ['character', 7, 5 / 3, 200 / 3, 16495],
+  ]) {
+    const { models, pricedPulls, currency, won: cost } = select(pool);
+    assert.equal(models.length, 1);
+    assert.deepEqual([models[0].key, models[0].average, models[0].winRate], [pool, mean, rate]);
+    assert.deepEqual([pricedPulls, currency, cost], [count, count * 160, won]);
+  }
+  assert.deepEqual(select('').models.map(m => [m.key, m.intervals, m.competing]),
+    [['character', 3, true], ['weapon', 1, false]]);
+  assert.deepEqual(select('game:999').models, []);
+  assert.equal(select('game:999').won, null);
+});
+
+test('상시 공명자와 상시 무기는 같은 분류에서도 별개로 비교한다', () => {
+  const data = history([
+    pull('2026-01-03', '5', { banner_type: '3', item_id: '1104' }),
+    pull('2026-01-02', '5', { banner_type: '4', item_id: '21020015' }),
+    pull('2026-01-01', '3', { banner_type: '4' }),
+  ]);
+  const stats = statsFor(data, 'wuwa', 'standard');
+  assert.deepEqual(stats.models.map(m => [m.label, m.average, m.competing, m.pickupLuck]),
+    [['상시 공명자', 1, false, null], ['상시 무기', 2, false, null]]);
+  assert.equal(stats.pricedPulls, 3);
+  assert.deepEqual(statsFor(data, 'wuwa', 'game:4').models, [stats.models[1]]);
 });
 
 function close(actual, expected, epsilon = 1e-6) {
@@ -429,7 +499,8 @@ test('40회 만에 획득한 실제 2.5%와 게임별 일반·최초 50회 보�
     ['zzz', '1', 43.30848206, 0.19098349],
     ['hsr', '2', 43.30848206, 0.19098349],
   ]) {
-    const { stackLuck, pickupLuck } = history(initial(40, type, '007', game === 'zzz' ? '4' : '5'), game).stats;
+    const data = history(initial(40, type, '007', game === 'zzz' ? '4' : '5'), game);
+    const { stackLuck, pickupLuck } = singleModel(data, game);
     assert.deepEqual([stackLuck.n, stackLuck.observed], [1, 40]);
     close(stackLuck.expected, mean);
     close(stackLuck.deltaPp, deltaPp);
@@ -438,41 +509,42 @@ test('40회 만에 획득한 실제 2.5%와 게임별 일반·최초 50회 보�
 });
 
 test('적게 뽑거나 반천에 이기면 양수이고 기대와 같으면 0%p다', () => {
-  const slow = history(initial(74, '1', '1404')).stats;
-  const fast = history(initial(1, '1', '1104')).stats;
+  const slow = singleModel(history(initial(74, '1', '1404')));
+  const fast = singleModel(history(initial(1, '1', '1104')));
   close(slow.stackLuck.deltaPp, -0.44864865);
   close(fast.stackLuck.deltaPp, 98.2);
   assert.equal(slow.pickupLuck.deltaPp, 50);
   assert.equal(fast.pickupLuck.deltaPp, -50);
-  const weapon = history(initial(50, '3', '14119', '4'), 'zzz').stats;
+  const weapon = singleModel(history(initial(50, '3', '14119', '4'), 'zzz'), 'zzz');
   assert.equal(weapon.stackLuck.deltaPp, 0);
   assert.equal(weapon.pickupLuck.deltaPp, 25);
-  const guaranteed = history(initial(40, '2', '21020015')).stats;
+  const guaranteed = singleModel(history(initial(40, '2', '21020015')));
   assert.equal(guaranteed.stackLuck.n, 1);
   assert.equal(guaranteed.pickupLuck, null);
 });
 
 test('모형 밖의 구간을 이론 비교에서 제외하되 원래의 평균과 이력은 보존한다', () => {
-  for (const records of [[], initial(1, '7', '1104'), initial(1, '999', '1104'), initial(81, '1', '1404')]) {
-    const { stats } = history(records);
-    assert.equal(stats.stackLuck, null);
-    assert.equal(stats.pickupLuck, null);
+  for (const records of [[], initial(1, '7', '1104'), initial(1, '999', '1104')]) {
+    assert.deepEqual(statsFor(history(records)).models, []);
   }
-  const beginner = history([
+  const invalid = singleModel(history(initial(81, '1', '1404')));
+  assert.equal(invalid.stackLuck, null);
+  assert.equal(invalid.pickupLuck, null);
+  const beginner = singleModel(history([
     ...initial(20, '2', '1104'), pull('2025-01-01', '5', { banner_type: '2', item_id: '1003' }),
-  ], 'hsr').stats;
+  ], 'hsr'), 'hsr');
   assert.deepEqual([beginner.intervals, beginner.average], [2, 10.5]);
   assert.deepEqual([beginner.stackLuck.n, beginner.stackLuck.observed], [1, 1]);
 });
 
 test('원화는 일반 충전 기준으로 계정 합산 뒤 한 번만 반올림하고 전용권과 미확인 유형은 제외한다', () => {
-  const cost = (game, types) => history(types.map(banner_type => pull('2026-01-01', '3', { banner_type })), game).stats;
+  const cost = (game, types) => statsFor(history(types.map(banner_type => pull('2026-01-01', '3', { banner_type })), game), game);
   for (const [game, discounted, regular] of [['wuwa', '5', '6'], ['hsr', '2', '1']]) {
     const stats = cost(game, [...Array(10).fill(discounted), regular, '999']);
-    assert.deepEqual([stats.pricedPulls, stats.excludedPulls, stats.currency, stats.won], [11, 1, 1440, 21208]);
+    assert.deepEqual([stats.pricedPulls, stats.currency, stats.won], [11, 1440, 21208]);
   }
   const zzz = cost('zzz', [...Array(10).fill('1'), '5']);
-  assert.deepEqual([zzz.pricedPulls, zzz.excludedPulls, zzz.currency, zzz.won], [10, 1, 1600, 23564]);
+  assert.deepEqual([zzz.pricedPulls, zzz.currency, zzz.won], [10, 1600, 23564]);
   assert.equal(cost('wuwa', ['7']).won, null);
   assert.equal(cost('zzz', ['5']).won, null);
   assert.equal(cost('hsr', []).won, null);
