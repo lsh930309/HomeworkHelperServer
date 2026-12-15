@@ -127,7 +127,7 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
     pull('1011', { banner_type: '3', rank: '4', name: '무기 전용' }),
     pull('1011', { banner_type: '2' }),
     pull('1091', { banner_type: '2', rank: '4', time: '2020-01-01T00:00:00Z' }),
-    pull(missing, { banner_scheme: 'rng.moe', banner_type: '12001', name: '미등록', time: '2019-12-31T00:00:00Z' }),
+    pull(missing, { banner_scheme: 'rng.moe', banner_type: '12001', rank: '4', name: '미등록', time: '2019-12-31T00:00:00Z' }),
   ]), account('zzz', [pull('1011', { name: '다른 계정' })])]);
   assert.doesNotMatch(html, /pool-groups|rng\.moe/);
   assert.equal(html.match(/role="group" aria-label="배너 선택"/g).length, 1);
@@ -146,7 +146,7 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.ok(cards.some(c => c.includes('미야비') && c.includes(itemArt('zzz', '1091', 'hero'))));
   assert.ok(cards.some(c => c.includes('미등록') && c.includes('<svg') && !c.includes('<img')));
   assert.ok(html.includes(gameLogo('zzz')));
-  assert.equal(html.match(/<button class="stop /g).length, 1);
+  assert.equal(html.match(/<button class="stop /g).length, 2);
   assert.equal(html.match(/<tr /g).length, 3);
   assert.ok(html.match(/<button class="stop .*?<\/button>/s)?.[0].includes(itemArt('zzz', '1091')));
   assert.ok(html.match(/<tbody>.*?<\/tbody>/s)?.[0].includes(itemArt('zzz', '1091')));
@@ -157,17 +157,42 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.equal(requests.mock.callCount(), 0);
 });
 
-test('기타만 있는 계정은 미확인 코드를 그대로 표시하고 최근 획득 그림을 보여 준다', () => {
+test('최고 등급을 판정할 수 없는 계정은 카드 없이 미확인 코드와 원본 행을 보존한다', () => {
   const html = render([account('zzz', [
     pull('1211', { banner_scheme: 'rng.moe', rank: '4' }),
     pull('1011', { banner_scheme: 'rng.moe' }),
   ])]);
-  assert.match(html, /class="pool-scope"[^>]*>기타 전체 · 2건/);
-  const [card] = cardsIn(html);
-  assert.ok(card.includes('최근 획득 · 리나') && card.includes(itemArt('zzz', '1211')));
+  assert.match(html, /class="pool-scope"[^>]*>계정 전체 · 2건/);
+  assert.equal(cardsIn(html).length, 0);
+  assert.doesNotMatch(html, /aria-label="배너 선택"|이전 배너|다음 배너/);
+  const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
+  assert.equal(table.match(/<tr /g).length, 2);
+  assert.ok(table.includes('리나') && table.includes(itemArt('zzz', '1211')));
   assert.match(html, /등급 4/);
   assert.doesNotMatch(html, /rng\.moe/);
   assert.doesNotMatch(html, /<button class="stop /);
+});
+
+test('최고 등급을 못 뽑은 캐릭터·무기·상시는 카드만 숨기고 배너 선택과 집계에 남긴다', () => {
+  for (const hasWeapon of [false, true]) {
+    const html = render([account('wuwa', [
+      pull('1211', { rank: '4' }),
+      pull('21050076', { rank: hasWeapon ? '5' : '4', banner_type: '2' }),
+      pull('1211', { rank: '4', banner_type: '3' }),
+    ])]);
+    const cards = cardsIn(html);
+    assert.equal(cards.length, hasWeapon ? 1 : 0);
+    if (hasWeapon) assert.match(cards[0], /한정 무기 배너/);
+    assert.doesNotMatch(html, /이전 배너|다음 배너/);
+    const options = html.match(/<select aria-label="배너 유형".*?<\/select>/s)[0];
+    assert.match(options, /전체 배너 · 3건/);
+    assert.match(options, /한정 캐릭터 배너.*한정 무기 배너.*상시 공명자/s);
+    assert.match(options, /캐릭터 전체 · 1건.*무기 전체 · 1건.*상시 전체 · 1건/s);
+    const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
+    assert.equal(table.match(/<tr /g).length, hasWeapon ? 1 : 3);
+    assert.match(table, /한정 무기 배너/);
+    if (!hasWeapon) assert.match(table, /한정 캐릭터 배너.*상시 공명자/s);
+  }
 });
 
 test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나 순서 미확인 사유를 구분한다', () => {
@@ -188,6 +213,26 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
   assert.match(normal.replace(/<[^>]*>/g, ''), /스택 1 \/ 90.*S급까지 최대 89회/);
   assert.match(tied, /class="interval"[^>]*>[^<]*동시각 획득 순서 미확인/);
   assert.doesNotMatch(tied, /최대 \d+회/);
+});
+
+test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배너명은 하단 내역에 남긴다', () => {
+  const source = account('wuwa', Array.from({ length: 139 }, (_, i) => {
+    const hit = [0, 1, 67, 138].includes(i);
+    return pull(hit ? '1404' : '1211', {
+      time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(), rank: hit ? '5' : '4',
+    });
+  }));
+  const html = render([source]);
+  const stops = [...html.matchAll(/<button class="stop .*?<\/button>/gs)].map(m => m[0]);
+  assert.equal(stops.length, 4);
+  ['early', 'middle', 'late', 'partial'].forEach((tone, i) => {
+    assert.ok(stops[i].match(/class="([^"]+)"/)[1].split(' ').includes(tone));
+    assert.match(stops[i], /class="portrait"/);
+    assert.ok(stops[i].includes('class="pity ' + tone + '"'));
+    assert.doesNotMatch(stops[i].replace(/<[^>]*>/g, ''), /한정 캐릭터 배너/);
+    assert.match(stops[i], /기염.*<time /s);
+  });
+  assert.match(html.match(/<tbody>.*?<\/tbody>/s)[0], /한정 캐릭터 배너/);
 });
 
 test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {

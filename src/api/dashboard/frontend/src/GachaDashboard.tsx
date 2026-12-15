@@ -50,24 +50,25 @@ function PullCount({ row }: { row: Pull }) {
   </span>;
 }
 
-function Stack({ banner: b, active }: { banner: Banner; active: boolean }) {
-  const current = b.minimum ? b.total : b.after;
+type BannerCard = Banner & { latest: Pull };
+
+function Stack({ banner: b, active }: { banner: BannerCard; active: boolean }) {
   return <span className="bottom">
-    {current === null || !b.cap ? <span className="interval">{b.reason}</span> : <>
+    {b.after === null || !b.cap ? <span className="interval">{b.reason}</span> : <>
       <span className="stack">
-        <span>스택 <b>{b.minimum && '최소 '}{count(current)}</b> / {b.cap}</span>
-        {!b.minimum && b.latest && <span>{b.latest.rankLabel}까지 최대 {b.cap - current}회</span>}
+        <span>스택 <b>{count(b.after)}</b> / {b.cap}</span>
+        <span>{b.latest.rankLabel}까지 최대 {b.cap - b.after}회</span>
       </span>
-      <progress aria-hidden="true" value={current} max={b.cap}/>
+      <progress aria-hidden="true" value={b.after} max={b.cap}/>
     </>}
     <span className="next">{b.next}</span>
     <span className="pick">{active ? '선택 해제' : '유형 선택'}</span>
   </span>;
 }
 
-function BannerArt({ game, row, index }: { game: string; row?: Pull; index: number }) {
-  const hero = row && itemArt(game, row.item_id, 'hero');
-  const src = hero ?? (row && itemArt(game, row.item_id));
+function BannerArt({ game, row, index }: { game: string; row: Pull; index: number }) {
+  const hero = itemArt(game, row.item_id, 'hero');
+  const src = hero ?? itemArt(game, row.item_id);
   if (src) return <span className={'vista artwork ' + (hero ? 'illustration' : 'icon')} aria-hidden="true">
     <img key={src} src={src} alt="" decoding="async"/>
   </span>;
@@ -181,15 +182,24 @@ export default function GachaDashboard({ accounts, initialGame, refresh }: Dashb
   </main>;
 }
 
+// 양 끝 항목도 중앙에 올 수 있도록 확보한 여백을 첫 화면에서는 건너뛴다.
+function startTrail(row: HTMLDivElement | null) {
+  const first = row?.querySelector('button');
+  if (!row || !first) return;
+  const left = Math.min(first.offsetLeft, (row.scrollWidth - row.clientWidth) / 2);
+  row.scrollTo({ left, behavior: 'instant' });
+}
+
 function Journey({ account }: { account: GachaAccount }) {
   const { rows, groups, banners, ranks, milestones } = React.useMemo(() => buildHistory(withItemNames(account)), [account]);
-  const [filters, setFilters] = React.useState<GachaFilters>({ ...all, pool: groups[0]?.key ?? '' });
+  const visible = banners.filter((b): b is BannerCard => b.latest !== null);
+  const [filters, setFilters] = React.useState<GachaFilters>({ ...all, pool: visible[0]?.group ?? '' });
   const [page, setPage] = React.useState(0);
   const [selected, setSelected] = React.useState<Milestone | null>(null);
   const destination = React.useRef<number | null>(null);
   const cards = React.useRef<HTMLDivElement>(null);
 
-  // 배너 카드는 항상 전부 표시하고, 기간·등급·검색은 하단 내역에만 적용한다.
+  // 카드 표시 여부와 무관하게 하단 목록은 전체 기록에서 필터링한다.
   const { range, results, counts } = React.useMemo(() => {
     const range = periodRange(filters.period);
     const results = filterHistory(rows, filters, range?.end);
@@ -200,7 +210,10 @@ function Journey({ account }: { account: GachaAccount }) {
   const group = groups.find(g => g.key === (banner?.group ?? filters.pool));
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
   const segmentCounts = selected?.segment ? summarize(selected.segment) : {};
-  const theme = (key: string) => 'c' + (banners.findIndex(b => b.key === key) % 3);
+  const theme = (key: string) => {
+    const index = visible.findIndex(b => b.key === key);
+    return 'c' + ((index < 0 ? banners.findIndex(b => b.key === key) : index) % 3);
+  };
   const moveCards = (direction: number) => {
     const row = cards.current;
     if (!row) return;
@@ -265,15 +278,15 @@ function Journey({ account }: { account: GachaAccount }) {
           {banner?.label ?? (group ? group.label + ' 전체' : '계정 전체')} · {count(banner?.total ?? group?.total ?? rows.length)}건
         </span>
         <span className="sub">계정 최근 획득 {stamp(rows[0].time)}</span>
-        {banners.length > 1 && <div className="card-nav">
+        {visible.length > 1 && <div className="card-nav">
           <button aria-label="이전 배너" onClick={() => moveCards(-1)}>‹</button>
           <button aria-label="다음 배너" onClick={() => moveCards(1)}>›</button>
         </div>}
       </div>
-      <div className="cards" role="group" aria-label="배너 선택" ref={cards}>
-        {banners.map((b, index) => {
+      {!!visible.length && <div className="cards" role="group" aria-label="배너 선택" ref={cards}>
+        {visible.map((b, index) => {
           const active = b === banner;
-          const shown = b.latest ?? rows.find(row => row.pool === b.key);
+          const shown = b.latest;
           return <button key={b.key} className={'pool-card c' + index % 3}
             aria-pressed={active} data-in-group={filters.pool === b.group} onKeyDown={focusCard}
             onFocus={event => {
@@ -288,17 +301,17 @@ function Journey({ account }: { account: GachaAccount }) {
             </span>
             <span className="after">
               <strong>{count(b.total)}<em>건</em></strong>
-              {shown && <time dateTime={shown.time}>{day(shown)}</time>}
+              <time dateTime={shown.time}>{day(shown)}</time>
             </span>
-            {shown && <span className="recent">
-              <span>{b.latest ? '최근 ' + b.latest.rankLabel : '최근 획득'} · {item(shown)}</span>
+            <span className="recent">
+              <span>최근 {shown.rankLabel} · {item(shown)}</span>
               <PullCount row={shown}/>
-            </span>}
+            </span>
             <Stack banner={b} active={active}/>
           </button>;
         })}
-      </div>
-      <div className="footnotes">
+      </div>}
+      {!!visible.length && <div className="footnotes">
         <span className="pity-key">
           <span className="early">{tones.early}</span>
           <span className="middle">{tones.middle}</span>
@@ -317,19 +330,23 @@ function Journey({ account }: { account: GachaAccount }) {
             <span className="late">{b.late}~{b.cap}회</span>
           </p>)}
         </details>
-      </div>
+      </div>}
       <div className="milestones">
         <div className="sectiontitle">
           <h3>최고 등급 획득 · {banner?.label ?? group?.label ?? '전체 배너'}</h3>
           {!!hits.length && <span className="sub">최신순 · 선택하면 구간을 볼 수 있습니다.</span>}
         </div>
-        {hits.length ? <div className="trail" key={filters.pool} role="group" aria-label="최고 등급 획득 내역">
-          {hits.map(hit => <button className={'stop ' + theme(hit.row.pool)} key={hit.row.index}
-            aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit)}>
+        {hits.length ? <div className="trail" key={filters.pool} ref={startTrail} role="group" aria-label="최고 등급 획득 내역">
+          {hits.map(hit => <button className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')} key={hit.row.index}
+            aria-pressed={selected === hit} onClick={event => {
+              const target = event.currentTarget;
+              const row = target.parentElement;
+              if (row) row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
+              setSelected(selected === hit ? null : hit);
+            }}>
             <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
             <PullCount row={hit.row}/>
             <span className="stamp"><b>{item(hit.row)}</b><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
-            <small>{hit.row.poolLabel}</small>
           </button>)}
         </div> : <p className="blank">저장된 기록에서 확인할 수 있는 최고 등급 획득이 없습니다.</p>}
         {selected && <div className="detail">

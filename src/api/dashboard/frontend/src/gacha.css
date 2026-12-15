@@ -116,9 +116,9 @@
   scroll-padding-inline: 4px;
   padding: 14px 4px 12px;
 }
-.gacha .cards::-webkit-scrollbar { display: none; }
+.gacha :is(.cards,.trail)::-webkit-scrollbar { display: none; }
 @media (prefers-reduced-motion:no-preference) {
-  .gacha .cards { scroll-behavior: smooth; }
+  .gacha :is(.cards,.trail) { scroll-behavior: smooth; }
 }
 @media (min-width:1101px) {
   .gacha .card-heading:has(+ .cards > .pool-card:nth-child(3):last-child) .card-nav { display: none; }
@@ -240,10 +240,11 @@
   .gacha .pool-card:hover .vista { transform: scale(1.06); }
   .gacha .pool-card:hover:after { transform: translateX(100%); transition: transform .8s; }
 }
-.gacha .early { color: #72e6ae; }
-.gacha .middle { color: #ffaf59; }
-.gacha .late { color: #ff8986; }
-.gacha .partial { color: #c1cada; }
+.gacha .early { --pity-color: #72e6ae; }
+.gacha .middle { --pity-color: #ffaf59; }
+.gacha .late { --pity-color: #ff8986; }
+.gacha .partial { --pity-color: #c1cada; }
+.gacha :is(.pity,.pity-key span,.ranges span) { color: var(--pity-color); }
 .gacha .pull-count {
   display: inline-flex;
   align-items: center;
@@ -275,8 +276,20 @@
 
 .gacha .milestones { padding: 20px 0 24px; }
 .gacha h3 { font-size: 16px; letter-spacing: -.03em; font-weight: 620; }
-.gacha .trail { gap: 0; align-items: stretch; overflow-x: auto; padding: 15px 2px 6px; scrollbar-width: thin; scrollbar-color: #657182 transparent; }
-.gacha .stop { position: relative; flex: 1; min-width: 136px; display: flex; align-items: center; flex-direction: column; color: var(--text); padding: 6px 8px 8px; border-radius: 10px; gap: 1px; }
+.gacha .trail {
+  --stop-width: 136px;
+  position: relative;
+  gap: 0;
+  align-items: stretch;
+  overflow-x: auto;
+  padding: 15px 0 6px;
+  scrollbar-width: none;
+}
+.gacha .trail:before, .gacha .trail:after {
+  content: "";
+  flex: 0 0 max(0px, (100% - var(--stop-width)) / 2);
+}
+.gacha .stop { position: relative; flex: 0 0 var(--stop-width); display: flex; align-items: center; flex-direction: column; color: var(--text); padding: 6px 8px 8px; border-radius: 10px; gap: 1px; }
 .gacha .stop:before { content: ""; height: 1px; position: absolute; left: 0; top: 32px; right: 0; background: linear-gradient(90deg,#8d816955,var(--light),#8d816955); }
 .gacha .stop:first-child:before { left: 50%; }
 .gacha .stop:last-child:before { right: 50%; }
@@ -287,6 +300,7 @@
   border: 1px solid var(--tone, var(--light, var(--gold)));
   background: linear-gradient(155deg,#121b27,var(--base,#51443a));
 }
+.gacha .stop :is(.portrait,.gem) { --light: var(--pity-color); }
 .gacha .stop .portrait {
   position: relative;
   width: 52px;
@@ -314,9 +328,8 @@
 .gacha .stop[aria-pressed=true] .gem, .gacha .stop:hover .gem { color: #10151e; background: var(--light); }
 .gacha .stop .pull-count { margin: 2px 0 4px; }
 .gacha .stamp { display: flex; flex-direction: column; align-items: center; width: 100%; gap: 2px; }
-.gacha .stop :is(b,small) { max-width: 100%; overflow-wrap: anywhere; }
+.gacha .stop b { max-width: 100%; overflow-wrap: anywhere; }
 .gacha .stamp time { font-size: 13px; color: var(--gold); }
-.gacha .stop small { color: var(--light); }
 .gacha .detail { padding: 14px 18px; background: #252321; flex-wrap: wrap; border-radius: 10px; border: 1px solid #f0c28844; margin-top: 10px; }
 .gacha .detail .portrait { width: 64px; height: 64px; border-radius: 10px; }
 .gacha .detail [role=status] { flex: 1 1 12em; }
@@ -416,7 +429,7 @@
   .gacha :is(.badge,.seq,.id) { text-align: right; }
   .gacha .piece { font-size: 15px; }
   .gacha .footnotes { font-size: 12px; }
-  .gacha .stop { min-width: 123px; }
+  .gacha .trail { --stop-width: 123px; }
 }
 @media (max-width:560px) {
   .gacha .wrap { width: calc(100% - 28px); }
