@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy import func
 from contextlib import contextmanager
 
+from src.core.gacha_catalog import attach_catalog, read_catalog_item
 from src.data import crud, models
 from src.data.database_coordination import DatabaseAccessUnavailable
 from src.utils.game_preset_manager import GamePresetManager
@@ -502,12 +503,30 @@ def get_dashboard_gacha_history():
     try:
         with _dashboard_db_session() as db:
             data = crud.get_dashboard_gacha_history(db)
+        attach_catalog(data["accounts"])
         return JSONResponse(data, headers=headers)
     except DatabaseAccessUnavailable:
         raise
     except Exception:
         # DB 및 시각 변환 예외는 계정이나 원본 값을 포함할 수 있다.
         raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.", headers=headers) from None
+
+
+@router.get("/api/dashboard/gacha-art/{game}/{item_id}")
+def get_gacha_catalog_item(game: str, item_id: str):
+    metadata = read_catalog_item(game, item_id)
+    if metadata is None:
+        raise HTTPException(404, "등록된 도감 품목이 없습니다.")
+    return JSONResponse(metadata, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/dashboard/gacha-art/{game}/{item_id}/{variant}")
+def get_gacha_catalog_image(game: str, item_id: str, variant: str):
+    image = read_catalog_item(game, item_id, variant)
+    if image is None:
+        raise HTTPException(404, "등록된 도감 그림이 없습니다.")
+    raw, mime = image
+    return Response(raw, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/api/dashboard/settings")

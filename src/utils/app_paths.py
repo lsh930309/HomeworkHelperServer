@@ -61,6 +61,11 @@ def get_app_data_dir(app_name: str = DEFAULT_APP_NAME) -> str:
     return str(app_dir)
 
 
+def get_gacha_catalog_dir() -> Path:
+    """도감을 조회할 때는 앱 데이터 폴더도 생성하지 않는다."""
+    return _app_data_path(DEFAULT_APP_NAME) / "gacha_catalog"
+
+
 def validate_capture_output_path(path: str | Path) -> Path:
     """Resolve a capture destination outside the host data tree, without creating it."""
     try:

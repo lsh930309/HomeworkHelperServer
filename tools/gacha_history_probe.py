@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""가챠 백업 파일을 진단하거나 로컬 호스트에서 이력 가져오기와 자동 수집 설정을 한다."""
+"""가챠 백업을 진단하거나 로컬 호스트에서 이력 가져오기, 자동 수집 설정, 공개 도감 등록을 한다."""
 from __future__ import annotations
 
 import argparse
 import getpass
 import json
 from pathlib import Path
+import re
 import sys
 import warnings
 
@@ -118,7 +119,7 @@ def _configure_auto(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _ProbeParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--game", choices=("wuwa", "zzz", "hsr"), required=True)
+    parser.add_argument("--game", choices=("wuwa", "zzz", "hsr", "gfl2"), required=True)
     parser.add_argument("--server", help="파일 진단·가져오기 또는 자동 수집에 사용할 서버")
     parser.add_argument("--file", type=Path, help="진단 또는 가져오기 대상 파일")
     parser.add_argument("--srs-profile", help="Star Rail Station의 프로필 번호")
@@ -129,10 +130,25 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--enable-auto", action="store_true", help="게임별 자동 수집 계정 지정 또는 변경")
     mode.add_argument("--disable-auto", action="store_true", help="게임별 자동 수집 해제")
     mode.add_argument("--live", action="store_true", help="명조 실행 중 직접 전달한 기록 링크를 한 번 조회")
+    mode.add_argument("--catalog-item", metavar="ID", help="명조·젠존제·소녀전선2 공개 도감 품목 하나 등록")
     args = None
     try:
         args = parser.parse_args(argv)
         if args.confirm_server and not (args.preview or args.apply):
+            raise ValueError
+        if args.catalog_item is not None:
+            if (args.game not in ("wuwa", "zzz", "gfl2") or args.server is not None
+                    or args.file is not None or args.srs_profile is not None
+                    or not re.fullmatch(r"[1-9][0-9]{0,19}", args.catalog_item)):
+                raise ValueError
+            try:
+                item = _post_history("/api/gacha-history/catalog", {"game": args.game, "item_id": args.catalog_item})
+                print(json.dumps({key: item[key] for key in ("name", "kind", "rank", "hero")}, ensure_ascii=False))
+                return 0
+            except (Exception, KeyboardInterrupt):
+                print("도감 등록을 확인하지 못했습니다. 품목 ID와 호스트 연결을 확인하세요.", file=sys.stderr)
+                return 2
+        if args.game == "gfl2":
             raise ValueError
         if args.enable_auto or args.disable_auto:
             return _configure_auto(args)

@@ -5,11 +5,25 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.core.gacha_catalog import register_catalog_item
 from src.data import crud
 
 
 def create_gacha_history_router(get_db) -> APIRouter:
     router = APIRouter(prefix="/api/gacha-history")
+
+    @router.post("/catalog")
+    def register_item(payload: Any = Body(None)):
+        if not isinstance(payload, dict) or payload.keys() != {"game", "item_id"}:
+            raise HTTPException(400, "게임과 품목 ID만 지정하세요.")
+        try:
+            return register_catalog_item(payload["game"], payload["item_id"])
+        except ValueError:
+            raise HTTPException(400, "게임과 품목 ID를 확인하세요.") from None
+        except LookupError:
+            raise HTTPException(502, "공개 도감에서 품목을 확인하지 못했습니다.") from None
+        except OSError:
+            raise HTTPException(500, "도감 품목을 저장하지 못했습니다.") from None
 
     @router.get("/targets")
     def get_targets(db=Depends(get_db)):

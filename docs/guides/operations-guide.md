@@ -14,7 +14,7 @@
 | `tools/windows_session_probe.py` | 일회성 InteractiveToken에서 비활성 데스크톱 관찰 또는 설치에 필요한 OBS 정상 종료. SYSTEM 토큰 복제·강제 종료 없음 |
 | `tools/windows_media_probe.py` | 설치 전 미디어·음량·포커스 검수와 격리된 실제 사이드바 렌더링. 운영 DB는 표시 필드만 읽고 조작은 명시한 시나리오만 수행 |
 | `tools/ssh_host_testbench.py` | 설치 패키지 shadow copy의 격리 API 시험. 운영 설치·서비스·전원·게임 시험에 사용하지 않음 |
-| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단과 [가져오기](#가챠-백업-미리보기와-가져오기), [젠존제·명조 수집 설정과 조회](#가챠-수집-대상-설정과-조회) |
+| `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단과 [가져오기](#가챠-백업-미리보기와-가져오기), [젠존제·명조 수집 설정과 조회](#가챠-수집-대상-설정과-조회), [공개 도감 등록](#가챠-품목의-공개-도감-등록) |
 | `tools/wuwa_resource_testbench.py` | 명조 글로벌 아시아 런처 인증을 호스트 안에서만 사용해 일반·초과 자원 필드를 1회 읽고 허용한 수치·상태만 출력 |
 | `tools/verify_remote_controller.py`, `tools/smoke_*.py` | 기존 원격 계약 자동 검증. 변경 범위에 필요한 검사만 선택 |
 | `tools/diagnose_button.py` | 명시적으로 요청된 Windows 입력 이벤트 조사. 일반 진단에서 자동 실행하지 않음 |
@@ -204,6 +204,25 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
 - 보류, 충돌, 연결 오류 등으로 반영을 확인할 수 없으면 종료 코드 2를 반환한다.
   연결이 끊긴 경우 같은 파일을 다시 미리 보고 [저장 및 복원 규칙](../data-safety-policy.md#가챠-기록의-저장과-복원)에
   따라 신규·중복 건수를 확인한다. 가져온 기록을 외부 사이트에 업로드하지 않는다.
+
+### 가챠 품목의 공개 도감 등록
+
+도감 등록 기능이 있는 호스트 API를 실행한 PC에서 원하는 품목 하나를 지정한다. 다음은 순서대로
+명조 기염, 젠존제 엘렌, 소녀전선2 보이마스티나의 예다. 계정 연결이나 게임 실행은 필요 없다.
+
+```bash
+python tools/gacha_history_probe.py --game wuwa --catalog-item 1404
+python tools/gacha_history_probe.py --game zzz --catalog-item 1191
+python tools/gacha_history_probe.py --game gfl2 --catalog-item 1066
+```
+
+`--catalog-item`에는 공개 도감의 품목 ID를 넣는다. 서버·백업 파일·수집 설정 옵션은 함께 쓸 수 없다.
+소녀전선2는 도감 등록과 조회만 지원하며 발주 이력은 가져오지 않는다. 스타레일은 도감 등록을 지원하지 않는다.
+
+성공하면 한국어 이름(`name`), 종류(`kind`), 등급 코드(`rank`), 큰 그림 유무(`hero`)를 출력한다.
+명조와 젠존제는 대시보드를 새로고침하면 해당 품목의 과거 기록에도 반영된다. 종료 코드 2가 나오면
+호스트 연결과 공개 도감의 품목 ID를 확인하고 같은 명령으로 다시 등록할 수 있다.
+저장 위치와 로컬 조회 방법은 [품목 이름과 그림](../data-safety-policy.md#품목-이름과-그림)을 따른다.
 
 ### 가챠 수집 대상 설정과 조회
 

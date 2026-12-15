@@ -1,5 +1,5 @@
 import React from 'react';
-import { gameLogo, itemArt, withItemNames } from './gachaArt';
+import { catalogArt, gameLogo, itemArt, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
@@ -22,9 +22,19 @@ const grade = (label: string) => {
   return 'unknown';
 };
 
+// 이력을 읽은 뒤 등록 그림이 사라졌거나 손상됐으면 번들 그림을 사용한다.
+function imageFallback(primary: string, fallback?: string) {
+  if (!fallback || fallback === primary) return;
+  return ({ currentTarget }: React.SyntheticEvent<HTMLImageElement>) => {
+    if (currentTarget.getAttribute('src') === primary) currentTarget.src = fallback;
+  };
+}
+
 function Portrait({ game, row, children }: { game: string; row: Pull; children?: React.ReactNode }) {
-  const src = itemArt(game, row.item_id);
-  return src ? <img key={src} className="portrait" src={src} alt="" loading="lazy" decoding="async"/> : children;
+  const bundled = itemArt(game, row.item_id);
+  const src = (row.catalogItem && catalogArt(game, row.item_id)) ?? bundled;
+  return src ? <img key={src} className="portrait" src={src} alt="" loading="lazy" decoding="async"
+    onError={imageFallback(src, bundled)}/> : children;
 }
 
 const tones = { early: '비틱', middle: '확률업', late: '천장급 · 천장' };
@@ -83,10 +93,13 @@ function Stack({ banner: b, active }: { banner: BannerCard; active: boolean }) {
 }
 
 function BannerArt({ game, row, index }: { game: string; row: Pull; index: number }) {
-  const hero = itemArt(game, row.item_id, 'hero');
-  const src = hero ?? itemArt(game, row.item_id);
+  const bundledHero = itemArt(game, row.item_id, 'hero');
+  const bundledIcon = itemArt(game, row.item_id);
+  const hero = (row.catalogItem?.hero ? catalogArt(game, row.item_id, 'hero') : undefined) ?? bundledHero;
+  const icon = (row.catalogItem && catalogArt(game, row.item_id)) ?? bundledIcon;
+  const src = hero ?? icon;
   if (src) return <span className={'vista artwork ' + (hero ? 'illustration' : 'icon')} aria-hidden="true">
-    <img key={src} src={src} alt="" decoding="async"/>
+    <img key={src} src={src} alt="" decoding="async" onError={imageFallback(src, bundledHero ?? bundledIcon ?? icon)}/>
   </span>;
 
   const color = 'gacha-color-' + index;

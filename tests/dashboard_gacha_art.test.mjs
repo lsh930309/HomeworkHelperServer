@@ -38,7 +38,7 @@ const { output } = await build({
 });
 // 스택 트레이스에는 번들 전체 대신 짧은 파일명을 남긴다.
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
-const { gameLogo, itemArt, withItemNames, buildHistory, filterHistory, render } = await import(
+const { gameLogo, itemArt, catalogArt, withItemNames, buildHistory, filterHistory, render } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -75,6 +75,80 @@ test('동일 번호도 게임별로 구별하며 문자열 ID를 숫자로 줄�
   }
   assert.equal(gameLogo('없는 게임'), undefined);
   assert.equal(itemArt('없는 게임', '1211'), undefined);
+});
+
+test('등록 그림 주소는 지원 게임과 원본 품목 번호로만 만들며 소녀전선2 도감도 구분한다', () => {
+  assert.equal(catalogArt('wuwa', '1211'), '/api/dashboard/gacha-art/wuwa/1211/icon');
+  assert.equal(catalogArt('zzz', '1211'), '/api/dashboard/gacha-art/zzz/1211/icon');
+  assert.equal(catalogArt('gfl2', '1066', 'hero'), '/api/dashboard/gacha-art/gfl2/1066/hero');
+  assert.equal(catalogArt('gfl2', '10002'), '/api/dashboard/gacha-art/gfl2/10002/icon');
+  assert.equal(catalogArt('hsr', '1211'), undefined);
+  assert.equal(catalogArt('zzz', '1211', '../hero'), undefined);
+  for (const id of [null, '', 1211, '01211', '1211 ', missing, '../1211', 'https://invalid.example/1211', '__proto__']) {
+    assert.equal(catalogArt('wuwa', id), undefined);
+  }
+});
+
+test('로컬 이름과 그림을 우선 표시해도 원문 검색·획득 순서·배너 판정·통계와 원본을 보존한다', t => {
+  const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
+  for (const [game, banner_type, rank, id, original, name, kind, hero] of [
+    ['wuwa', '1', '5', '1404', 'Jiyan', '등록 기염', 'character', true],
+    ['wuwa', '2', '5', '21020015', 'Emerald of Genesis', '등록 회류', 'weapon', false],
+    ['zzz', '2', '4', '1191', 'Ellen', '등록 엘렌', 'character', true],
+    ['zzz', '3', '4', '14119', 'Deep Sea Visitor', '등록 심해 방문객', 'weapon', false],
+  ]) {
+    const base = account(game, [
+      pull(id, { banner_type, rank, name: original }),
+      pull('999', { banner_type, rank: '3', time: '2020-01-01T00:00:00Z' }),
+    ]);
+    const source = { ...base, catalog: { [id]: { name, kind, rank, hero } } };
+    const snapshot = structuredClone(source);
+    const { rows } = buildHistory(withItemNames(source));
+    assert.equal(rows[0].name, name);
+    for (const search of [original.toLowerCase(), name, id]) {
+      assert.deepEqual(filterHistory(rows, { pool: '', period: 'all', rank: '', search }), [rows[0]]);
+    }
+    const outcomes = r => [r.item_id, r.pool, r.rank, r.copy, r.pity];
+    assert.deepEqual(rows.map(outcomes), buildHistory(base).rows.map(outcomes));
+    const html = render([source, base]);
+    assert.equal(statsIn(html), statsIn(render([base])));
+    const prefix = '/api/dashboard/gacha-art/' + game + '/' + id + '/';
+    const [card] = cardsIn(html);
+    assert.ok(card.includes(name) && card.includes(prefix + (hero ? 'hero' : 'icon')));
+    if (hero) {
+      const iconOnly = { ...source, catalog: { [id]: { ...source.catalog[id], hero: false } } };
+      const fallback = render([iconOnly]);
+      assert.ok(cardsIn(fallback)[0].includes(itemArt(game, id, 'hero')));
+      assert.ok(fallback.includes(prefix + 'icon') && !fallback.includes(prefix + 'hero'));
+    }
+    for (const area of [html.match(/<button class="stop .*?<\/button>/s)[0], html.match(/<tbody>.*?<\/tbody>/s)[0]]) {
+      assert.ok(area.includes(name) && area.includes(prefix + 'icon'));
+    }
+    const other = render([base, source]);
+    assert.ok(!other.includes(name) && !other.includes(prefix) && other.includes(itemArt(game, id)));
+    assert.deepEqual(source, snapshot);
+  }
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+test('새 품목 도감이 등급이나 픽업 여부를 추정하지 않으며 등급이 충돌하면 연결하지 않는다', () => {
+  const entry = { name: '새 공명자', kind: 'character', rank: '5', hero: false };
+  const source = (rank, id = '9998') => ({
+    ...account('wuwa', [pull(id, { name: '원문', rank })]), catalog: { '9998': entry },
+  });
+  const named = source('5');
+  const [hit] = buildHistory(withItemNames(named)).rows;
+  assert.equal(hit.pity.result, 'unknown');
+  assert.match(cardsIn(render([named]))[0], /gacha-art\/wuwa\/9998\/icon/);
+  const unknown = source(null);
+  const [row] = buildHistory(withItemNames(unknown)).rows;
+  assert.deepEqual([row.name, row.rank, row.top, row.pity], [entry.name, null, false, null]);
+  assert.equal(cardsIn(render([unknown])).length, 0);
+  for (const other of [source('4'), source('5', '09998'), source('5', '9999')]) {
+    const html = render([other]);
+    assert.match(html, /원문/);
+    assert.doesNotMatch(html, /새 공명자|gacha-art/);
+  }
 });
 
 test('이미지가 있는 젠존제의 빈 이름만 보완하고 검색·원본·다른 계정을 구분한다', () => {

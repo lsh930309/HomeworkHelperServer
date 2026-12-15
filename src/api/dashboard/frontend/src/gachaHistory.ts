@@ -8,18 +8,20 @@ export type GachaRecord = {
   name: string | null;
   rank: string | null;
 };
+type CatalogItem = { name: string; kind: 'character' | 'weapon'; rank: string; hero: boolean };
 export type GachaAccount = {
   game: 'wuwa' | 'zzz' | 'hsr';
   server: string;
   uid_masked: string;
   collection_enabled: boolean;
   records: GachaRecord[];
+  catalog?: Record<string, CatalogItem>;
 };
 export type GachaHistory = { accounts: GachaAccount[] };
 export type GachaPeriod = '7d' | '30d' | 'month' | 'all';
 export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; search: string };
 
-export type NamedRecord = GachaRecord & { originalName?: string | null };
+export type NamedRecord = GachaRecord & { originalName?: string | null; catalogItem?: CatalogItem };
 type Pity = {
   count: number | null;
   tone: 'early' | 'middle' | 'late' | null;
