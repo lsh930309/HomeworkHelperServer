@@ -364,10 +364,13 @@ Starward는 젠레스 존 제로의 내장 자료에만 사용한다. 방부도 
 
 ### 젠존제 기록과 StarDB 내보내기 파일 대조
 
-**과거 기록 보완용**이다. [StarDB의 공개 가져오기 코드](https://github.com/juliuskreutz/stardb-api/blob/0ab26f6719fbe693754dcdc18eec694e2cab048b/src/api/uigf_import/mod.rs#L369-L424)를
-기준으로 일반 계정은 배너 유형별로 사이트의 가장 오래된 기록보다 **앞선 시각**의 기록만 보충할 수 있다.
-사이트에 그 유형의 기록이 하나도 없으면 시각 제한을 적용하지 않는다. 같은 시각이나 이후에 생긴
-누락분은 보류한다. 실제 서비스에 적용된 버전이나 파일 수락 여부는 로컬에서 확인할 수 없다.
+StarDB의 공개 가져오기 코드를 기준으로 제출 형식(`format`)에 따라 누락분을 구분한다.
+실제 서비스에 적용된 버전이나 제출 파일의 수락 여부는 로컬에서 확인할 수 없다.
+
+- [UIGF](https://github.com/juliuskreutz/stardb-api/blob/0ab26f6719fbe693754dcdc18eec694e2cab048b/src/api/uigf_import/mod.rs#L369-L424)(`uigf`, 기본값)는 일반 계정의 **과거 기록**을 보충한다. 배너 유형별로 사이트의 가장 오래된 기록보다
+  앞선 시각만 허용한다. 사이트에 해당 유형의 기록이 없으면 시각 제한을 적용하지 않는다.
+- [RNG](https://github.com/juliuskreutz/stardb-api/blob/0ab26f6719fbe693754dcdc18eec694e2cab048b/src/api/zzz/rng_import/mod.rs#L64-L146)(`rng`)는 **최근 기록까지** 포함한다. 사이트의 첫 기록과 같은 시각이거나 그 이후여도
+  사이트에 없는 기록 ID라면 후보가 될 수 있다.
 
 루프백 전용 `POST /api/gacha-history/stardb/preview`와 `POST /api/gacha-history/stardb/export`는
 `game=zzz`, `server`, `uid`로 지정한 호스트 이력을 [StarDB 내보내기](https://stardb.gg/api-doc/openapi.json)
@@ -389,12 +392,16 @@ Starward는 젠레스 존 제로의 내장 자료에만 사용한다. 방부도 
 `102·103`은 각각 별도로 판정한다. 옛 번호 `1001·2001·3001·5001·12001·13001`을 순서대로
 `1·2·3·5·102·103`으로 변환한다. 복각 유형은 StarDB 확장이므로 다른 UIGF 도구에서 지원하지 않을 수 있다.
 
-제출 자료는 `info.export_app=HomeworkHelperServer`로 표시하고 오래된 기록부터 담는다.
-품목 종류는 내장 목록·로컬 도감·사이트 파일의 근거로 확인한다. 종류를 특정할 수 없거나
-배너·등급과 맞지 않으면 보류한다. StarDB가 기록마다 한 개씩 내보내므로 수량이 명시된 후보는
-`count="1"`만 허용하고 수량을 모르면 필드를 생략한다. 언어가 확인되어 사이트와 일치할 때만
-번역명을 담는다. 일치하는 언어가 없으면 프로필의 `lang`도 생략한다.
-rng.moe 고유 회차 번호는 `gacha_id`로 옮기지 않는다.
+제출 자료는 `info.export_app=HomeworkHelperServer`로 표시한다. 품목 종류는 내장 목록·로컬 도감·사이트
+파일로 확인한다. 종류를 특정할 수 없거나 배너·등급과 맞지 않으면 보류한다. StarDB가 기록마다
+한 개씩 내보내므로 수량이 명시된 후보는 `count="1"`만 허용한다.
+
+- UIGF는 모르는 수량을 생략하고 사이트와 언어가 일치할 때만 번역명을 담는다. 일치하는 언어가 없으면
+  프로필의 `lang`도 생략한다. rng.moe 고유 회차 번호는 `gacha_id`로 옮기지 않는다.
+- RNG는 단일 프로필의 `bindUid`에 게임 UID를 넣고 옛 배너 번호별로 기록 ID(`uid` 문자열), 품목 ID(`id`),
+  UTC 밀리초(`timestamp`)만 담는다. StarDB가 품목 ID로 해석할 종류가 확인된 종류와 다르거나
+  서버의 초 단위 변환으로 시각이 달라지면 보류한다. 이 호환 파일은 StarDB 제출 전용이며
+  rng.moe 백업 복원에는 사용할 수 없다.
 
 [파일 생성과 반영 확인](guides/operations-guide.md#젠존제-stardb-대조)은 사용자가 지정한 파일로만
 진행한다. 파일 저장 확인은 외부 전송에 동의하는 절차가 아니다. [StarDB 개인정보 처리방침](https://stardb.gg/en/privacy-policy)에

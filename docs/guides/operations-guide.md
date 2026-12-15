@@ -208,18 +208,25 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
 
 #### 젠존제 StarDB 대조
 
-StarDB에 빠진 **과거 기록**을 보충할 때 사용한다. 해당 배너에 이미 기록이 있으면 가장 오래된
-기록보다 앞선 항목만 보충한다. [대조 기준과 공개 범위](../data-safety-policy.md#젠존제-기록과-stardb-내보내기-파일-대조)를
+StarDB에 빠진 기록을 찾아 제출 파일을 만든다. [대조 기준과 공개 범위](../data-safety-policy.md#젠존제-기록과-stardb-내보내기-파일-대조)를
 먼저 확인한다. 도구가 직접 사이트에 로그인하거나 기록을 올리지는 않는다.
 
-StarDB에서 내려받은 UIGF 4.1 JSON 파일을 준비한다. 아래 예시의 서버와 파일명을 바꾸고
-각 명령을 실행한 뒤 숨김 입력창에 UID를 입력한다. 사이트 파일에 서버 정보가 없으면 계정의
-서버를 직접 확인한 뒤 해당 명령에 `--confirm-server`를 추가한다.
+| 보충할 기록 | 대조·저장 옵션 | 제출 파일 예시 | 직접 제출할 화면 |
+|---|---|---|---|
+| 과거 기록 | 기본값 또는 `--stardb-format uigf` | `past-pulls.json` | [StarDB의 UIGF 가져오기](https://stardb.gg/en/uigf-import) |
+| 최근 기록까지 포함 | `--stardb-format rng` | `recent-pulls.json` | [StarDB의 rng.moe 가져오기](https://stardb.gg/ko/zzz/rngmoe-import) |
+
+두 형식 모두 `--file`에는 StarDB에서 내려받은 UIGF 4.1 JSON 파일을 지정한다. RNG 제출 파일은
+호스트가 StarDB용으로 만든 호환 파일이므로 rng.moe 백업 복원에는 사용할 수 없다.
+아래 예시의 서버와 파일명을 바꾸고 **단계마다 선택한 형식에 해당하는 한 줄만** 실행한다.
+UID는 숨김 입력창에 입력한다. 사이트 파일에 서버 정보가 없으면 계정의 서버를 직접 확인한 뒤
+해당 명령에 `--confirm-server`를 추가한다.
 
 **1. 호스트 API가 실행 중인 PC에서 먼저 대조한다.**
 
 ```bash
 python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb.json --stardb-preview
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb.json --stardb-preview --stardb-format rng
 ```
 
 종료 코드 0이면 호스트 기록의 전체·일치·후보·보류 건수와 보류 사유를 확인할 수 있다.
@@ -229,25 +236,30 @@ python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb
 
 ```bash
 python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb.json --stardb-export past-pulls.json
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb.json --stardb-export recent-pulls.json --stardb-format rng
 ```
 
-현재 대조 결과와 공개 안내를 확인한 뒤 정확히 `내보내기`를 입력한다. 제출 파일에는 선택한 계정의
+도구가 응답의 형식·계정·후보 건수를 확인한다. 현재 대조 결과와 공개 안내를 확인한 뒤
+정확히 `내보내기`를 입력한다. 제출 파일에는 선택한 계정의
 UID와 개별 획득 기록이 들어가므로 안전하게 보관한다. 보류된 항목은 제외하고 기존 파일은 덮어쓰지 않는다.
 저장 성공, 취소 또는 모두 일치하여 후보가 없으면 종료 코드 0이다. 취소하거나 후보가 없으면 파일을
 만들지 않는다. 보류 사유로 후보가 전혀 없거나 파일 생성에 실패하면 종료 코드 2다.
 
 **업로드한 기록은 다른 사용자에게 공개될 수 있다.** 사이트에 로그인해 일반 가져오기로 해당 UID를 미리
-연결하고, 공개 범위에 동의할 때만 [StarDB 가져오기](https://stardb.gg/en/uigf-import)에서 직접
-`past-pulls.json`을 선택해 제출한다. 제출한 파일은 그대로 두고 사이트에서 다시 내보낸 백업을
+연결하고, 공개 범위에 동의할 때만 위 표에서 선택한 화면을 열어 해당 파일을 직접 제출한다.
+RNG 화면에서 프로필을 고를 때는 `HomeworkHelperServer`를 선택한다.
+제출한 파일은 그대로 두고 사이트에서 다시 내보낸 백업을
 `stardb-after.json`으로 받는다.
 
 **3. 제출한 파일과 새 백업을 로컬에서 비교한다.**
 
 ```bash
 python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb-after.json --stardb-verify past-pulls.json
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb-after.json --stardb-verify recent-pulls.json
 ```
 
-이 단계에는 호스트 연결이 필요 없다. 일치한 건수(`confirmed`)와 확인되지 않은 건수(`remaining`)를
+이 단계에는 호스트 연결이 필요 없다. 제출 파일 형식을 자동으로 판별하므로 `--stardb-format`은 제외한다.
+일치한 건수(`confirmed`)와 확인되지 않은 건수(`remaining`)를
 표시한다. 모두 일치하면 `status=confirmed`와 종료 코드 0, 일부만 일치하거나 일치한 기록이 없으면
 각각 `partial` 또는 `unverified`와 종료 코드 2다. 결과가 불확실하면 다시 제출하기 전에 새 백업으로
 대조한다. 어느 단계에서든 입력 오류로 종료 코드 2가 나오면 파일·계정·서버를 확인하고,

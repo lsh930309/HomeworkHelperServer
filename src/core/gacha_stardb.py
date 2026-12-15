@@ -1,4 +1,4 @@
-"""StarDB용 젠존제 과거 기록을 만들고 대조한다. 외부 요청이나 저장은 하지 않는다."""
+"""StarDB용 젠존제 제출 자료를 만들고 대조한다. 외부 요청이나 저장은 하지 않는다."""
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -10,6 +10,8 @@ from src.core.gacha_zzz_items import ZZZ_ITEMS
 
 # StarDB는 UIGF 기본 4종 외에 복각 2종과 이전 코드도 받아들인다.
 _CHANNELS = {"1001": "1", "2001": "2", "3001": "3", "5001": "5", "12001": "102", "13001": "103"}
+_RNG_POOLS = {channel: key for key, channel in _CHANNELS.items()}
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _APP = "HomeworkHelperServer"
 _KINDS = {"Agents", "W-Engines", "Bangboo"}
 _LANGUAGES = {"de-de", "en-us", "es-es", "fr-fr", "id-id", "it-it", "ja-jp", "ko-kr",
@@ -17,11 +19,16 @@ _LANGUAGES = {"de-de", "en-us", "es-es", "fr-fr", "id-id", "it-it", "ja-jp", "ko
 _COUNTERS = ("imported", "unchanged", "skipped_uids", "skipped_records")
 
 
-def _snapshot(history, data, *, submitted=False):
+def _uid(history):
     uid = history["uid"]
     if (history["game"] != "zzz" or not isinstance(uid, str) or not uid.isascii()
             or not uid.isdecimal() or uid.startswith("0") or len(uid) > 10 or int(uid) > 2**31 - 1):
         raise ValueError("젠레스 존 제로 계정을 확인하세요.")
+    return uid
+
+
+def _snapshot(history, data, *, submitted=False):
+    uid = _uid(history)
     if (not isinstance(data, dict) or not isinstance(data.get("info"), dict)
             or data["info"].get("version") not in ("v4.1", "4.1") or not isinstance(data.get("nap"), list)
             or not isinstance(data["info"].get("export_app"), str)):
@@ -88,8 +95,27 @@ def _item_kind(item_id, evidence):
     return next(iter(kinds))
 
 
-def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[dict, dict | None]:
-    """한 계정에서 배너별로 사이트의 최초 기록보다 앞선 자료만 보충한다."""
+def _rng_kind(item_id):
+    # 품목 분류의 근거가 아니라 StarDB의 RNG 입력에서 실제로 해석하는 종류다.
+    if item_id >= 50000:
+        return "Bangboo"
+    return "W-Engines" if item_id >= 12000 else "Agents"
+
+
+def _rng_candidates(uid, items):
+    profile = {"id": 1, "name": _APP, "bindUid": int(uid), "stores": {"0": {"items": items}}}
+    return {"game": "zzz", "data": {"profiles": {"1": profile}}}
+
+
+def _rng_millis(instant):
+    return (instant - _EPOCH) // timedelta(milliseconds=1)
+
+
+def prepare_stardb(history: dict, data: dict, *, confirm_server=False, format="uigf") -> tuple[dict, dict | None]:
+    """한 계정의 누락분을 판정한다. UIGF만 배너별 최초 시각의 제약이 있다."""
+    if format not in ("uigf", "rng"):
+        raise ValueError("StarDB 제출 형식을 확인하세요.")
+    rng = format == "rng"
     profile, remote, verified = _snapshot(history, data)
     if type(confirm_server) is not bool:
         raise ValueError("서버 확인 값이 올바르지 않습니다.")
@@ -98,13 +124,13 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[
     if not verified and not confirm_server:
         return {"total": total, "matched": 0, "ready": 0, "held": total, "reasons": ["server_unconfirmed"]}, None
 
-    zone = timezone(timedelta(hours=profile["timezone"]))
     earliest = {}
     evidence = defaultdict(lambda: (set(), set()))
     for row in remote.values():
-        channel = row["banner_type"]
-        instant = datetime.fromisoformat(gacha_instant(row))
-        earliest[channel] = min(earliest.get(channel, instant), instant)
+        if not rng:
+            channel = row["banner_type"]
+            instant = datetime.fromisoformat(gacha_instant(row))
+            earliest[channel] = min(earliest.get(channel, instant), instant)
         kinds, ranks = evidence[row["item_id"]]
         if row["item_type"] in _KINDS:
             kinds.add(row["item_type"])
@@ -115,7 +141,6 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[
     seen = set()
     matched = 0
     pending = []
-    include_language = False
     for row in records:
         key = row["record_id"]
         if key in seen:
@@ -135,12 +160,7 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[
                 reasons.add("conflict")
             continue
 
-        # 일반 계정은 사이트의 가장 오래된 기록과 같은 시각부터 해당 배너의 처리가 중단된다.
-        try:
-            instant = datetime.fromisoformat(gacha_instant(row))
-            stamp = instant.astimezone(zone).replace(tzinfo=None)
-        except OverflowError:
-            raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
+        instant = datetime.fromisoformat(gacha_instant(row))
         held = set()
         if row.get("manual"):
             held.add("manual")
@@ -152,7 +172,8 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[
         # StarDB는 입력 수량을 읽지 않고 재내보내기에서 항상 "1"을 기록한다.
         if row.get("count") not in (None, "1"):
             held.add("invalid_count")
-        if stamp.microsecond:
+        # RNG도 서버에서 밀리초를 초 단위로 자른다. 10^12 이하의 값은 초로 해석한다.
+        if instant.microsecond or (rng and not 10**12 < _rng_millis(instant) < 10**13):
             held.add("precision_loss")
         if held:
             reasons.update(held)
@@ -162,10 +183,38 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[
         kind = resolved[item_id]
         ranks = evidence[item_id][1]
         if (kind not in ("W-Engines", "Bangboo" if channel == "5" else "Agents")
+                or (rng and kind != _rng_kind(int(item_id)))
                 or (ranks and row.get("rank") and row["rank"] not in ranks)):
             reasons.add("unknown_item")
             continue
-        item = {"id": key, "item_id": item_id, "gacha_type": channel, "item_type": kind,
+        pending.append((instant, channel, kind, row))
+
+    ready = len(pending)
+    summary = {"total": total, "matched": matched, "ready": ready, "held": total - matched - ready,
+               "reasons": sorted(reasons)}
+    if not pending:
+        return summary, None
+    pending.sort(key=lambda x: (x[0], int(x[3]["record_id"])))
+    if rng:
+        items = {}
+        for instant, channel, _, row in pending:
+            items.setdefault(_RNG_POOLS[channel], []).append({
+                "uid": row["record_id"], "id": int(row["item_id"]), "timestamp": _rng_millis(instant),
+            })
+        return summary, _rng_candidates(history["uid"], items)
+    return summary, _uigf_candidates(profile, pending)
+
+
+def _uigf_candidates(profile, pending):
+    zone = timezone(timedelta(hours=profile["timezone"]))
+    rows = []
+    nap = {"uid": int(profile["uid"]), "timezone": profile["timezone"], "list": rows}
+    for instant, channel, kind, row in pending:
+        try:
+            stamp = instant.astimezone(zone).replace(tzinfo=None)
+        except OverflowError:
+            raise ValueError("기록 시각의 범위를 확인해 주세요.") from None
+        item = {"id": row["record_id"], "item_id": row["item_id"], "gacha_type": channel, "item_type": kind,
                 "time": stamp.isoformat(sep=" ", timespec="seconds")}
         if row.get("count") is not None:
             item["count"] = row["count"]
@@ -174,35 +223,73 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False) -> tuple[
         if "timestamp_ms" not in row and row.get("banner_id"):
             item["gacha_id"] = row["banner_id"]
         if row.get("lang") == profile["lang"] and profile["lang"] in _LANGUAGES:
-            include_language = True
+            nap["lang"] = profile["lang"]
             if row.get("name"):
                 item["name"] = row["name"]
-        pending.append(item)
-
-    ready = len(pending)
-    summary = {"total": total, "matched": matched, "ready": ready, "held": total - matched - ready,
-               "reasons": sorted(reasons)}
-    if not pending:
-        return summary, None
-    pending.sort(key=lambda row: (row["time"], int(row["id"])))
-    nap = {"uid": int(history["uid"]), "timezone": profile["timezone"], "list": pending}
-    if include_language:
-        nap["lang"] = profile["lang"]
-    return summary, {"nap": [nap]}
+        rows.append(item)
+    return {"nap": [nap]}
 
 
 def stardb_submission(candidates):
+    if "data" in candidates:
+        return {"info": {"export_app": _APP}, **candidates}
     # 소스 실행에는 신뢰할 수 있는 설치 버전 정보가 없다.
     return {"info": {"version": "v4.1", "export_app": _APP, "export_app_version": "dev",
                      "export_timestamp": int(datetime.now(timezone.utc).timestamp())}, **candidates}
 
 
+def _rng_rows(owner, submitted):
+    """제출한 한 프로필만 판독한다. 당시의 배너와 UTC 시각을 현재 도감 없이 복원한다."""
+    uid = _uid(owner)
+    try:
+        profile = submitted["data"]["profiles"]["1"]
+        items = profile["stores"]["0"]["items"]
+    except (KeyError, TypeError):
+        raise ValueError("RNG 제출 파일에서 프로필을 확인하세요.") from None
+    if (submitted != stardb_submission(_rng_candidates(uid, items))
+            or type(profile["id"]) is not int or type(profile["bindUid"]) is not int
+            or not isinstance(items, dict) or not items):
+        raise ValueError("호스트에서 만든 단일 계정 RNG 제출 파일이 필요합니다.")
+
+    rows = {}
+    for pool, signals in items.items():
+        if pool not in _CHANNELS or not isinstance(signals, list) or not signals:
+            raise ValueError("RNG 제출 파일의 배너를 확인하세요.")
+        channel = _CHANNELS[pool]
+        for signal in signals:
+            if not isinstance(signal, dict) or signal.keys() != {"uid", "id", "timestamp"}:
+                raise ValueError("RNG 제출 기록 형식을 확인하세요.")
+            key, item, stamp = signal["uid"], signal["id"], signal["timestamp"]
+            if (not _numeric_id(key, 2**63 - 1) or key in rows
+                    or type(item) is not int or not 0 < item < 2**31
+                    or type(stamp) is not int or not 10**12 < stamp < 10**13 or stamp % 1000):
+                raise ValueError("RNG 제출 기록의 ID와 시각을 확인하세요.")
+            kind = _rng_kind(item)
+            if kind not in ("W-Engines", "Bangboo" if channel == "5" else "Agents"):
+                raise ValueError("RNG 제출 배너와 품목이 맞지 않습니다.")
+            rows[key] = {"banner_type": channel, "item_id": str(item), "item_type": kind,
+                         "time": (_EPOCH + timedelta(milliseconds=stamp)).isoformat()}
+    return rows
+
+
+def read_stardb_submission(owner, submitted, *, format=None):
+    """제출 형식이 지정된 경우 다른 형식의 응답을 파일로 쓰지 않는다."""
+    if format is None:
+        format = "rng" if isinstance(submitted, dict) and "data" in submitted else "uigf"
+    if format == "rng":
+        return None, _rng_rows(owner, submitted)
+    if format == "uigf":
+        profile, rows, _ = _snapshot(owner, submitted, submitted=True)
+        return profile["timezone"], rows
+    raise ValueError("StarDB 제출 형식을 확인하세요.")
+
+
 def verify_stardb_export(owner, submitted, after, *, confirm_server=False):
     """제출 시점의 한 계정만 기준으로 삼는다. 그 뒤 수집한 이력은 읽지 않는다."""
-    profile, rows, _ = _snapshot(owner, submitted, submitted=True)
+    zone, rows = read_stardb_submission(owner, submitted)
     site, remote, verified = _snapshot(owner, after)
     if (type(confirm_server) is not bool or not (verified or confirm_server)
-            or site["timezone"] != profile["timezone"]):
+            or (zone is not None and site["timezone"] != zone)):
         raise ValueError("제출한 계정의 서버와 시간대를 확인하세요.")
     confirmed = sum(key in remote and _matches(row, row["banner_type"], remote[key])
                     for key, row in rows.items())

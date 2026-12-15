@@ -102,6 +102,8 @@ def _stardb(args: argparse.Namespace, owner: dict) -> int:
     target = args.stardb_export
     action = "preview" if target is None else "export"
     payload = {**owner, "data": data, "confirm_server": args.confirm_server}
+    if args.stardb_format is not None:
+        payload["format"] = args.stardb_format
     response = _post_history(f"/api/gacha-history/stardb/{action}", payload)
     summary = response if target is None else response["summary"]
     display = {key: summary[key] for key in ("total", "matched", "ready", "held")}
@@ -110,15 +112,18 @@ def _stardb(args: argparse.Namespace, owner: dict) -> int:
     display["reasons"] = [_REASONS.get(reason, "판정 보류") for reason in summary["reasons"]]
     print(json.dumps(display, ensure_ascii=False), flush=True)
     print("외부로 전송하지 않았습니다. StarDB에 올린 기록은 공개될 수 있습니다.", file=sys.stderr)
+    if args.stardb_format == "rng":
+        print("호스트에서 만드는 StarDB RNG 제출 파일은 rng.moe 백업 복원에 사용할 수 없습니다.", file=sys.stderr)
     if target is None:
         return 0
     if not display["ready"]:
-        print("내보낼 과거 기록이 없어 파일을 만들지 않았습니다.", file=sys.stderr)
+        print("내보낼 기록이 없어 파일을 만들지 않았습니다.", file=sys.stderr)
         return 2 if display["held"] or display["reasons"] else 0
+    from src.core.gacha_stardb import read_stardb_submission
+
     batch = response["data"]
-    profile, = batch["nap"]
-    if (set(batch) != {"info", "nap"} or str(profile["uid"]) != owner["uid"]
-            or len(profile["list"]) != display["ready"]):
+    _, rows = read_stardb_submission(owner, batch, format=args.stardb_format or "uigf")
+    if len(rows) != display["ready"]:
         raise ValueError
     print("제출용 파일에는 계정 UID와 개별 뽑기 기록이 포함됩니다. 보류된 기록은 제외합니다.", file=sys.stderr)
     if not _confirmed("내보내기"):
@@ -132,7 +137,9 @@ def _stardb(args: argparse.Namespace, owner: dict) -> int:
     except (OSError, KeyboardInterrupt):
         print("제출용 파일을 저장하지 못했습니다. 저장 위치와 권한을 확인하세요.", file=sys.stderr)
         return 2
-    print("과거 기록 보완용 파일을 저장했습니다. StarDB에서 계정 연결을 확인한 뒤 직접 제출하세요.", file=sys.stderr)
+    importer = "rng.moe" if args.stardb_format == "rng" else "UIGF"
+    print(f"파일을 저장했습니다. 계정 연결을 확인한 뒤 StarDB의 {importer} 가져오기 화면에서 직접 제출하세요.",
+          file=sys.stderr)
     return 0
 
 
@@ -197,10 +204,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--file", type=Path, help="진단·가져오기 대상 파일 또는 StarDB에서 내려받은 백업")
     parser.add_argument("--srs-profile", help="Star Rail Station의 프로필 번호")
     parser.add_argument("--confirm-server", action="store_true", help="파일에 없는 서버를 직접 확인했을 때 지정")
+    parser.add_argument("--stardb-format", choices=("uigf", "rng"),
+                        help="StarDB 대조·제출 형식. 과거 보완은 uigf(기본), 최근 기록도 포함하려면 rng")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="호스트 DB와 비교만 하기")
     mode.add_argument("--stardb-preview", action="store_true", help="젠존제 호스트 기록과 StarDB 내보내기 파일 대조")
-    mode.add_argument("--stardb-export", type=Path, metavar="JSON", help="StarDB 과거 기록 보완용 새 제출 파일 생성")
+    mode.add_argument("--stardb-export", type=Path, metavar="JSON", help="StarDB 기록 보완용 새 제출 파일 생성")
     mode.add_argument("--stardb-verify", type=Path, metavar="JSON", help="제출 파일과 --file의 StarDB 재다운로드 백업 대조")
     mode.add_argument("--apply", action="store_true", help="미리보기 후 확인한 기록 가져오기")
     mode.add_argument("--enable-auto", action="store_true", help="게임별 자동 수집 계정 지정 또는 변경")
@@ -210,7 +219,10 @@ def main(argv: list[str] | None = None) -> int:
     args = None
     try:
         args = parser.parse_args(argv)
-        stardb = args.stardb_preview or args.stardb_export is not None or args.stardb_verify is not None
+        stardb_prepare = args.stardb_preview or args.stardb_export is not None
+        if args.stardb_format is not None and not stardb_prepare:
+            raise ValueError
+        stardb = stardb_prepare or args.stardb_verify is not None
         if args.confirm_server and not (args.preview or args.apply or stardb):
             raise ValueError
         if stardb and (args.game != "zzz" or args.srs_profile is not None):

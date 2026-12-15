@@ -109,12 +109,13 @@ def create_gacha_history_router(get_db) -> APIRouter:
         headers = {"Cache-Control": "no-store"}
         fields = {"game", "server", "uid", "data"}
         try:
-            if (not isinstance(payload, dict) or payload.keys() not in (fields, fields | {"confirm_server"})
+            if (not isinstance(payload, dict) or not fields <= payload.keys() <= fields | {"confirm_server", "format"}
                     or payload["game"] != "zzz" or type(payload.get("confirm_server", False)) is not bool):
                 raise ValueError
             history = crud.get_gacha_history(db, game="zzz", server=payload["server"], uid=payload["uid"])
             summary, candidates = prepare_stardb(
                 history, payload["data"], confirm_server=payload.get("confirm_server", False),
+                format=payload.get("format", "uigf"),
             )
             if not export:
                 return JSONResponse(summary, headers=headers)
@@ -132,7 +133,7 @@ def create_gacha_history_router(get_db) -> APIRouter:
 
     @router.post("/stardb/export")
     def export_stardb(payload: Any = Body(None), db=Depends(get_db)):
-        """동일한 시점의 대조 결과와 과거 기록 제출 자료를 반환한다."""
+        """동일한 시점의 대조 결과와 선택한 형식의 제출 자료를 반환한다."""
         return stardb_result(payload, db, export=True)
 
     def submit(request, db, payload, action):
