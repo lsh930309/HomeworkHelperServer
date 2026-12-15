@@ -15,8 +15,9 @@ _ENKA_IMAGE = "https://enka.network/ui/zzz/"
 _NANOKA = "https://static.nanoka.cc/assets/zzz/"
 _EXILIUM = "https://exilium.xyz/ko"
 _ZZZ_CALENDAR = "https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr"
+_RNGMOE_CONFIG = "https://zzz.rng.moe/api/v1/gacha/config?game=zzz"
 _METADATA = {f"{_ENKA}/locs.json", f"{_ENKA}/avatars.json", f"{_ENKA}/weapons.json",
-             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _ZZZ_CALENDAR}
+             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _ZZZ_CALENDAR, _RNGMOE_CONFIG}
 _IMAGES = {
     "wuwa": (gacha_wuwa_sources.ENCORE_IMAGES,),
     "zzz": (_HOYO_ICON, _ENKA_IMAGE, _NANOKA),
@@ -70,6 +71,11 @@ def _one(matches):
 
 def _json(url):
     return json.loads(_get(url).decode("utf-8-sig"), object_pairs_hook=_unique)
+
+
+def rngmoe_config() -> dict:
+    """젠존제 전체 복원 파일을 대조할 때만 공개 배너 설정을 읽는다."""
+    return _json(_RNGMOE_CONFIG)
 
 
 def _catalog(catalogs, load, key):

@@ -4,11 +4,10 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from src.core.gacha_catalog import read_catalog_item
-from src.core.gacha_history import ZZZ_RNG_CHANNELS, gacha_instant, read_history, stardb_profile
+from src.core.gacha_history import ZZZ_RNG_CHANNELS, ZZZ_RNG_POOLS, gacha_instant, read_history, stardb_profile
 from src.core.gacha_zzz_items import ZZZ_ITEMS
 
 
-_RNG_POOLS = {channel: key for key, channel in ZZZ_RNG_CHANNELS.items()}
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _APP = "HomeworkHelperServer"
 _KINDS = {"Agents", "W-Engines", "Bangboo"}
@@ -50,7 +49,7 @@ def _snapshot(history, data, *, submitted=False):
             raise ValueError("기록 ID가 중복됩니다.")
         rows[row["record_id"]] = row
     if submitted:
-        if not rows or any(row["item_type"] not in _KINDS or row["banner_type"] not in _RNG_POOLS
+        if not rows or any(row["item_type"] not in _KINDS or row["banner_type"] not in ZZZ_RNG_POOLS
                            for row in rows.values()):
             raise ValueError("호스트에서 만든 제출 파일을 확인하세요.")
     return profile, rows, parsed["server_verified"]
@@ -140,7 +139,7 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False, format="u
             raise ValueError("로컬 기록 ID가 중복됩니다.")
         seen.add(key)
         channel = ZZZ_RNG_CHANNELS.get(row["banner_type"], row["banner_type"])
-        if channel not in _RNG_POOLS:
+        if channel not in ZZZ_RNG_POOLS:
             reasons.add("unknown_banner")
             continue
         if row.get("offset_minutes") is None:
@@ -191,7 +190,7 @@ def prepare_stardb(history: dict, data: dict, *, confirm_server=False, format="u
     if rng:
         items = {}
         for instant, channel, _, row in pending:
-            items.setdefault(_RNG_POOLS[channel], []).append({
+            items.setdefault(ZZZ_RNG_POOLS[channel], []).append({
                 "uid": row["record_id"], "id": int(row["item_id"]), "timestamp": _rng_millis(instant),
             })
         return summary, _rng_candidates(history["uid"], items)

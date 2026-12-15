@@ -105,6 +105,20 @@ def create_gacha_history_router(get_db) -> APIRouter:
         except SQLAlchemyError:
             raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.") from None
 
+    @router.post("/records")
+    def read_records(payload: Any = Body(None), db=Depends(get_db)):
+        """젠존제 복원 파일을 만들 때 UID를 URL에 남기지 않고 한 계정의 기록만 조회한다."""
+        headers = {"Cache-Control": "no-store"}
+        try:
+            if (not isinstance(payload, dict) or payload.keys() != {"game", "server", "uid"}
+                    or payload["game"] != "zzz"):
+                raise ValueError
+            return JSONResponse(crud.get_gacha_history(db, **payload), headers=headers)
+        except ValueError:
+            raise HTTPException(422, "젠존제 서버와 계정을 확인하세요.", headers=headers) from None
+        except SQLAlchemyError:
+            raise HTTPException(500, "가챠 기록을 조회하지 못했습니다.", headers=headers) from None
+
     def stardb_result(payload, db, *, export):
         headers = {"Cache-Control": "no-store"}
         fields = {"game", "server", "uid", "data"}

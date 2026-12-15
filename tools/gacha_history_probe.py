@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""가챠 백업 진단·가져오기, StarDB 대조·제출 파일 생성·반영 확인, 자동 수집 설정과 도감 등록을 한다."""
+"""가챠 백업 진단·가져오기, rng.moe 복원 파일 생성, StarDB 대조·제출 파일 생성·반영 확인, 자동 수집 설정과 도감 등록을 한다."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.core.gacha_collection import request_history as _post_history
-from src.core.gacha_history import SRSProfileRequired, read_backup_file, read_history
+from src.core.gacha_history import SRSProfileRequired, read_backup_file, read_history, rng_store
 
 
 class _ProbeParser(argparse.ArgumentParser):
@@ -38,6 +38,10 @@ _REASONS = {
     "invalid_id": "기록 또는 품목 번호가 올바르지 않습니다.",
     "unknown_item": "품목의 종류나 등급을 확인할 수 없습니다.",
     "precision_loss": "획득 시각을 초 단위로 정확히 표현할 수 없습니다.",
+    "rng_precision_loss": "획득 시각을 밀리초 단위로 정확히 표현할 수 없습니다.",
+    "rng_schedule": "공개 배너 설정에서 해당 회차를 확인할 수 없습니다.",
+    "rng_store": "전체 백업에 필요한 가챠 저장소 정보가 없습니다.",
+    "rng_region": "지원하지 않는 서버 시간대입니다.",
 }
 
 
@@ -75,7 +79,7 @@ def _import_history(payload: dict, *, apply: bool) -> int:
     return 0
 
 
-def _write_stardb_file(path: Path, data: dict) -> None:
+def _write_backup_file(path: Path, data: dict) -> bool:
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     # 기존 파일은 열지 않는다. 쓰기·닫기 실패 시 이번에 생성한 파일만 회수한다.
     created = None
@@ -83,10 +87,59 @@ def _write_stardb_file(path: Path, data: dict) -> None:
         with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
             created = os.fstat(stream.fileno())
             stream.write(encoded)
-    except (OSError, KeyboardInterrupt):
+    except (OSError, KeyboardInterrupt) as exc:
         if created is not None and os.path.samestat(created, path.lstat()):
             path.unlink()
-        raise
+        if isinstance(exc, FileExistsError) and created is None:
+            print("기존 파일은 덮어쓰지 않습니다. 새 파일명을 지정하세요.", file=sys.stderr)
+        else:
+            print("파일을 저장하지 못했습니다. 저장 위치와 권한을 확인하세요.", file=sys.stderr)
+        return False
+    return True
+
+
+def _print_summary(summary: dict) -> None:
+    display = {key: summary[key] for key in ("total", "matched", "ready", "held")}
+    for key in ("time_shifted", "renumbered"):
+        if key in summary:
+            display[key] = summary[key]
+    if any(type(n) is not int or n < 0 for n in display.values()):
+        raise ValueError
+    display["reasons"] = [_REASONS.get(reason, "판정 보류") for reason in summary["reasons"]]
+    print(json.dumps(display, ensure_ascii=False), flush=True)
+
+
+def _rngmoe(args: argparse.Namespace, owner: dict) -> int:
+    from src.core import gacha_catalog_sources
+    from src.core.gacha_rngmoe import prepare_rngmoe
+
+    data = read_backup_file(args.file, uid=owner["uid"])
+    # 계정과 저장소를 확인한 후에만 조회한다. 개별 기록은 대조 단계에서 한 번 판독한다.
+    rng_store(data, owner["server"], owner["uid"])
+    history = _post_history("/api/gacha-history/records", owner)
+    if any(history[key] != value for key, value in owner.items()):
+        raise ValueError
+    summary, merged = prepare_rngmoe(history, data, load_config=gacha_catalog_sources.rngmoe_config)
+    _print_summary(summary)
+    if summary["held"] or summary["reasons"]:
+        print("보류된 기록이 있어 복원 파일을 만들지 않았습니다.", file=sys.stderr)
+        return 2
+    if not summary["ready"]:
+        print("추가할 기록이 없어 복원 파일을 만들지 않았습니다.", file=sys.stderr)
+        return 0
+    if args.rngmoe_export is None:
+        return 0
+    if merged is None:
+        raise ValueError
+    print("복원 파일에는 모든 프로필의 계정 정보와 기록이 들어갑니다. rng.moe에서 복원하면 모든 프로필이 "
+          "교체됩니다. 백업 후 바뀐 기록과 설정은 사라질 수 있습니다.", file=sys.stderr)
+    if not _confirmed("저장"):
+        print("저장을 취소했습니다.", file=sys.stderr)
+        return 0
+    if not _write_backup_file(args.rngmoe_export, merged):
+        return 2
+    print("전체 복원 파일을 저장했습니다. 사이트에 기록을 보내지 않았습니다.", file=sys.stderr)
+    return 0
 
 
 def _stardb(args: argparse.Namespace, owner: dict) -> int:
@@ -118,36 +171,26 @@ def _stardb(args: argparse.Namespace, owner: dict) -> int:
         payload["format"] = args.stardb_format
     response = _post_history(f"/api/gacha-history/stardb/{action}", payload)
     summary = response if target is None else response["summary"]
-    display = {key: summary[key] for key in ("total", "matched", "ready", "held")}
-    if any(type(n) is not int or n < 0 for n in display.values()):
-        raise ValueError
-    display["reasons"] = [_REASONS.get(reason, "판정 보류") for reason in summary["reasons"]]
-    print(json.dumps(display, ensure_ascii=False), flush=True)
+    _print_summary(summary)
     print("외부로 전송하지 않았습니다. StarDB에 올린 기록은 공개될 수 있습니다.", file=sys.stderr)
     if args.stardb_format == "rng":
         print("호스트에서 만드는 StarDB RNG 제출 파일은 rng.moe 백업 복원에 사용할 수 없습니다.", file=sys.stderr)
     if target is None:
         return 0
-    if not display["ready"]:
+    if not summary["ready"]:
         print("내보낼 기록이 없어 파일을 만들지 않았습니다.", file=sys.stderr)
-        return 2 if display["held"] or display["reasons"] else 0
+        return 2 if summary["held"] or summary["reasons"] else 0
     from src.core.gacha_stardb import read_stardb_submission
 
     batch = response["data"]
     _, rows = read_stardb_submission(owner, batch, format=args.stardb_format or "uigf")
-    if len(rows) != display["ready"]:
+    if len(rows) != summary["ready"]:
         raise ValueError
     print("제출용 파일에는 계정 UID와 개별 뽑기 기록이 포함됩니다. 보류된 기록은 제외합니다.", file=sys.stderr)
     if not _confirmed("내보내기"):
         print("내보내기를 취소했습니다.", file=sys.stderr)
         return 0
-    try:
-        _write_stardb_file(target, batch)
-    except FileExistsError:
-        print("기존 파일은 덮어쓰지 않습니다. 새 파일명을 지정하세요.", file=sys.stderr)
-        return 2
-    except (OSError, KeyboardInterrupt):
-        print("제출용 파일을 저장하지 못했습니다. 저장 위치와 권한을 확인하세요.", file=sys.stderr)
+    if not _write_backup_file(target, batch):
         return 2
     importer = "rng.moe" if args.stardb_format == "rng" else "UIGF"
     print(f"파일을 저장했습니다. 계정 연결을 확인한 뒤 StarDB의 {importer} 가져오기 화면에서 직접 제출하세요.",
@@ -213,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _ProbeParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--game", choices=("wuwa", "zzz", "hsr", "gfl2"), required=True)
     parser.add_argument("--server", help="파일 진단·가져오기 또는 자동 수집에 사용할 서버")
-    parser.add_argument("--file", type=Path, help="진단·가져오기 대상 파일 또는 StarDB에서 내려받은 백업")
+    parser.add_argument("--file", type=Path, help="진단·가져오기 대상 파일 또는 StarDB·rng.moe에서 내려받은 백업")
     parser.add_argument("--srs-profile", help="Star Rail Station의 프로필 번호")
     parser.add_argument("--confirm-server", action="store_true", help="파일에 없는 서버를 직접 확인했을 때 지정")
     parser.add_argument("--stardb-format", choices=("uigf", "rng"),
@@ -222,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="--stardb-verify와 함께 신규 반영과 기존 이력 보존을 확인할 제출 전 StarDB 백업")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="호스트 DB와 비교만 하기")
+    mode.add_argument("--rngmoe-preview", action="store_true", help="젠존제 호스트 기록과 rng.moe 전체 백업 대조")
+    mode.add_argument("--rngmoe-export", type=Path, metavar="JSON", help="누락된 기록을 더해 새 rng.moe 전체 복원 파일 생성")
     mode.add_argument("--stardb-preview", action="store_true", help="젠존제 호스트 기록과 StarDB 내보내기 파일 대조")
     mode.add_argument("--stardb-export", type=Path, metavar="JSON", help="StarDB 기록 보완용 새 제출 파일 생성")
     mode.add_argument("--stardb-verify", type=Path, metavar="JSON", help="제출 파일과 --file의 StarDB 재다운로드 백업 대조")
@@ -239,9 +284,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.stardb_before is not None and args.stardb_verify is None:
             raise ValueError
         stardb = stardb_prepare or args.stardb_verify is not None
+        rngmoe = args.rngmoe_preview or args.rngmoe_export is not None
         if args.confirm_server and not (args.preview or args.apply or stardb):
             raise ValueError
-        if stardb and (args.game != "zzz" or args.srs_profile is not None):
+        if (stardb or rngmoe) and (args.game != "zzz" or args.srs_profile is not None):
             raise ValueError
         if args.catalog_item is not None:
             if (args.game not in ("wuwa", "zzz", "gfl2") or args.server is not None
@@ -273,6 +319,12 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError
         uid = _read_private()
         owner = {"game": args.game, "server": args.server, "uid": uid}
+        if rngmoe:
+            try:
+                return _rngmoe(args, owner)
+            except (Exception, KeyboardInterrupt):
+                print("rng.moe 전체 백업과 계정, 로컬 호스트 연결 및 공개 배너 설정 조회를 확인하세요.", file=sys.stderr)
+                return 2
         if stardb:
             try:
                 return _stardb(args, owner)

@@ -10,6 +10,7 @@ from src.core.star_rail_station import decompress_srs
 
 # rng.moe 배너 번호에서 젠존제 채널 번호로 변환한다. 102·103은 StarDB의 복각 확장이다.
 ZZZ_RNG_CHANNELS = {"1001": "1", "2001": "2", "3001": "3", "5001": "5", "12001": "102", "13001": "103"}
+ZZZ_RNG_POOLS = {channel: pool for pool, channel in ZZZ_RNG_CHANNELS.items()}
 
 
 class SRSProfileRequired(ValueError):
@@ -243,8 +244,13 @@ def _srs_profile(data: dict, key: str | None, uid: str | None) -> dict:
     return {"hkrpg": [profile]}
 
 
-def _rng_records(data: dict, server: str, uid: str) -> list[dict]:
-    """rng.moe의 bindUid는 계정, 각 행의 uid는 개별 획득 기록을 식별한다."""
+def rng_store(data: dict, server: str, uid: str) -> dict:
+    """rng.moe의 bindUid와 region이 선택 계정에 일치하는 유일한 저장소를 찾는다."""
+    if (not isinstance(data, dict) or data.get("game") != "zzz"
+            or type(data.get("version")) is not int or data["version"] != 1
+            or any(k in data for k in ("nap", "hkrpg", "list", "pulls"))):
+        raise ValueError("지원하지 않는 rng.moe 백업 형식입니다.")
+    _check_owner(data, server, uid)
     payload = data.get("data")
     profiles = payload.get("profiles") if isinstance(payload, dict) else None
     if not isinstance(profiles, dict) or not all(isinstance(p, dict) for p in profiles.values()):
@@ -265,14 +271,17 @@ def _rng_records(data: dict, server: str, uid: str) -> list[dict]:
         raise ValueError("선택한 서버의 기록 저장소를 특정할 수 없습니다.")
     store = sources[0]
     _check_owner(store, server, uid)
-    items = store["items"]
-    if not isinstance(items, dict):
+    if not isinstance(store["items"], dict):
         raise ValueError("rng.moe 배너 목록이 올바르지 않습니다.")
+    return store
 
+
+def _rng_records(store: dict) -> list[dict]:
+    """프로필의 bindUid와 달리 각 행의 uid는 개별 획득 기록을 식별한다."""
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     records = []
     seen = set()
-    for category, rows in items.items():
+    for category, rows in store["items"].items():
         for row in _objects(rows):
             if any(type(row.get(key)) is not int for key in ("gachaType", "gacha", "id", "rarity", "no")):
                 raise ValueError("rng.moe 획득 정보가 올바르지 않습니다.")
@@ -315,11 +324,8 @@ def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
     check_history_owner(game=game, server=server, uid=uid)
     if not isinstance(data, dict) or data.get("game", game) != game:
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
-    _check_owner(data, server, uid)
     if "data" in data:
-        if (game != "zzz" or data.get("game") != "zzz"
-                or type(data.get("version")) is not int or data["version"] != 1
-                or any(k in data for k in ("nap", "hkrpg", "list", "pulls"))):
+        if game != "zzz":
             raise ValueError("지원하지 않는 rng.moe 백업 형식입니다.")
         return {
             "format": "rng.moe",
@@ -328,8 +334,9 @@ def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
             "uid": uid,
             "lang": None,
             "server_verified": True,
-            "records": _rng_records(data, server, uid),
+            "records": _rng_records(rng_store(data, server, uid)),
         }
+    _check_owner(data, server, uid)
     profile = data
     raw_page = False
     lang = None

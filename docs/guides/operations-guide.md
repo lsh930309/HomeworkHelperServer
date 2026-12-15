@@ -201,7 +201,7 @@ python tools/gacha_history_probe.py --game hsr --server asia --file warps.dat --
   파일에 명시된 서버나 계정과 선택이 다르면 이 옵션을 사용해도 가져올 수 없다.
 - 젠존제의 StarDB와 rng.moe 백업은 같은 계정에 하나씩 가져온다. 미리보기에 `time_shifted`가
   보이면 시각이 8시간 달라도 기존 기록을 유지한 건수이며 이미 중복(`duplicates`)에 포함되어 있다.
-  이 [중복 판정](../data-safety-policy.md#백업-파일-가져오기)은 호스트 가져오기에만 적용한다.
+  같은 [중복 판정](../data-safety-policy.md#백업-파일-가져오기)은 [rng.moe 전체 복원 파일 생성](#젠존제-rngmoe-전체-복원-파일-생성)에도 적용한다.
 - `--apply`도 먼저 미리보기를 표시한다. 보류가 없을 때만 확인 문구가 나온다.
   정확히 `가져오기`를 입력하면 반영된 신규 건수(`inserted`)가 표시된다.
   다른 입력이나 입력 종료는 취소로 처리하며 종료 코드 0을 반환한다.
@@ -278,6 +278,32 @@ python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file stardb
 다른 기록의 추가나 기존 기록의 변경·유실 등으로 결과가 불확실하면 추가 제출과 재전송을 멈추고
 전후 백업과 제출 파일을 확인한다. 입력 오류로 종료 코드 2가 나오면 파일·계정·서버를 확인하고,
 대조나 생성 단계라면 로컬 호스트 연결도 확인한다.
+
+#### 젠존제 rng.moe 전체 복원 파일 생성
+
+[rng.moe 설정](https://zzz.rng.moe/en/settings)에서 **최신 전체 백업**을 내려받아 원본을 보관한다.
+호스트에서 만든 StarDB 제출용 RNG 파일은 여기서 쓸 수 없다. 호스트 API가 실행 중인 PC에서
+서버와 백업 파일명을 바꿔 아래 명령을 실행한다. UID는 숨김 입력창에 입력한다.
+
+```bash
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file rng-backup.json --rngmoe-preview
+```
+
+선택한 계정의 호스트 기록(`total`) 중 백업과 일치(`matched`), 추가 가능(`ready`), 보류(`held`) 건수와 사유를
+확인한다. 해당하는 경우 8시간 차이가 있는 중복(`time_shifted`)과 순번이 바뀌는 기존 기록(`renumbered`)도
+나온다. [대조와 보존 기준](../data-safety-policy.md#젠존제-rngmoe-전체-백업-보완)에 따라 추가할 기록이
+있으면 공개 배너 설정을 조회한다. 미리보기는 파일을 쓰지 않는다.
+
+```bash
+python tools/gacha_history_probe.py --game zzz --server prod_gf_jp --file rng-backup.json --rngmoe-export rng-restored.json
+```
+
+내보내기는 다시 대조한 결과를 보여 준다. **rng.moe에서 이 파일을 복원하면 모든 프로필이 교체된다.**
+백업 이후 기록이나 설정이 바뀌었다면 최신 백업을 다시 받아 진행한다. `저장`을 입력하면 표시된 결과를
+새 파일로 저장한다. 도구가 사이트에 제출하거나 복원하지 않는다.
+
+저장 성공, 신규 없음, 취소는 종료 코드 0이다. 보류·충돌, 입력·연결 오류, 기존 파일명 지정이나
+쓰기 실패는 종료 코드 2다. 일부 기록만 추가한 파일은 만들지 않는다.
 
 ### 가챠 품목의 공개 도감 등록
 
