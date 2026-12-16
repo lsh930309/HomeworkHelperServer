@@ -332,6 +332,32 @@ def test_collection_rechecks_target_and_game_before_writing(client, hoyo):
     assert records(client, {**OWNER, "uid": str(UID + 1)}) == []
 
 
+def test_collection_blocks_target_switch_until_history_commit(client, hoyo):
+    from contextlib import closing
+    import sqlite3
+    from sqlalchemy import event
+    from src.data import database
+
+    register_games()
+    target(client, OWNER)
+    writes = []
+
+    @event.listens_for(database.gacha_engine, "commit")
+    def competing_target_change(connection):
+        with closing(sqlite3.connect(database.db_path, timeout=0)) as host:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                host.execute("BEGIN IMMEDIATE")
+            writes.append(True)
+
+    data = hoyo.get_zzz_gacha_history(**ACCOUNT, is_current=lambda: True)
+    payload = {**OWNER, "data": data, "process_id": "zen", "session_id": None, "runtime_token": None}
+    assert client.post(PATH + "/collect", json=payload).json()["inserted"] > 0
+    assert writes == [True]
+    target(client, {"game": "zzz"})
+    assert targets() == {}
+    assert records(client, OWNER)
+
+
 def test_stardb_time_shift_is_not_accepted_by_direct_save_or_automatic_collection(client):
     register_games()
     target(client, OWNER)

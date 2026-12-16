@@ -12,15 +12,16 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from src.data import beholder, crud, models, schemas
+from src.data import beholder, crud, database, models, schemas
 from src.data.database import Base, SessionLocal, auto_migrate_database, base_dir, data_dir, db_path, engine
 from src.data.database_coordination import (
     DatabaseAccessUnavailable,
@@ -45,20 +46,14 @@ def database_access_gate(route_name: str = "legacy_database_request"):
     return database_coordinator.acquire_request(route_name)
 
 
-def _require_valid_sqlite_backup(path: str | Path) -> None:
-    conn = None
+def _require_valid_sqlite_backup(path: str | Path, *, gacha: bool = False) -> None:
     try:
-        conn = sqlite3.connect(f"file:{Path(path)}?mode=ro", uri=True)
-        result = conn.execute("PRAGMA integrity_check").fetchone()
-        if not result or str(result[0]).lower() != "ok":
-            raise HTTPException(status_code=422, detail="선택한 백업 DB integrity check가 실패했습니다.")
-    except HTTPException:
-        raise
+        if gacha:
+            database.validate_gacha_database(path)
+        else:
+            database.validate_host_database(path)
     except sqlite3.Error as exc:
-        raise HTTPException(status_code=422, detail=f"백업 DB를 안전하게 열 수 없습니다: {exc}") from exc
-    finally:
-        if conn is not None:
-            conn.close()
+        raise HTTPException(status_code=422, detail="백업의 DB 종류 또는 무결성을 확인할 수 없습니다.") from exc
 
 
 def _copy_sqlite_database(source: str | Path, target: str | Path) -> None:
@@ -359,12 +354,13 @@ def _db_summary(path: str | Path) -> dict[str, Any]:
         counts = summary["table_counts"]
         game_count = counts.get("managed_processes", 0)
         session_count = counts.get("process_sessions", 0)
-        gacha_count = counts.setdefault("gacha_history", 0)
         shortcut_count = counts.get("web_shortcuts", 0)
-        summary["user_summary"] = (
-            f"게임 {game_count}개, 웹 바로가기 {shortcut_count}개, 플레이 기록 {session_count}건, "
-            f"가챠 기록 {gacha_count}건이 들어 있습니다."
-        )
+        if set(counts) == {"gacha_history"}:
+            summary["user_summary"] = f"가챠 기록 {counts['gacha_history']:,}건이 들어 있습니다."
+        else:
+            summary["user_summary"] = (
+                f"게임 {game_count}개, 웹 바로가기 {shortcut_count}개, 플레이 기록 {session_count}건이 들어 있습니다."
+            )
     except Exception as exc:
         summary["integrity"] = "unreadable"
         summary["error"] = str(exc)
@@ -372,15 +368,22 @@ def _db_summary(path: str | Path) -> dict[str, Any]:
     return summary
 
 
-def _backup_files() -> list[dict[str, Any]]:
+BackupTarget = Literal["host", "gacha"]
+
+
+def _backup_files(target: BackupTarget, slot: int | None = None) -> list[dict[str, Any]]:
     backup_dir = Path(base_dir) / "backups"
+    prefix = "gacha_history" if target == "gacha" else "app_data"
     files = []
     for i in range(1, 4):
-        path = backup_dir / f"app_data.backup.{i}.db"
+        if slot is not None and i != slot:
+            continue
+        path = backup_dir / f"{prefix}.backup.{i}.db"
         if path.exists():
             stat = path.stat()
             summary = _db_summary(path)
             files.append({
+                "target": target,
                 "slot": i,
                 "path": str(path),
                 "modified_at": stat.st_mtime,
@@ -390,6 +393,13 @@ def _backup_files() -> list[dict[str, Any]]:
                 "integrity": summary["integrity"],
             })
     return files
+
+
+def _fault_target() -> BackupTarget | None:
+    snapshot = database_coordinator.snapshot()
+    if snapshot.mode == "faulted":
+        return "gacha" if (snapshot.fault_code or "").startswith("gacha_") else "host"
+    return None
 
 
 def _acquire_backup_read_lease(route_name: str):
@@ -412,15 +422,32 @@ def list_backups() -> Any:
     except DatabaseAccessUnavailable as exc:
         return database_access_error_response(exc)
     with lease:
+        fault_target = _fault_target()
         return {
-            "backups": _backup_files(),
+            "backups": _backup_files("host") if fault_target != "gacha" else [],
+            "gacha_backups": _backup_files("gacha") if fault_target != "host" else [],
             "current_db_path": db_path,
             "current": _db_summary(db_path),
+            "gacha_current": _db_summary(database.gacha_db_path),
         }
 
 
 class RestoreRequest(BaseModel):
     slot: int
+    target: BackupTarget = "host"
+
+    @property
+    def live_path(self) -> str:
+        return database.gacha_db_path if self.target == "gacha" else db_path
+
+    def selected_backup(self) -> dict[str, Any]:
+        if _fault_target() not in (None, self.target):
+            raise HTTPException(status_code=409, detail="보호 상태인 DB의 백업만 복구할 수 있습니다.")
+        files = _backup_files(self.target, self.slot)
+        if not files:
+            raise HTTPException(status_code=404, detail="선택한 백업을 찾을 수 없습니다.")
+        _require_valid_sqlite_backup(files[0]["path"], gacha=self.target == "gacha")
+        return files[0]
 
 
 @router.post("/backups/restore-preview")
@@ -430,21 +457,30 @@ def restore_preview(payload: RestoreRequest) -> Any:
     except DatabaseAccessUnavailable as exc:
         return database_access_error_response(exc)
     with lease:
-        files = {item["slot"]: item for item in _backup_files()}
-        if payload.slot not in files:
-            raise HTTPException(status_code=404, detail="선택한 백업을 찾을 수 없습니다.")
-        current = _db_summary(db_path)
-        backup = files[payload.slot]
+        backup = payload.selected_backup()
+        current = _db_summary(payload.live_path)
+        if payload.target == "gacha":
+            old_count = current["table_counts"].get("gacha_history")
+            old = f"현재 {old_count:,}건" if old_count is not None else "현재 건수 확인 불가"
+            new_count = backup["summary"]["table_counts"]["gacha_history"]
+            message = (
+                f"모든 게임의 가챠 기록을 백업 {payload.slot}로 교체합니다. "
+                f"({old} → {new_count:,}건)\n호스트 설정과 플레이 기록은 유지됩니다."
+            )
+        else:
+            message = (
+                f"호스트 설정과 플레이 기록을 백업 {payload.slot}로 교체합니다. "
+                "수집 대상은 백업 시점으로 돌아가며 별도 가챠 기록은 유지됩니다."
+            )
+        if current["exists"]:
+            message += "\n교체 전 원본은 별도 사본(snapshot)으로 보존됩니다."
         return {
             "backup": backup,
             "current": current,
             "impact": {
                 "will_replace_current_db": True,
-                "previous_snapshot_will_be_created": os.path.exists(db_path),
-                "summary": (
-                    f"현재 DB를 backup.{payload.slot}의 내용으로 교체합니다. "
-                    "복구 직전 현재 DB는 별도 snapshot으로 보존됩니다."
-                ),
+                "previous_snapshot_will_be_created": current["exists"],
+                "summary": message,
             },
         }
 
@@ -475,11 +511,20 @@ def _prepare_restore_runtime() -> bool:
 
 @router.post("/backups/restore")
 def restore_backup(payload: RestoreRequest, request: Request) -> Any:
-    files = {item["slot"]: item for item in _backup_files()}
-    if payload.slot not in files:
-        raise HTTPException(status_code=404, detail="선택한 백업을 찾을 수 없습니다.")
-    source = files[payload.slot]["path"]
-    _require_valid_sqlite_backup(source)
+    source = payload.selected_backup()["path"]
+    gacha = payload.target == "gacha"
+    live_path = payload.live_path
+    live_engine = database.gacha_engine if gacha else engine
+    prefix = Path(live_path).stem
+    reason = "gacha_backup_restore" if gacha else "beholder_backup_restore"
+    fault_prefix = "gacha" if gacha else "database"
+
+    def prepare_live() -> None:
+        if gacha:
+            database.validate_gacha_database(live_path)
+        else:
+            _strict_prepare_live_database()
+
     if not _prepare_restore_runtime():
         return JSONResponse(status_code=409, content={
             "code": "database_restore_runtime_not_ready",
@@ -487,14 +532,19 @@ def restore_backup(payload: RestoreRequest, request: Request) -> Any:
         })
     timestamp = int(time.time() * 1000)
     operation_id = f"{timestamp}.{uuid.uuid4().hex}"
-    before_path = os.path.join(data_dir, f"app_data.before_beholder_restore.{operation_id}.db")
-    restore_tmp = os.path.join(data_dir, f"app_data.restore_tmp.{operation_id}.db")
-    rollback_tmp = os.path.join(data_dir, f"app_data.rollback_tmp.{operation_id}.db")
+    before_path = os.path.join(data_dir, f"{prefix}.before_beholder_restore.{operation_id}.db")
+    restore_tmp = os.path.join(data_dir, f"{prefix}.restore_tmp.{operation_id}.db")
+    rollback_tmp = os.path.join(data_dir, f"{prefix}.rollback_tmp.{operation_id}.db")
 
     # Copy and validate the selected backup before rejecting normal DB traffic.
     try:
         _copy_sqlite_database(source, restore_tmp)
-        _require_valid_sqlite_backup(restore_tmp)
+        _require_valid_sqlite_backup(restore_tmp, gacha=gacha)
+        # 분리 전 백업을 복원해도 다음 시작에서 옛 이력이 다시 유입되지 않게 한다.
+        # 전용 파일과 백업이 모두 없는 최초 복구에서는 원본의 유일한 이력을 유지한다.
+        if not gacha and (os.path.exists(database.gacha_db_path) or database.has_gacha_backups(base_dir)):
+            with closing(sqlite3.connect(restore_tmp)) as temporary:
+                temporary.execute("DROP TABLE IF EXISTS gacha_history")
     except Exception:
         _cleanup_temporary_database(restore_tmp)
         raise
@@ -502,9 +552,9 @@ def restore_backup(payload: RestoreRequest, request: Request) -> Any:
     snapshot = database_coordinator.snapshot()
     try:
         if snapshot.mode == "faulted":
-            maintenance = database_coordinator.begin_fault_recovery("beholder_backup_restore")
+            maintenance = database_coordinator.begin_fault_recovery(reason)
         else:
-            maintenance = database_coordinator.begin_maintenance("beholder_backup_restore")
+            maintenance = database_coordinator.begin_maintenance(reason)
     except DatabaseDrainTimeout as exc:
         _cleanup_temporary_database(restore_tmp)
         return database_drain_timeout_response(exc)
@@ -528,35 +578,35 @@ def restore_backup(payload: RestoreRequest, request: Request) -> Any:
     try:
         with maintenance:
             try:
-                engine.dispose()
+                live_engine.dispose()
                 if recovering_fault:
-                    _copy_raw_database(db_path, before_path)
-                elif os.path.exists(db_path):
-                    _copy_sqlite_database(db_path, before_path)
-                    _require_valid_sqlite_backup(before_path)
+                    _copy_raw_database(live_path, before_path)
+                elif os.path.exists(live_path):
+                    _copy_sqlite_database(live_path, before_path)
+                    _require_valid_sqlite_backup(before_path, gacha=gacha)
                 if not recovering_fault:
-                    _checkpoint_live_database(db_path)
-                os.replace(restore_tmp, db_path)
+                    _checkpoint_live_database(live_path)
+                os.replace(restore_tmp, live_path)
                 live_replaced = True
-                _remove_database_sidecars(db_path)
-                _strict_prepare_live_database()
+                _remove_database_sidecars(live_path)
+                prepare_live()
             except Exception as restore_exc:
-                engine.dispose()
+                live_engine.dispose()
                 if live_replaced:
                     if os.path.exists(before_path):
                         try:
                             if recovering_fault:
                                 _copy_raw_database(before_path, rollback_tmp)
-                                _replace_raw_database(rollback_tmp, db_path)
+                                _replace_raw_database(rollback_tmp, live_path)
                             else:
                                 _copy_sqlite_database(before_path, rollback_tmp)
-                                _require_valid_sqlite_backup(rollback_tmp)
-                                _remove_database_sidecars(db_path)
-                                os.replace(rollback_tmp, db_path)
-                                _strict_prepare_live_database()
+                                _require_valid_sqlite_backup(rollback_tmp, gacha=gacha)
+                                _remove_database_sidecars(live_path)
+                                os.replace(rollback_tmp, live_path)
+                                prepare_live()
                         except Exception as rollback_exc:
                             try:
-                                maintenance.mark_faulted("database_restore_rollback_failed")
+                                maintenance.mark_faulted(f"{fault_prefix}_restore_rollback_failed")
                             except DatabaseFaultStatePersistenceError:
                                 logger.exception(
                                     "DB restore rollback 실패 sentinel 저장 실패; durable guard를 유지합니다."
@@ -579,7 +629,7 @@ def restore_backup(payload: RestoreRequest, request: Request) -> Any:
                             },
                         )
                     try:
-                        maintenance.mark_faulted("database_restore_rollback_unavailable")
+                        maintenance.mark_faulted(f"{fault_prefix}_restore_rollback_unavailable")
                     except DatabaseFaultStatePersistenceError:
                         logger.exception(
                             "DB restore rollback 부재 sentinel 저장 실패; durable guard를 유지합니다."
@@ -612,14 +662,18 @@ def restore_backup(payload: RestoreRequest, request: Request) -> Any:
                 "sentinel_clear_error": str(exc),
                 "follow_up": "복원된 DB는 유지됩니다. fault sentinel을 확인한 뒤 복구를 다시 실행하세요.",
                 "restored_from": source,
-                "previous_snapshot": before_path,
+                "previous_snapshot": before_path if os.path.exists(before_path) else None,
             },
         )
     finally:
-        engine.dispose()
+        live_engine.dispose()
         for temporary in (restore_tmp, rollback_tmp):
             _cleanup_temporary_database(temporary)
 
     from src.api.gacha_history_routes import wake_catalog_sync
     wake_catalog_sync(request)
-    return {"ok": True, "restored_from": source, "previous_snapshot": before_path}
+    return {
+        "ok": True,
+        "restored_from": source,
+        "previous_snapshot": before_path if os.path.exists(before_path) else None,
+    }

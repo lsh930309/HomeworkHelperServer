@@ -98,7 +98,7 @@ def test_failed_import_rolls_back_and_can_retry(client):
     seed_existing_data()
     payload = {**ZZZ, "data": signals("31", "32")}
     body = preview(client, payload)
-    with database.engine.begin() as conn:
+    with database.gacha_engine.begin() as conn:
         conn.execute(text("""
             CREATE TRIGGER fail_import BEFORE INSERT ON gacha_history
             WHEN EXISTS (SELECT 1 FROM gacha_history)
@@ -107,7 +107,7 @@ def test_failed_import_rolls_back_and_can_retry(client):
     apply_preview(client, payload, body, 500)
     assert records(client, ZZZ) == []
     assert_existing_data()
-    with database.engine.begin() as conn:
+    with database.gacha_engine.begin() as conn:
         conn.execute(text("DROP TRIGGER fail_import"))
     apply_preview(client, payload, body)
     assert [r["record_id"] for r in records(client, ZZZ)] == ["31", "32"]

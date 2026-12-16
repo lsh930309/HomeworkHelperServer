@@ -66,7 +66,7 @@ def test_startup_defers_api_server_start_until_primary_instance():
 
 
 @pytest.fixture
-def launcher(resource_test_isolation, monkeypatch, tmp_path):
+def launcher(isolate_gacha_db, monkeypatch, tmp_path):
     """임시 DB에서 부모의 자식 생성과 서버의 주소 결정까지만 실행한다."""
     from src.api import beholder_routes
     from src.data import database
@@ -77,7 +77,7 @@ def launcher(resource_test_isolation, monkeypatch, tmp_path):
     event.listen(engine, "connect", database.set_sqlite_pragma)
     coordinator = create_database_coordinator(tmp_path)
     monkeypatch.setattr(database, "engine", engine)
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine, binds=isolate_gacha_db(tmp_path)))
     monkeypatch.setattr(database, "db_path", str(path))
     monkeypatch.setattr(database, "base_dir", str(tmp_path))
     monkeypatch.setattr(beholder_routes, "database_coordinator", coordinator)
@@ -117,9 +117,11 @@ def test_gui_upgrade_preserves_settings_and_history_before_first_bind(launcher, 
     database.Base.metadata.create_all(database.engine)
     with database.SessionLocal.begin() as db:
         db.add(models.GlobalSettings(id=1, theme="dark", remote_server_mode_enabled=True))
-        db.add(models.GachaHistory(game="zzz", server="asia", uid="001", source_key="42",
-                                   position=1, record={"item_id": "007"}))
     with database.engine.begin() as conn:
+        models.GachaHistory.__table__.create(conn)
+        conn.execute(models.GachaHistory.__table__.insert().values(
+            game="zzz", server="asia", uid="001", source_key="42", position=1, record={"item_id": "007"}
+        ))
         conn.exec_driver_sql("ALTER TABLE global_settings DROP COLUMN gacha_history_targets")
     monkeypatch.setenv("HH_API_HOST", "127.0.0.1")
     starts, connections = [], []
@@ -127,6 +129,7 @@ def test_gui_upgrade_preserves_settings_and_history_before_first_bind(launcher, 
     monkeypatch.setattr(multiprocessing, "Process", lambda **kw: SimpleNamespace(
         pid=321, start=lambda: starts.append(os.environ.get("HH_API_HOST"))))
     event.listen(database.engine, "connect", lambda *_: connections.append(True))
+    event.listen(database.gacha_engine, "connect", lambda *_: connections.append(True))
     assert launcher.start()
     assert starts == ["127.0.0.1"]
     assert not connections

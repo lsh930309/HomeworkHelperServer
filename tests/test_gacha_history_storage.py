@@ -1,5 +1,8 @@
 """격리된 호스트 DB에서 합성 이력의 저장·재조회·복원을 확인한다."""
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -38,7 +41,7 @@ def signals(*ids, owner=ZZZ):
 
 
 @pytest.fixture
-def client(resource_test_isolation, monkeypatch, tmp_path):
+def client(isolate_gacha_db, monkeypatch, tmp_path):
     from src.api import beholder_routes
     from src.api.gacha_history_routes import create_gacha_history_router
     from src.data import database
@@ -49,7 +52,7 @@ def client(resource_test_isolation, monkeypatch, tmp_path):
     path = directory / "app_data.db"
     engine = create_engine(f"sqlite:///{path}", poolclass=NullPool)
     event.listen(engine, "connect", database.set_sqlite_pragma)
-    sessions = sessionmaker(bind=engine, autoflush=False)
+    sessions = sessionmaker(bind=engine, binds=isolate_gacha_db(directory), autoflush=False)
     coordinator = create_database_coordinator(directory)
     for module in (database, beholder_routes):
         monkeypatch.setattr(module, "base_dir", str(tmp_path))
@@ -88,7 +91,7 @@ def save(client, owner, data, inserted):
     assert result.json()["inserted"] == inserted
 
 
-def test_first_save_and_read(client):
+def test_first_save_and_read(client, tmp_path):
     ids = ["0000000000000000003", "9876543210123456789"]
     assert records(client, WUWA) == records(client, ZZZ) == []
     save(client, WUWA, pulls(), 10)
@@ -98,6 +101,15 @@ def test_first_save_and_read(client):
     assert [row["group"] for row in rows] == list(reversed(range(10)))
     assert all(row["is_sorted"] is False and row["offset_minutes"] == 480 for row in rows)
     assert [row["record_id"] for row in records(client, ZZZ)] == ids
+
+    directory = tmp_path / "homework_helper_data"
+    with closing(sqlite3.connect((directory / "app_data.db").as_uri() + "?mode=ro", uri=True)) as host:
+        tables = {row[0] for row in host.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "global_settings" in tables and "gacha_history" not in tables
+    with closing(sqlite3.connect((directory / "gacha_history.db").as_uri() + "?mode=ro", uri=True)) as history:
+        tables = {row[0] for row in history.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert tables == {"gacha_history"}
+        assert dict(history.execute("SELECT game, count(*) FROM gacha_history GROUP BY game")) == {"wuwa": 10, "zzz": 2}
 
 
 @pytest.mark.parametrize("first_group", [10, None])
@@ -252,7 +264,7 @@ def test_mid_batch_failure_rolls_back_then_retry_succeeds(client):
 
     seed_existing_data()
     save(client, ZZZ, signals("11"), 1)
-    with database.engine.begin() as connection:
+    with database.gacha_engine.begin() as connection:
         connection.execute(text("""
             CREATE TRIGGER fail_second BEFORE INSERT ON gacha_history
             WHEN (SELECT COUNT(*) FROM gacha_history) = 2
@@ -263,40 +275,18 @@ def test_mid_batch_failure_rolls_back_then_retry_succeeds(client):
     assert "private-sql-failure" not in response.text
     assert [r["record_id"] for r in records(client, ZZZ)] == ["11"]
     assert_existing_data()
-    with database.engine.begin() as connection:
+    with database.gacha_engine.begin() as connection:
         connection.execute(text("DROP TRIGGER fail_second"))
     save(client, ZZZ, signals("12", "13"), 2)
     assert [r["record_id"] for r in records(client, ZZZ)] == ["11", "12", "13"]
     assert_existing_data()
 
 
-def test_upgrade_restart_and_restore_both_backup_generations(client):
-    from src.api import beholder_routes
+def test_production_session_routes_each_model_to_its_own_database(resource_test_isolation):
     from src.data import database, models
 
-    seed_existing_data()
-    # 테스트 전용 DB에서 이력 테이블이 없는 구판을 재현한다.
-    models.GachaHistory.__table__.drop(database.engine)
-    coordinator = beholder_routes.database_coordinator
-    assert database.prepare_database_startup(coordinator)
-    assert records(client, WUWA) == []
-    assert_existing_data()
-    save(client, WUWA, pulls(), 10)
-    save(client, ZZZ, signals("11"), 1)
-    database.engine.dispose()
-    assert database.prepare_database_startup(coordinator)
-    assert [row["item_id"] for row in records(client, WUWA)] == list(map(str, ITEMS))
-    assert_existing_data()
-    save(client, ZZZ, signals("12"), 1)
-
-    for slot, count in ((1, 11), (2, 0)):
-        preview = client.post("/api/beholder/backups/restore-preview", json={"slot": slot})
-        assert preview.status_code == 200
-        summary = preview.json()["backup"]["summary"]
-        assert summary["table_counts"]["gacha_history"] == count
-        assert f"가챠 기록 {count}건" in summary["user_summary"]
-        restored = client.post("/api/beholder/backups/restore", json={"slot": slot})
-        assert restored.status_code == 200 and restored.json()["ok"]
-        assert [r["record_id"] for r in records(client, ZZZ)] == (["11"] if count else [])
-        assert len(records(client, WUWA)) == (10 if count else 0)
-        assert_existing_data()
+    # 두 실제 엔진의 연결은 fixture에서 차단한 채 제품 세션의 모델별 배정을 검사한다.
+    with database.SessionLocal() as db:
+        assert db.get_bind(models.GlobalSettings) is database.engine
+        assert db.get_bind(models.GachaHistory) is database.gacha_engine
+        assert database.engine is not database.gacha_engine

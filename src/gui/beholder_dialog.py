@@ -17,14 +17,14 @@ from src.api.client import BackgroundApiTransport
 class _RestoreRequest(QThread):
     completed = Signal(object, object)
 
-    def __init__(self, transport, slot, parent):
+    def __init__(self, transport, selection, parent):
         super().__init__(parent)
-        self.transport, self.slot = transport, slot
+        self.transport, self.selection = transport, selection
 
     def run(self):
         try:
             result = self.transport.post_json(
-                "/api/beholder/backups/restore", {"slot": self.slot}, timeout=20.0
+                "/api/beholder/backups/restore", self.selection, timeout=20.0
             ).payload
             self.completed.emit(result, None)
         except Exception as exc:
@@ -90,10 +90,14 @@ class BeholderBackupRestoreDialog(QDialog):
         self._restore_button.setEnabled(False)
         try:
             payload = self._transport.get_json("/api/beholder/backups", timeout=5.0).payload
-            for item in payload.get("backups", []):
-                timestamp = datetime.datetime.fromtimestamp(item.get("modified_at", 0))
-                label = f"백업 {item['slot']} · {timestamp:%Y-%m-%d %H:%M:%S} · {item.get('size', 0)} bytes"
-                self._backups.addItem(label, item)
+            for key, title in (("backups", "호스트"), ("gacha_backups", "가챠 기록")):
+                for item in payload.get(key, []):
+                    timestamp = datetime.datetime.fromtimestamp(item.get("modified_at", 0))
+                    label = f"{title} 백업 {item['slot']} · {timestamp:%Y-%m-%d %H:%M:%S} · {item.get('size', 0)} bytes"
+                    selection = {"slot": int(item["slot"])}
+                    if key == "gacha_backups":
+                        selection["target"] = "gacha"
+                    self._backups.addItem(label, {"selection": selection, "user_summary": item.get("user_summary")})
             self._restore_button.setEnabled(self._restore_allowed and self._backups.count() > 0)
             if self._backups.count() == 0:
                 self._summary.setText("사용 가능한 백업이 없습니다. 백업을 준비한 뒤 다시 조회하거나 종료하세요.")
@@ -106,12 +110,12 @@ class BeholderBackupRestoreDialog(QDialog):
         backup = self._backups.currentData()
         if not isinstance(backup, dict):
             return
-        slot = int(backup["slot"])
+        selection = backup["selection"]
         self._restore_button.setEnabled(False)
         self._refresh_button.setEnabled(False)
         try:
             preview = self._transport.post_json(
-                "/api/beholder/backups/restore-preview", {"slot": slot}, timeout=10.0
+                "/api/beholder/backups/restore-preview", selection, timeout=10.0
             ).payload
             summary = preview.get("impact", {}).get("summary") or "현재 DB를 선택한 백업으로 교체합니다."
             confirmed = QMessageBox.question(
@@ -123,7 +127,7 @@ class BeholderBackupRestoreDialog(QDialog):
                 return
             self.restart_required = True
             self._restart_notice.setText("복구 준비 후에는 앱 재시작이 필요합니다.")
-            self._request_worker = _RestoreRequest(self._transport, slot, self)
+            self._request_worker = _RestoreRequest(self._transport, selection, self)
             self._request_worker.completed.connect(self._restore_completed)
             self._request_worker.finished.connect(self._request_finished)
             self._request_worker.start()

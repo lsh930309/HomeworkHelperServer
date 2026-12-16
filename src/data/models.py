@@ -2,10 +2,10 @@
 
 from sqlalchemy import Column, Integer, String, Boolean, Float, JSON, Index
 from src.data.data_models import DEFAULT_MEDIA_AUTO_BGM
-from src.data.database import Base
+from src.data.database import Base, GachaBase
 
 
-class GachaHistory(Base):
+class GachaHistory(GachaBase):
     """계정별 획득 한 건. 등록 게임의 경로 변경·삭제와 수명을 분리한다."""
 
     __tablename__ = "gacha_history"

@@ -304,14 +304,26 @@ def main(argv=None) -> int:
         from contextlib import redirect_stdout
         import io
         with redirect_stdout(io.StringIO()):
-            from src.data.database import db_path, backup_database, validate_database_integrity
-            expected = args.appdata / "HomeworkHelper/homework_helper_data/app_data.db"
-            if Path(db_path) != expected:
+            from src.data import database
+            root = args.appdata / "HomeworkHelper"
+            expected = root / "homework_helper_data/app_data.db"
+            history = expected.with_name("gacha_history.db")
+            if (Path(database.base_dir) != root or Path(database.db_path) != expected
+                    or Path(database.gacha_db_path) != history):
                 raise ValueError("운영 DB 경로 불일치")
-            validate_database_integrity(str(expected))
-            if not backup_database():
+            database.validate_host_database(str(expected))
+            split = history.exists()
+            if split:
+                database.validate_gacha_database(str(history))
+            elif database.has_gacha_backups(str(root)):
+                raise ValueError("가챠 이력 DB가 없어 설치할 수 없습니다.")
+            if not database.backup_database():
                 raise ValueError("정상 DB 백업 실패")
-        result = {"backup": str(args.appdata / "HomeworkHelper/backups/app_data.backup.1.db")}
+            result = {"backup": str(root / "backups/app_data.backup.1.db")}
+            if split:
+                if not database.backup_database(gacha=True):
+                    raise ValueError("가챠 이력 DB 백업 실패")
+                result["gacha_backup"] = str(root / "backups/gacha_history.backup.1.db")
     elif args.command == "repair-wuwa-link":
         result = repair_wuwa_link(args.repo, args.appdata, args.install)
     else:

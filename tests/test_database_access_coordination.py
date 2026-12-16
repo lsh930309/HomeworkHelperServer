@@ -56,6 +56,7 @@ def _restore_client(monkeypatch, tmp_path):
     monkeypatch.setattr(routes, "base_dir", str(tmp_path))
     monkeypatch.setattr(routes, "data_dir", str(data_dir))
     monkeypatch.setattr(routes, "db_path", str(current_db))
+    monkeypatch.setattr(routes.database, "gacha_db_path", str(data_dir / "gacha_history.db"))
     monkeypatch.setattr(routes, "database_coordinator", coordinator)
     monkeypatch.setattr(routes.engine, "dispose", lambda: None)
     monkeypatch.setattr(
@@ -332,6 +333,19 @@ def test_fault_state_persistence_failure_keeps_restart_admission_fail_closed(
     with pytest.raises(DatabaseAccessUnavailable) as denied:
         restarted.acquire_request("ordinary-after-restart")
     assert denied.value.code == "database_faulted"
+
+
+def test_interrupted_history_recovery_restarts_with_only_the_original_target_allowed(tmp_path):
+    state_path = tmp_path / "database_fault_state.json"
+    coordinator = DatabaseMaintenanceCoordinator(fault_state_path=state_path)
+    coordinator.begin_maintenance("gacha_backup_restore")
+    restarted = DatabaseMaintenanceCoordinator(fault_state_path=state_path)
+    assert restarted.snapshot().mode == "faulted"
+    with pytest.raises(DatabaseAccessUnavailable):
+        restarted.begin_fault_recovery("beholder_backup_restore")
+    with restarted.begin_fault_recovery("gacha_backup_restore") as recovery:
+        recovery.release()
+    assert restarted.snapshot().mode == "normal"
 
 
 def test_checkpoint_admission_is_nonblocking_and_records_timestamp():
@@ -918,7 +932,7 @@ def test_validated_new_backup_precedes_rotation(monkeypatch, tmp_path):
     "failure",
     ["backup_failed", "directory_denied", "rotate_to_3", "rotate_to_2", "publish"],
 )
-def test_startup_backup_failure_preserves_legacy_database_until_retry(monkeypatch, tmp_path, failure):
+def test_startup_backup_failure_preserves_legacy_database_until_retry(monkeypatch, tmp_path, failure, isolate_gacha_db):
     from sqlalchemy import create_engine
     from src.data import database, models
 
@@ -931,6 +945,7 @@ def test_startup_backup_failure_preserves_legacy_database_until_retry(monkeypatc
     fault_path = tmp_path / "fault.json"
     coordinator = DatabaseMaintenanceCoordinator(fault_state_path=fault_path)
     engine = create_engine(f"sqlite:///{current}")
+    isolate_gacha_db(tmp_path)
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(database, "db_path", str(current))
     monkeypatch.setattr(database, "base_dir", str(tmp_path))
@@ -993,12 +1008,13 @@ def test_startup_backup_failure_preserves_legacy_database_until_retry(monkeypatc
         engine.dispose()
 
 
-def test_fresh_and_existing_valid_database_startup_use_real_migrations(monkeypatch, tmp_path):
+def test_fresh_and_existing_valid_database_startup_use_real_migrations(monkeypatch, tmp_path, isolate_gacha_db):
     from sqlalchemy import create_engine
     import src.data.database as database
     from src.data.database_coordination import DatabaseMaintenanceCoordinator
     current = tmp_path / "app_data.db"
     test_engine = create_engine(f"sqlite:///{current}")
+    isolate_gacha_db(tmp_path)
     monkeypatch.setattr(database, "db_path", str(current))
     monkeypatch.setattr(database, "base_dir", str(tmp_path))
     monkeypatch.setattr(database, "engine", test_engine)
@@ -1011,13 +1027,14 @@ def test_fresh_and_existing_valid_database_startup_use_real_migrations(monkeypat
     finally: test_engine.dispose()
 
 
-def test_media_bgm_selection_survives_migration_restart_and_legacy_settings_update(monkeypatch, tmp_path):
+def test_media_bgm_selection_survives_migration_restart_and_legacy_settings_update(monkeypatch, tmp_path, isolate_gacha_db):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from src.data import beholder, crud, database, schemas
 
     def open_app_data(root):
         root.mkdir()
+        isolate_gacha_db(root)
         path = root / "app_data.db"
         engine = create_engine(f"sqlite:///{path}")
         monkeypatch.setattr(database, "db_path", str(path))

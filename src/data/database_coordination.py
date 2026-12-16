@@ -267,6 +267,9 @@ class DatabaseMaintenanceCoordinator:
         with self._condition:
             if self._mode != required_mode:
                 raise DatabaseAccessUnavailable(self._mode)
+            # 목록 조회와 교체 사이에 다른 DB가 보호 상태로 바뀌었을 수 있다.
+            if required_mode == "faulted" and reason.startswith("gacha_") != (self._fault_code or "").startswith("gacha_"):
+                raise DatabaseAccessUnavailable(self._mode)
             return_mode = required_mode
             self._mode = "draining"
             self._maintenance_reason = reason
@@ -350,7 +353,8 @@ class DatabaseMaintenanceCoordinator:
                     if self._mode == "maintenance":
                         self._mode = "faulted"
                         self._state_generation += 1
-                        self._fault_code = "database_fault_state_clear_failed"
+                        gacha = (self._maintenance_reason or "").startswith("gacha_")
+                        self._fault_code = "gacha_fault_state_clear_failed" if gacha else "database_fault_state_clear_failed"
                         self._fault_at = fault_at
                         self._clear_maintenance_metadata()
                         self._condition.notify_all()
@@ -455,7 +459,7 @@ class DatabaseMaintenanceCoordinator:
 
     def _arm_maintenance_guard(
         self,
-        _reason: str,
+        reason: str,
         *,
         required_mode: DatabaseAccessMode,
     ) -> None:
@@ -467,12 +471,13 @@ class DatabaseMaintenanceCoordinator:
             # faulted mode is already the durable write-ahead marker.
             return
         guard_path = self._maintenance_guard_path(path)
-        database_path = path.parent / "app_data.db"
+        gacha = reason.startswith("gacha_")
+        database_path = path.parent / ("gacha_history.db" if gacha else "app_data.db")
         database_sha256 = self._database_sha256(database_path)
         self._atomic_write_json(
             guard_path,
             {
-                "code": "database_maintenance_interrupted",
+                "code": "gacha_maintenance_interrupted" if gacha else "database_maintenance_interrupted",
                 "timestamp": self._clock(),
                 "database_path": str(database_path),
                 "database_sha256": database_sha256,
@@ -511,7 +516,7 @@ class DatabaseMaintenanceCoordinator:
                     or self._fault_at != fault_at
                 ):
                     return
-            database_path = path.parent / "app_data.db"
+            database_path = path.parent / ("gacha_history.db" if fault_code.startswith("gacha_") else "app_data.db")
             database_sha256 = self._database_sha256(database_path)
             payload = {
                 "code": fault_code,

@@ -177,6 +177,39 @@ def test_restore_http_runs_off_gui_thread_and_requires_restart(monkeypatch, reco
     assert dialog.restored
 
 
+def test_gacha_restore_keeps_selected_target_through_preview_and_apply(monkeypatch, resource_test_isolation):
+    from src.gui import beholder_dialog
+
+    app = QApplication.instance() or QApplication([])
+    calls = []
+
+    class Transport:
+        def get_json(self, path, **kwargs):
+            slot = {"slot": 1, "modified_at": 0, "size": 4096}
+            return SimpleNamespace(payload={"backups": [slot], "gacha_backups": [slot]})
+
+        def post_json(self, path, payload, **kwargs):
+            calls.append((path, dict(payload)))
+            return SimpleNamespace(payload={"ok": True, "impact": {"summary": "가챠 기록 복구"}})
+
+    monkeypatch.setattr(beholder_dialog, "BackgroundApiTransport", lambda *a, **kw: Transport())
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    dialog = BeholderBackupRestoreDialog("http://127.0.0.1")
+    assert dialog._backups.count() == 2
+    assert "호스트" in dialog._backups.itemText(0)
+    assert "가챠" in dialog._backups.itemText(1)
+    dialog._backups.setCurrentIndex(1)
+    dialog._restore_selected()
+    _wait_restore(dialog)
+    assert dialog.restored and dialog.restart_required
+    assert calls == [
+        ("/api/beholder/backups/restore-preview", {"slot": 1, "target": "gacha"}),
+        ("/api/beholder/backups/restore", {"slot": 1, "target": "gacha"}),
+    ]
+    dialog.close()
+    app.processEvents()
+
+
 def test_incident_restore_is_navigation_not_incident_resolution():
     from src.gui.beholder_dialog import BeholderIncidentDialog
     from PySide6.QtWidgets import QPushButton

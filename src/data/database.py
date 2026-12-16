@@ -5,8 +5,15 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 import os
+import logging
+import sqlite3
 import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
 from src.utils.app_paths import get_app_data_dir
+
+logger = logging.getLogger("DBServer")
 
 """데이터베이스 파일 저장 경로 설정
 - 모든 환경: %APPDATA%/HomeworkHelper/homework_helper_data (권한 문제 방지)
@@ -20,14 +27,14 @@ os.makedirs(data_dir, exist_ok=True)
 print(f"데이터 디렉토리: {data_dir}")
 
 db_path = os.path.join(data_dir, "app_data.db")
+gacha_db_path = os.path.join(data_dir, "gacha_history.db")
 # Windows 백슬래시를 URL 포맷에 맞게 슬래시로 변환
 db_path_url = db_path.replace("\\", "/")
 
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{db_path_url}"
 
 # 2. 데이터베이스 엔진 생성
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
+_sqlite_options = dict(
     connect_args={
         "check_same_thread": False,
         "timeout": 5,
@@ -40,6 +47,11 @@ engine = create_engine(
     # through the sqlite timeout/busy_timeout settings below.
     poolclass=NullPool,
 )
+engine = create_engine(SQLALCHEMY_DATABASE_URL, **_sqlite_options)
+# 전용 파일은 기동 절차에서만 만든다. 실행 중 파일이 사라져도 조회로 새 파일을 만들지 않는다.
+gacha_engine = create_engine(
+    f"sqlite:///{Path(gacha_db_path).resolve().as_uri()}?mode=rw&uri=true", **_sqlite_options,
+)
 # 'engine'은 SQLAlchemy가 데이터베이스와 소통하는 핵심 통로입니다.
 # connect_args는 SQLite를 사용할 때만 필요한 옵션입니다.
 
@@ -47,6 +59,7 @@ engine = create_engine(
 from sqlalchemy import event
 
 @event.listens_for(engine, "connect")
+@event.listens_for(gacha_engine, "connect")
 def set_sqlite_pragma(dbapi_conn, connection_record):
     """SQLite 연결 시 WAL 모드 및 성능/안정성 PRAGMA를 설정합니다."""
     cursor = dbapi_conn.cursor()
@@ -57,14 +70,12 @@ def set_sqlite_pragma(dbapi_conn, connection_record):
     cursor.execute("PRAGMA cache_size=-64000")  # 64MB 캐시 (성능 향상)
     cursor.close()
 
-# 3. 데이터베이스 세션 생성
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-# '세션'은 DB와 대화하기 위한 창구입니다. 
-# 이 SessionLocal을 통해 DB에 데이터를 추가, 수정, 삭제하는 작업을 수행합니다.
-
-# 4. 데이터베이스 모델의 부모 클래스 생성
+# 이력 테이블은 호스트 스키마를 생성하거나 복구할 때 포함하지 않는다.
 Base = declarative_base()
-# 앞으로 만들 DB 테이블 모델들은 모두 이 Base 클래스를 상속받아 만들어집니다.
+GachaBase = declarative_base()
+SessionLocal = sessionmaker(
+    autocommit=False, autoflush=False, bind=engine, binds={GachaBase: gacha_engine},
+)
 
 
 def auto_migrate_database(*, strict: bool = False):
@@ -409,90 +420,180 @@ def auto_migrate_database(*, strict: bool = False):
 # 5. DB 롤링 백업 함수
 def validate_database_integrity(path: str) -> None:
     """Inspect existing bytes without opening the application WAL writer."""
-    import sqlite3
-    from contextlib import closing
-    from pathlib import Path
-
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         results = conn.execute("PRAGMA integrity_check").fetchall()
         if results != [("ok",)]:
             raise sqlite3.DatabaseError(f"database integrity check failed: {results}")
 
 
+def _user_tables(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+    )}
+
+
+def validate_host_database(path: str) -> None:
+    """이력 전용 파일을 구판 호스트 DB로 오인해 초기화하지 않는다."""
+    validate_database_integrity(path)
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        tables = _user_tables(conn)
+        if "gacha_history" in tables and "global_settings" not in tables:
+            raise sqlite3.DatabaseError("호스트 DB 대신 가챠 이력 파일이 지정됐습니다.")
+
+
+def validate_gacha_database(path: str) -> None:
+    """호스트 파일과 빈 SQLite 파일은 전용 이력으로 사용할 수 없다."""
+    from src.data.models import GachaHistory
+
+    validate_database_integrity(path)
+    table = GachaHistory.__table__
+    index, = table.indexes
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if _user_tables(conn) != {table.name}:
+            raise sqlite3.DatabaseError("가챠 전용 DB의 테이블 구성이 다릅니다.")
+        columns = conn.execute("PRAGMA table_info(gacha_history)").fetchall()
+        if ([row[1] for row in columns] != table.columns.keys()
+                or [row[1] for row in columns if row[5]] != ["id"]):
+            raise sqlite3.DatabaseError("가챠 전용 DB의 열 구성이 다릅니다.")
+        keys = conn.execute("PRAGMA index_info(ix_gacha_history_pull)").fetchall()
+        indexes = conn.execute("PRAGMA index_list(gacha_history)").fetchall()
+        if ([row[2] for row in keys] != index.columns.keys()
+                or not any(row[1] == index.name and row[2] and not row[4] for row in indexes)):
+            raise sqlite3.DatabaseError("가챠 이력의 중복 방지 인덱스가 없습니다.")
+
+
+def has_gacha_backups(directory: str) -> bool:
+    return any((Path(directory) / "backups").glob("gacha_history.backup.*.db"))
+
+
+def _copy_legacy_history(destination: str) -> bool:
+    """기존 id와 JSON 원문까지 같을 때만 이미 이전한 행으로 인정한다."""
+    with closing(sqlite3.connect(Path(destination).resolve().as_uri() + "?mode=rw", uri=True)) as history:
+        history.execute("ATTACH DATABASE ? AS legacy", (Path(db_path).resolve().as_uri() + "?mode=ro",))
+        columns = "id, game, server, uid, source_key, position, record"
+        source = f"SELECT {columns} FROM legacy.gacha_history"
+        with history:
+            history.execute(f"INSERT OR IGNORE INTO main.gacha_history ({columns}) {source}")
+            if history.execute(f"{source} EXCEPT SELECT {columns} FROM main.gacha_history LIMIT 1").fetchone():
+                raise sqlite3.IntegrityError("기존 가챠 기록과 독립 DB 내용이 다릅니다.")
+        return bool(history.total_changes)
+
+
+def _prepare_gacha_history(existing: bool) -> bool:
+    """구판 테이블은 복사·대조·독립 백업을 마친 뒤 마지막에만 제거한다."""
+    from src.data.models import GachaHistory
+
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=rw", uri=True)) as host, host:
+        legacy = GachaHistory.__tablename__ in _user_tables(host)
+        if legacy:
+            host.execute("BEGIN IMMEDIATE")
+        if existing:
+            if legacy and _copy_legacy_history(gacha_db_path):
+                if not backup_database(gacha=True):
+                    return False
+        else:
+            # 생성 중 종료해도 다음 기동에서 빈 파일을 기존 이력으로 오인하지 않는다.
+            with tempfile.TemporaryDirectory(dir=Path(gacha_db_path).parent) as staging:
+                candidate = Path(staging) / "gacha_history.db"
+                temporary = create_engine(f"sqlite:///{candidate.as_posix()}", poolclass=NullPool)
+                GachaBase.metadata.create_all(bind=temporary)
+                if legacy:
+                    _copy_legacy_history(str(candidate))
+                validate_gacha_database(str(candidate))
+                os.replace(candidate, gacha_db_path)
+            if not backup_database(gacha=True):
+                return False
+        if legacy:
+            host.execute("DROP TABLE gacha_history")
+    return True
+
+
 def prepare_database_startup(coordinator, prepare_schema=None) -> bool:
-    """Only a faulted DB can start recovery after preparation fails."""
-    import logging
-    logger = logging.getLogger("DBServer")
+    """검증 실패는 해당 파일만 복구한다. 백업·이전 실패는 원본을 보존하고 중단한다."""
     if coordinator.snapshot().mode == "faulted":
         return False
+    fault_code = "database_startup_validation_failed"
     try:
         if os.path.exists(db_path):
-            validate_database_integrity(db_path)
-            if not backup_database():
-                logger.error("기존 DB를 백업하지 못해 스키마 변경과 서버 시작을 중단합니다.")
-                return False
+            validate_host_database(db_path)
+        fault_code = "gacha_database_startup_validation_failed"
+        existing_history = os.path.exists(gacha_db_path)
+        if existing_history:
+            validate_gacha_database(gacha_db_path)
+        elif has_gacha_backups(base_dir):
+            raise sqlite3.DatabaseError("가챠 이력 DB가 없어 독립 백업에서 복구해야 합니다.")
+        fault_code = "database_startup_validation_failed"
+        if os.path.exists(db_path) and not backup_database():
+            logger.error("기존 DB를 백업하지 못해 스키마 변경과 서버 시작을 중단합니다.")
+            return False
+        if existing_history and not backup_database(gacha=True):
+            logger.error("가챠 기록을 백업하지 못해 스키마 변경과 서버 시작을 중단합니다.")
+            return False
         Base.metadata.create_all(bind=engine)
         auto_migrate_database(strict=True)
         if prepare_schema is not None:
             prepare_schema()
         validate_database_integrity(db_path)
-        return True
     except Exception:
         logger.exception("DB startup failed; normal writers remain blocked")
         from src.data.database_coordination import DatabaseFaultStatePersistenceError
         try:
-            coordinator.mark_faulted("database_startup_validation_failed")
+            coordinator.mark_faulted(fault_code)
         except DatabaseFaultStatePersistenceError:
             logger.exception("DB fault marker persistence failed; in-process protection remains active")
         return False
+    try:
+        return _prepare_gacha_history(existing_history)
+    except Exception:
+        logger.exception("가챠 기록 이전 실패. 원본을 유지하고 서버 시작을 중단합니다.")
+        return False
 
 
-def backup_database(max_backups: int = 3) -> bool:
+def backup_database(max_backups: int = 3, *, gacha: bool = False) -> bool:
     """앱 시작 시 이전 세션의 DB를 롤링 백업합니다.
 
     SQLite Online Backup API를 사용하므로 DB가 열려 있어도 안전하게 백업됩니다.
 
     백업 위치: %APPDATA%/HomeworkHelper/backups/
-    파일명: app_data.backup.1.db (최신) ~ app_data.backup.{max_backups}.db (가장 오래된)
+    파일명: app_data 또는 gacha_history 뒤에 .backup.1.db부터 .backup.{max_backups}.db
     """
-    import logging
-    import sqlite3 as _sqlite3
     import uuid
 
     if max_backups < 1:
         print(f"[Backup] max_backups 값이 유효하지 않습니다: {max_backups}")
         return False
 
-    if not os.path.exists(db_path):
+    source = gacha_db_path if gacha else db_path
+    prefix = "gacha_history" if gacha else "app_data"
+    validate = validate_gacha_database if gacha else validate_host_database
+    if not os.path.exists(source):
         print("[Backup] DB 파일이 없어 백업을 건너뜁니다. (최초 실행)")
         return False
 
     backup_dir = os.path.join(base_dir, "backups")
     try:
-        import contextlib
         os.makedirs(backup_dir, exist_ok=True)
         # 현재 DB → backup.1.db (SQLite Online Backup API, 원자적 교체)
-        backup_path = os.path.join(backup_dir, "app_data.backup.1.db")
+        backup_path = os.path.join(backup_dir, f"{prefix}.backup.1.db")
         temp_path = backup_path + ".tmp"
         moved = []
         oldest = None
         try:
-            validate_database_integrity(db_path)
-            from pathlib import Path
-            with contextlib.closing(_sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as src_conn:
-                with contextlib.closing(_sqlite3.connect(temp_path)) as dst_conn:
+            validate(source)
+            with closing(sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro", uri=True)) as src_conn:
+                with closing(sqlite3.connect(temp_path)) as dst_conn:
                     src_conn.backup(dst_conn)
-            validate_database_integrity(temp_path)
+            validate(temp_path)
             # 새 1번 백업을 설치할 때까지 가장 오래된 백업도 보존한다.
             for i in range(max_backups, 0, -1):
-                current = os.path.join(backup_dir, f"app_data.backup.{i}.db")
+                current = os.path.join(backup_dir, f"{prefix}.backup.{i}.db")
                 if not os.path.exists(current):
                     continue
                 if i == max_backups:
                     oldest = f"{current}.{uuid.uuid4().hex}.tmp"
                     destination = oldest
                 else:
-                    destination = os.path.join(backup_dir, f"app_data.backup.{i + 1}.db")
+                    destination = os.path.join(backup_dir, f"{prefix}.backup.{i + 1}.db")
                 os.replace(current, destination)
                 moved.append((current, destination))
             os.replace(temp_path, backup_path)
@@ -507,9 +608,9 @@ def backup_database(max_backups: int = 3) -> bool:
             try:
                 os.remove(oldest)
             except OSError:
-                logging.getLogger("DBServer").warning("이전 백업 임시 파일 정리 실패: %s", oldest, exc_info=True)
+                logger.warning("이전 백업 임시 파일 정리 실패: %s", oldest, exc_info=True)
     except Exception:
-        logging.getLogger("DBServer").exception("DB 백업 실패")
+        logger.exception("DB 백업 실패")
         return False
     else:
         print(f"[Backup] DB 백업 완료: {backup_path}")

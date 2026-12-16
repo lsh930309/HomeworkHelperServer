@@ -127,7 +127,7 @@ def test_only_committed_new_history_wakes_catalog(dashboard, wakeup):
     assert dashboard.post(PATH + "/collect", json=collected).json() == {"inserted": 1}
     assert wakeup.is_set()
     wakeup.clear()
-    with database.engine.begin() as conn:
+    with database.gacha_engine.begin() as conn:
         conn.exec_driver_sql("""
             CREATE TRIGGER fail BEFORE INSERT ON gacha_history
             BEGIN SELECT RAISE(ABORT, 'synthetic'); END
@@ -284,15 +284,16 @@ def test_restore_discards_pending_result_and_reloads_backup(dashboard, wakeup, m
     save(dashboard, ZZZ, entries("60002"), 1)
     wakeup.clear()
     endpoint = "/api/beholder/backups/restore"
-    assert dashboard.post(endpoint + "-preview", json={"slot": 1}).status_code == 200
-    assert dashboard.post(endpoint, json={"slot": 999}).status_code == 404
+    selection = {"slot": 1, "target": "gacha"}
+    assert dashboard.post(endpoint + "-preview", json=selection).status_code == 200
+    assert dashboard.post(endpoint, json={**selection, "slot": 999}).status_code == 404
     assert not wakeup.is_set()
     calls = []
 
     def fetch(game, item_id, **options):
         calls.append(item_id)
         if item_id == "60002":
-            assert dashboard.post(endpoint, json={"slot": 1}).json()["ok"]
+            assert dashboard.post(endpoint, json=selection).json()["ok"]
         return art()
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)

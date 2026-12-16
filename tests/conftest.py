@@ -87,7 +87,31 @@ def resource_test_isolation(monkeypatch, tmp_path):
 
     # 운영 engine/session은 fixture로 사용하지 않는다. 검사는 별도 in-memory DB를 주입한다.
     monkeypatch.setattr(database.engine, "connect", blocked)
+    monkeypatch.setattr(database.gacha_engine, "connect", blocked)
     monkeypatch.setattr(crud, "base_dir", str(tmp_path / "mutation-backups"))
+
+
+@pytest.fixture
+def isolate_gacha_db(resource_test_isolation, monkeypatch):
+    """각각의 합성 호스트와 나란히 전용 이력 파일을 둔다."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.pool import NullPool
+    from src.data import database
+
+    engines = []
+
+    def install(directory):
+        path = directory / "gacha_history.db"
+        engine = create_engine(f"sqlite:///{path}", poolclass=NullPool)
+        event.listen(engine, "connect", database.set_sqlite_pragma)
+        engines.append(engine)
+        monkeypatch.setattr(database, "gacha_engine", engine)
+        monkeypatch.setattr(database, "gacha_db_path", str(path))
+        return {database.GachaBase: engine}
+
+    yield install
+    for engine in engines:
+        engine.dispose()
 
 
 @pytest.fixture

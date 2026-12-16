@@ -20,6 +20,45 @@ from tools.version_policy import BuildVersion
 from src.core.tailscale import TailscalePeer, TailscaleSnapshot
 
 
+def test_preinstall_backup_covers_both_databases_after_separation(isolate_gacha_db, tmp_path, monkeypatch, capsys):
+    from contextlib import closing
+    import sys
+    from src.data import database, models
+
+    base = tmp_path / "HomeworkHelper"
+    data = base / "homework_helper_data"
+    data.mkdir(parents=True)
+    host = data / "app_data.db"
+    history = data / "gacha_history.db"
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(database, "base_dir", str(base))
+    monkeypatch.setattr(database, "db_path", str(host))
+    isolate_gacha_db(data)
+    with closing(sqlite3.connect(host)) as db:
+        db.execute("CREATE TABLE global_settings (id INTEGER PRIMARY KEY)")
+    args = ["backup", "--repo", str(tmp_path), "--appdata", str(tmp_path), "--install", str(tmp_path)]
+    expected = {"backup": str(base / "backups" / "app_data.backup.1.db")}
+    assert probe.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+
+    database.GachaBase.metadata.create_all(bind=database.gacha_engine)
+    with database.gacha_engine.begin() as db:
+        db.execute(models.GachaHistory.__table__.insert().values(
+            game="zzz", server="asia", uid="001", source_key="0009", position=0, record={"item_id": "007"}
+        ))
+    expected["gacha_backup"] = str(base / "backups" / "gacha_history.backup.1.db")
+    assert probe.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+    with closing(sqlite3.connect(expected["gacha_backup"])) as db:
+        assert db.execute("SELECT source_key FROM gacha_history").fetchall() == [("0009",)]
+    history.unlink()
+    before = {path: path.read_bytes() for path in (base / "backups").glob("*.db")}
+    with pytest.raises(ValueError, match="가챠"):
+        probe.main(args)
+    assert {path: path.read_bytes() for path in (base / "backups").glob("*.db")} == before
+
+
 @pytest.mark.parametrize("scenario", ["spotify-window-observe", "spotify-window-open", "spotify-window-minimize", "spotify-window-close", "spotify-window-startup", "spotify-window-startup-close", "spotify-window-startup-delayed-close"])
 def test_spotify_window_observation_is_a_fixed_media_scenario(scenario):
     args = ops.parser().parse_args(["media-qa", "--host", "test.invalid", "--scenario", scenario])

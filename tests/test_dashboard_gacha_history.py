@@ -94,6 +94,7 @@ def test_hoyo_unreliable_ties_are_not_proof_of_order(dashboard, second_id, manua
 def test_first_read_does_not_create_settings_or_write_history(dashboard):
     from src.data import database, models
 
+    @event.listens_for(database.gacha_engine, "connect")
     @event.listens_for(database.engine, "connect")
     def read_only(connection, _record):
         connection.execute("PRAGMA query_only=ON")

@@ -1058,23 +1058,25 @@ def collect_gacha_history(
     if not hoyolab and (type(session_id) is not int or not isinstance(runtime_token, str) or not runtime_token):
         raise ValueError("실행 중인 게임의 세션이 필요합니다.")
 
-    # 최종 대상 대조와 쓰기 사이에 계정 전환이나 세션 종료가 끼어들지 않게 한다.
-    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-    owner = {"game": game, "server": server, "uid": uid}
-    if hoyolab:
-        registered = db.query(models.Process.id).filter_by(
-            id=process_id, user_preset_id=GACHA_HISTORY_PRESETS[game],
-        )
-        if registered.first() is None or get_gacha_history_targets(db).get(game) != {"server": server, "uid": uid}:
-            raise GachaHistoryConflict("게임 등록 또는 가챠 수집 대상이 변경됐습니다.")
-    elif get_active_gacha_target(db, game) != {
-        **owner, "process_id": process_id, "session_id": session_id, "runtime_token": runtime_token,
-    }:
-        raise GachaHistoryConflict("게임 실행 또는 가챠 수집 대상이 변경됐습니다.")
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, mode="collect")
-    if preview["reasons"]:
-        raise GachaHistoryConflict("확정할 수 없는 가챠 기록이 있습니다.")
-    return {"inserted": _append_gacha_history(db, owner, additions)}
+    # 이력 커밋이 끝날 때까지 호스트의 계정 전환과 세션 종료를 막는다.
+    # 두 엔진을 한 세션에서 커밋하면 호스트 잠금이 먼저 풀릴 수 있다.
+    with Session(bind=db.get_bind()) as host:
+        host.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        owner = {"game": game, "server": server, "uid": uid}
+        if hoyolab:
+            registered = host.query(models.Process.id).filter_by(
+                id=process_id, user_preset_id=GACHA_HISTORY_PRESETS[game],
+            )
+            if registered.first() is None or get_gacha_history_targets(host).get(game) != {"server": server, "uid": uid}:
+                raise GachaHistoryConflict("게임 등록 또는 가챠 수집 대상이 변경됐습니다.")
+        elif get_active_gacha_target(host, game) != {
+            **owner, "process_id": process_id, "session_id": session_id, "runtime_token": runtime_token,
+        }:
+            raise GachaHistoryConflict("게임 실행 또는 가챠 수집 대상이 변경됐습니다.")
+        preview, additions = _gacha_plan(db, owner, data, confirm_server=False, mode="collect")
+        if preview["reasons"]:
+            raise GachaHistoryConflict("확정할 수 없는 가챠 기록이 있습니다.")
+        return {"inserted": _append_gacha_history(db, owner, additions)}
 
 
 def _settings_to_dict(settings: models.GlobalSettings) -> dict[str, Any]:

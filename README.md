@@ -31,6 +31,7 @@ flowchart LR
 | 🎛️ 게임별 창 전환·음량 조절 | Windows 사이드바의 통합 게임 목록 |
 | 🎵 Spotify BGM·게임 소리 자동 전환 | Windows 사이드바의 미디어 센터 |
 | ⏱️ 이용 시간·기록 확인 | 호스트 앱 · 대시보드 |
+| 💾 [호스트 설정과 가챠 기록을 따로 백업·복구](docs/data-safety-policy.md#db-복원) | Windows의 Beholder 데이터 보호 안내 → 백업으로 복구 |
 | 📚 명조·젠존제·스타레일 가챠 백업 미리보기와 가져오기 · [젠존제 StarDB와 rng.moe 백업 합치기](docs/data-safety-policy.md#백업-파일-가져오기) | [호스트 소스의 명령줄 도구](docs/guides/operations-guide.md#가챠-백업-미리보기와-가져오기) |
 | 🗃️ 호스트 기록으로 [WuWa Tracker 뽑기 복원 파일](docs/guides/operations-guide.md#명조-wuwa-tracker-뽑기-복원-파일-생성) · [rng.moe 전체 복원 파일](docs/guides/operations-guide.md#젠존제-rngmoe-전체-복원-파일-생성) · [StarDB 제출 파일 생성과 반영 확인](docs/guides/operations-guide.md#젠존제-stardb-대조) | 호스트 소스의 명령줄 도구 |
 | 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 화면을 열면 자동 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |

@@ -31,10 +31,13 @@ OBS 녹화·방송·가상 카메라와 활성 리플레이 버퍼, 프로세스
 [공용 운영 도구의 archived-release 절차](operations-guide.md#소스-준비빌드설치)를 따른다.
 이미 빌드된 원본 Setup과 Portable 쌍을 함께 선택한다. 이후의 정상 백업·종료·Setup·검증 절차는 동일하다.
 
-공용 backup 단계는 기존 `src.data.database.backup_database` writer를 사용하며 읽은 DB 경로가
-지정 사용자의 실제 `AppData/Roaming/HomeworkHelper/homework_helper_data/app_data.db`인지 확인한다.
-무결성 검사·새 스냅샷 검증·정상 백업이 실패하면 적용하지 않는다. 백업 위치는 지정 사용자의
-`AppData/Roaming/HomeworkHelper/backups/app_data.backup.1.db`다. 검사 SQLite 연결은 회전 전에 닫는다.
+공용 backup 단계는 지정 사용자의 `AppData/Roaming/HomeworkHelper/homework_helper_data`에서
+`app_data.db`와 [가챠 기록 분리](../data-safety-policy.md#가챠-기록의-저장과-복원) 후의
+`gacha_history.db` 경로와 파일 종류를 확인한다. 분리 전에는 기존 파일 하나만 백업한다.
+가챠 전용 백업이 있는데 이력 파일이 사라졌으면 설치를 중단한다.
+`src.data.database.backup_database`로 각각 `AppData/Roaming/HomeworkHelper/backups`에
+`app_data.backup.1.db`와 `gacha_history.backup.1.db`를 생성한다. 검사 SQLite 연결은 회전 전에 닫는다.
+어느 쪽이든 무결성 검사·새 스냅샷 검증·백업이 실패하면 적용하지 않는다.
 손상 DB를 업데이트로 복구하지 않는다. 운영 설치 셸에 테스트 AppData/port/mutex 설정을 남기지 않는다.
 
 ## 2. 정상 종료와 잠금 해제
