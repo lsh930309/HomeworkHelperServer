@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks.qt import pyside6_library_info
 
 # 공식 Playwright 동기 API 훅은 패키지 내부에 설치한 브라우저까지 수집한다.
@@ -55,6 +56,9 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
+        # 소전2 그림 판독 시 UnityPy와 astc_encoder가 패키지 내부 자료를 읽는다.
+        *collect_data_files('UnityPy', includes=['resources/lzma.tpk']),
+        *collect_data_files('archspec', includes=['json/cpu/*.json']),
         *collect_tree('assets', 'assets'),
         *collect_tree('src', 'src', excludes=(
             'api/dashboard/frontend',
@@ -86,7 +90,7 @@ a = Analysis(
         'websocket', 'websocket._app', 'websocket._core', 'websocket._http',
         
         # Data
-        'pydantic', 'jsonschema',
+        'pydantic', 'jsonschema', 'UnityPy.resources',
 
         # Audio (pycaw - Windows WASAPI)
         'pycaw', 'pycaw.pycaw',
@@ -115,6 +119,10 @@ a = Analysis(
 )
 
 if sys.platform == 'win32':
+    packaged_data = {Path(entry[0]).as_posix() for entry in a.datas}
+    if not {'UnityPy/resources/lzma.tpk', 'archspec/json/cpu/microarchitectures.json',
+            'archspec/json/cpu/cpuid.json'} <= packaged_data:
+        raise RuntimeError('소녀전선2 무기 그림 판독에 필요한 자료가 패키지에 없습니다.')
     # 기존 개발 환경에 다른 엔진·이전 버전이 있더라도 배포물에는 포함하지 않는다.
     for entries in (a.datas, a.binaries):
         entries[:] = [

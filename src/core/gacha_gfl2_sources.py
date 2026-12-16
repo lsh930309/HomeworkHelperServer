@@ -1,4 +1,4 @@
-"""소녀전선2 도감 그림. 이름·종류·등급은 설치된 클라이언트 표나 기존 도감이 정하고, 공개 출처는 그림만 준다."""
+"""소녀전선2 도감 그림. 이름·종류·등급은 설치된 클라이언트 표나 기존 도감이 정한다."""
 
 import re
 from html import unescape
@@ -26,7 +26,37 @@ def client_item(item_id, catalogs):
     """설치된 한국판 클라이언트 표의 (이름, 종류, 등급, 아이콘 키). 한 보완 회차에서 표를 한 번만 확인한다."""
     if "gfl2-client" not in catalogs:
         catalogs["gfl2-client"] = gfl2_table.read_items()
-    return (catalogs["gfl2-client"] or {}).get(item_id)
+    items = catalogs["gfl2-client"] or {}
+    row = items.get(item_id)
+    if row and row[1] == "weapon":
+        if "gfl2-keys" not in catalogs:
+            catalogs["gfl2-keys"] = gfl2_table.unique_weapon_keys(items)
+        if item_id not in catalogs["gfl2-keys"]:
+            return (*row[:3], None)
+    return row
+
+
+def prepare_weapon_images(missing, catalogs, stopped):
+    """도감에 없는 장비를 한 설치본의 표와 묶음에서 회차당 한 번 찾는다."""
+    from src.core import gfl2_weapon_bundle
+
+    data = gfl2_table._data_dir()
+    if data is None:
+        return
+    catalogs["gfl2-client"] = gfl2_table.read_items(data)
+    keys = set()
+    for item_id, ranks in missing.items():
+        row = client_item(item_id, catalogs)
+        if row and row[1] == "weapon" and row[3] and (ranks == {None} or row[2] in ranks):
+            keys.add(row[3])
+    if not keys or stopped():
+        return
+    try:
+        directory = data / "LocalCache" / "Data" / "AssetBundles_Windows"
+        catalogs["gfl2-weapons"] = gfl2_weapon_bundle.read_weapon_images(directory, keys, stopped=stopped)
+    except Exception:
+        # 설치 리소스가 없거나 판독을 지원하지 않으면 기존 공개 도감에서 보완한다.
+        return
 
 
 def allows_metadata(url):

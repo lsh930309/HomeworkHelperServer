@@ -6,11 +6,12 @@ from zipfile import ZipFile
 import pytest
 
 from src.core import gacha_catalog, gacha_catalog_sources
+from src.core import gfl2_weapon_bundle as bundle
 from test_dashboard_gacha_history import dashboard
 from test_gacha_catalog import ART, artwork, catalog_dir, png
 from test_gacha_history_storage import client
 from test_gfl2_table import game
-from tools import gfl2_weapon_art as tool, gfl2_weapon_bundle as bundle
+from tools import gfl2_weapon_art as tool
 
 
 KEY = "Weapon_Asteria_5"
@@ -173,3 +174,20 @@ def test_bundle_scan_uses_exact_key_across_renames_and_rejects_duplicates(tmp_pa
     assert bundle.read_weapon_images(tmp_path, {key, "Item_Icon_Gun_1"}) == {key: HD}
     path.write_bytes(b"another candidate")
     assert bundle.read_weapon_images(tmp_path, {key}) == {}
+
+
+def test_cancelled_scan_does_not_accept_an_unchecked_candidate(tmp_path, monkeypatch):
+    from threading import Event
+
+    stopped = Event()
+    key = "Weapon_Sample_3"
+    for name in ("first", "second"):
+        (tmp_path / f"{name}.bundle").write_bytes(b"candidate")
+
+    def decode(stream, names):
+        assert not stopped.is_set()
+        stopped.set()
+        yield key, HD
+
+    monkeypatch.setattr(bundle, "_read_bundle", decode)
+    assert bundle.read_weapon_images(tmp_path, {key}, stopped=stopped.is_set) == {}

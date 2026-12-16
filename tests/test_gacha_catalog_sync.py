@@ -14,6 +14,7 @@ from test_gacha_catalog import (
     ART, METRIC, METRIC_ART, RETIRED, ROLES, TSUN, artwork, catalog_dir, catalog_pages, png, register,
     replace_responses, reply,
 )
+from test_gacha_gfl2_collection import OWNER, active, pull, result, submit
 from test_gacha_history_import import apply_preview, preview
 from test_gacha_history_storage import PATH, WUWA, ZZZ, client, pulls, records, save, signals
 
@@ -323,11 +324,11 @@ def test_deduplicates_across_accounts_not_games_and_preserves_history(dashboard,
     assert accounts == original
 
 
-def test_future_gfl2_rows_and_damaged_images(dashboard, catalog_dir, catalog_pages, monkeypatch):
+def test_gfl2_rows_and_damaged_images(dashboard, catalog_dir, catalog_pages, monkeypatch):
     from src.core import gacha_catalog_sources
     from src.data import database, models
 
-    # 소전2 판독기가 아직 없으므로 도감 판단에 필요한 저장 열만 넣는다.
+    # 다른 게임에도 같은 ID가 있는 경우를 포함해 도감 판단에 필요한 저장 열만 넣는다.
     with database.SessionLocal.begin() as db:
         for game, item_id in [("gfl2", "1066"), ("gfl2", "10002"), ("hsr", "1066")]:
             db.add(models.GachaHistory(game=game, server="asia", uid="001", source_key=item_id,
@@ -352,6 +353,132 @@ def test_future_gfl2_rows_and_damaged_images(dashboard, catalog_dir, catalog_pag
     assert dashboard.get(f"{ART}/gfl2/1066/hero").status_code == 404
     sync()
     assert dashboard.get(f"{ART}/gfl2/1066/hero").content == png("yellow")
+
+
+@pytest.fixture
+def weapon_install(tmp_path, catalog_pages, monkeypatch):
+    from src.core import gfl2_table
+
+    data = tmp_path / "GF2_Exilium_Data"
+    directory = data / "LocalCache" / "Data" / "AssetBundles_Windows"
+    directory.mkdir(parents=True)
+    table = catalog_pages["gfl2-client"]
+    table["10012"] = ("신규 무기", "weapon", "3", "Weapon_New-1_3")
+    table["14119"] = ("획득하지 않은 무기", "weapon", "4", "Weapon_Other_4")
+    monkeypatch.setattr(gfl2_table, "_data_dir", lambda: data)
+    monkeypatch.setattr(gfl2_table, "read_items", lambda data=None: table)
+    return directory, table
+
+
+def test_gfl2_new_collected_weapons_share_one_scan_and_keep_original_history(
+        dashboard, active, wakeup, weapon_install, catalog_dir, monkeypatch):
+    from src.api import beholder_routes
+    from src.core import gfl2_weapon_bundle
+
+    directory, table = weapon_install
+    images = {"10012": png("red", (1024, 512)), "10002": png("blue", (1024, 512))}
+    scans = []
+
+    def scan(folder, keys, *, stopped=None):
+        assert beholder_routes.database_coordinator.snapshot().active_requests == 0
+        scans.append((folder, keys))
+        return {table[k][3]: image for k, image in images.items()}
+
+    monkeypatch.setattr(gfl2_weapon_bundle, "read_weapon_images", scan)
+    # 한 ID를 두 번 획득하고 다른 ID는 기록에 등급이 없다.
+    data = result(pull(), pull(order=1), pull(10002, order=2, rarity=None))
+    submit(dashboard, active, data, 3)
+    assert wakeup.is_set()
+    wakeup.clear()
+    original = records(dashboard, OWNER)
+    assert dashboard.get(DASHBOARD).status_code == 200 and not scans
+    sync()
+    assert scans == [(directory, {"Weapon_New-1_3", "Weapon_BpSMGssr001_5"})]
+    for item_id, image in images.items():
+        path = catalog_dir / "gfl2" / f"{item_id}.zip"
+        with ZipFile(path) as archive:
+            assert sorted(archive.namelist()) == ["icon", "item.json"]
+            assert json.loads(archive.read("item.json"))["artwork"] == artwork("gfl2-client", "weapon")
+        assert dashboard.get(f"{ART}/gfl2/{item_id}/icon").content == image
+    submit(dashboard, active, data, 0)
+    assert not wakeup.is_set()
+    sync()
+    assert len(scans) == 1 and records(dashboard, OWNER) == original
+
+
+def test_gfl2_scan_excludes_registered_dolls_other_games_and_ambiguous_keys(
+        dashboard, active, weapon_install, monkeypatch):
+    from src.core import gacha_catalog, gfl2_weapon_bundle
+
+    _, table = weapon_install
+    table["10013"] = ("동일 키", "weapon", "3", table["10012"][3])
+    table["10014"] = ("등급 불일치", "weapon", "5", "Weapon_Invalid_5")
+    monkeypatch.setattr(gacha_catalog, "_bundled_items", lambda game: {})
+    monkeypatch.setattr(gfl2_weapon_bundle, "read_weapon_images", lambda *a, **kw: pytest.fail("불필요한 탐색"))
+    register(dashboard, "gfl2", "10002")
+    submit(dashboard, active, result(pull(), pull(10002, order=1, rarity=5), pull(1066, order=2),
+                                     pull(10014, order=3)), 4)
+    save(dashboard, ZZZ, entries("14119"), 1)
+    calls = replace_responses(monkeypatch, {})
+    sync()
+    assert dashboard.get(f"{ART}/gfl2/10002/icon").content == png("brown")
+    assert dashboard.get(f"{ART}/gfl2/1066/hero").content == png("yellow")
+    assert dashboard.get(f"{ART}/zzz/14119/icon").content == png("cyan")
+    for item_id in ("10012", "10014", "14119"):
+        assert dashboard.get(f"{ART}/gfl2/{item_id}").status_code == 404
+    assert not any(url.startswith(f"{TSUN}/weapon/") for url in calls)
+
+
+@pytest.mark.parametrize("failure", ["missing", "unavailable", "damaged"])
+def test_gfl2_unavailable_local_image_keeps_public_source(
+        dashboard, active, weapon_install, monkeypatch, failure):
+    from src.core import gfl2_weapon_bundle
+
+    scans = []
+
+    def scan(folder, keys, *, stopped=None):
+        scans.append(keys)
+        if failure == "unavailable":
+            raise OSError
+        return {} if failure == "missing" else {"Weapon_BpSMGssr001_5": b"damaged"}
+
+    monkeypatch.setattr(gfl2_weapon_bundle, "read_weapon_images", scan)
+    submit(dashboard, active, result(pull(10002, rarity=5)), 1)
+    sync()
+    assert scans == [{"Weapon_BpSMGssr001_5"}]
+    assert dashboard.get(f"{ART}/gfl2/10002/icon").content == png("brown")
+
+
+@pytest.mark.parametrize("event", ["stop", "history-removed", "registered"])
+def test_late_gfl2_scan_cannot_publish_after_change(
+        dashboard, active, weapon_install, monkeypatch, event):
+    from src.core import gfl2_weapon_bundle
+    from src.data import database, models
+
+    stop = Event()
+    scanned = Event()
+
+    def scan(folder, keys, *, stopped=None):
+        assert keys == {"Weapon_BpSMGssr001_5"}
+        scanned.set()
+        if event == "stop":
+            stop.set()
+        elif event == "history-removed":
+            with database.SessionLocal.begin() as db:
+                db.query(models.GachaHistory).delete()
+        else:
+            register(dashboard, "gfl2", "10002")
+        return {"Weapon_BpSMGssr001_5": png("red", (1024, 512))}
+
+    monkeypatch.setattr(gfl2_weapon_bundle, "read_weapon_images", scan)
+    submit(dashboard, active, result(pull(10002, rarity=5)), 1)
+    sync(stopped=stop.is_set)
+    assert scanned.is_set()
+    response = dashboard.get(f"{ART}/gfl2/10002/icon")
+    if event == "registered":
+        assert response.content == png("brown")
+    else:
+        assert response.status_code == 404
 
 
 def test_missing_bundle_never_starts_mass_download(dashboard, monkeypatch, tmp_path):

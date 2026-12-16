@@ -7,6 +7,7 @@
 import os
 import re
 import struct
+from collections import Counter
 from pathlib import Path
 
 _SUBSYSTEMS = re.compile(r"\[Subsystems\] Discovering subsystems at path (.+)/UnitySubsystems\s*")
@@ -85,6 +86,14 @@ def valid_icon_key(key, kind):
     """표와 공개 이미지 주소 모두 장비 코드 내부의 하이픈만 추가로 허용한다."""
     pattern = _WEAPON_KEY if kind == "weapon" else _ICON_KEY
     return isinstance(key, str) and len(key) <= _MAX_ICON_KEY and pattern.fullmatch(key) is not None
+
+
+def unique_weapon_keys(items):
+    """설치 그림과 공개 그림 모두 한 장비에만 연결되는 키로 찾는다."""
+    keys = {item_id: key for item_id, (_, kind, _, key) in items.items()
+            if kind == "weapon" and valid_icon_key(key, kind)}
+    counts = Counter(keys.values())
+    return {item_id: key for item_id, key in keys.items() if counts[key] == 1}
 
 
 def _parse(table):

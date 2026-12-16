@@ -60,6 +60,10 @@ Windows 패키지는 [Playwright의 PyInstaller 절차](https://playwright.dev/p
 동기 API의 기본 훅으로 수집한 브라우저 중 현재 드라이버에 맞는 Firefox만 포함하고
 해당 실행 파일이 빠지면 빌드를 중단한다. 설치본과 포터블 사용자는 별도로 브라우저를 설치할 필요가 없다.
 
+[소녀전선2 무기 그림 자동 보완](../data-safety-policy.md#품목-이름과-그림)에 쓰는 UnityPy와 lz4는
+[호스트 의존성](../../requirements.txt)에 포함된다. `homework_helper.spec`은 UnityPy의 `lzma.tpk`와
+archspec의 CPU 정보 파일(`microarchitectures.json`, `cpuid.json`)이 빠지면 Windows 빌드를 중단한다.
+
 ## 빌드 버전과 산출물
 
 맥의 Git 제외 파일 `version.ledger.json`은 호스트·클라이언트의 버전과 소스 커밋을 기록한다.

@@ -382,6 +382,8 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   // 자동 수집을 등록할 수 있는 게임은 기록이 없어도 탭을 보여 첫 등록을 시작할 수 있게 한다.
   const games = (Object.keys(gameNames) as GachaAccount['game'][])
     .filter(game => isGachaTargetGame(game) || accounts.some(a => a.game === game));
+  // 처음 열 계정의 우선순위는 유지하고 탭만 메인 창처럼 표시 이름 순으로 나열한다.
+  const tabs = [...games].sort((a, b) => gameNames[a].localeCompare(gameNames[b], 'ko') || a.localeCompare(b));
   const preferred = (game: string) => {
     const choices = accounts.filter(a => a.game === game);
     return choices.find(a => a.collection_enabled && a.records.length)
@@ -434,7 +436,7 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
           </svg>가챠 기록
         </h1>
         <div className="games" role="group" aria-label="게임">
-          {games.map(game => {
+          {tabs.map(game => {
             const logo = gameLogo(game);
             // 로고가 있는 게임은 아이콘만 보이고 이름은 접근 가능한 이름과 툴팁으로 남긴다.
             return <button key={game} aria-pressed={activeGame === game} aria-label={gameNames[game]} title={gameNames[game]}

@@ -71,6 +71,21 @@ const assertTargetButton = html => {
   assert.match(textIn(target), /수집 대상/);
 };
 
+test('게임 탭은 표시 이름순이고 첫 계정과 선택한 계정은 표시 순서에 영향받지 않는다', () => {
+  const tabs = html => {
+    const group = html.match(/<div class="games"[^>]*>(.*?)<\/div>/s)[1];
+    return [...group.matchAll(/<button [^>]*aria-pressed="(true|false)" aria-label="([^"]+)"/g)]
+      .map(([, pressed, name]) => [name, pressed === 'true']);
+  };
+  const accounts = [account('gfl2', [pull('1080')]), account('zzz', [pull('1191')])];
+  assert.deepEqual(tabs(render(accounts)), [
+    ['명조', false], ['소녀전선2', false], ['젠레스 존 제로', true],
+  ]);
+  assert.deepEqual(tabs(render([...accounts, account('hsr', [])], 'gfl2')), [
+    ['명조', false], ['붕괴: 스타레일', false], ['소녀전선2', true], ['젠레스 존 제로', false],
+  ]);
+});
+
 test('명조 계정과 새로고침 뒤에 두 대화상자 버튼을 표시하고 고정 주소는 각 창에서만 연다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
   const source = { ...account('wuwa', [pull('1404')]), uid_masked: '••••1234' };

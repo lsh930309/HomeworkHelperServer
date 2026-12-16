@@ -13,8 +13,8 @@ if __name__ == "__main__":
 from PIL import Image
 
 from src.core import gacha_catalog as catalog, gfl2_table
+from src.core.gfl2_weapon_bundle import read_weapon_images
 from src.utils.app_paths import get_gacha_catalog_dir
-from tools.gfl2_weapon_bundle import read_weapon_images
 
 
 def update_weapons(items, bundle_dir: Path, catalog_dir: Path, *, item_ids=None, apply=False) -> dict[str, str]:
@@ -23,14 +23,12 @@ def update_weapons(items, bundle_dir: Path, catalog_dir: Path, *, item_ids=None,
         item_ids = [path.stem for path in sorted((catalog_dir / "gfl2").glob("*.zip"))
                     if path.stem in items and items[path.stem][1] == "weapon"]
     results = dict.fromkeys(item_ids, "held")
-    counts = Counter(row[3] for row in items.values() if row[1] == "weapon")
+    keys = gfl2_table.unique_weapon_keys(items)
     pending = {}
     for item_id in results:
-        if item_id not in items:
+        if item_id not in keys:
             continue
         name, kind, rank, key = items[item_id]
-        if kind != "weapon" or not gfl2_table.valid_icon_key(key, kind) or counts[key] != 1:
-            continue
         try:
             path = catalog._item_path("gfl2", item_id, catalog_dir=catalog_dir)
             metadata = catalog._metadata({"name": name, "kind": kind, "rank": rank}, False)

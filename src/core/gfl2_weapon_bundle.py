@@ -11,7 +11,8 @@ from src.core.gfl2_table import valid_icon_key
 _PREFIX = b"UnityFS\0\0\0\0\x075.x."
 _VERSION = b"2019.4.29f1\0"
 _PIXEL_BYTES = 1024 * 512  # DXT5 단일 mip
-_READ_ERRORS = (ValueError, OSError, EOFError, struct.error, IndexError, KeyError, RuntimeError)
+_READ_ERRORS = (ValueError, OSError, EOFError, struct.error, LookupError, RuntimeError,
+                TypeError, AttributeError, OverflowError, AssertionError)
 
 
 def _unpack(data, size):
@@ -104,7 +105,12 @@ def _read_bundle(stream, names):
             or struct.unpack_from("<I", raw, 32)[0] != 19
             or b"Weapon_" not in raw or b"_1024" not in raw):
         return
-    yield from _textures(raw, names, cab.decode("ascii"), resource_size, span)
+    from UnityPy.exceptions import TypeTreeError, UnityVersionFallbackError
+
+    try:
+        yield from _textures(raw, names, cab.decode("ascii"), resource_size, span)
+    except (TypeTreeError, UnityVersionFallbackError) as exc:
+        raise ValueError("지원하지 않는 그림 목록입니다.") from exc
 
 
 def _textures(raw, names, archive, resource_size, span):
@@ -139,19 +145,25 @@ def _textures(raw, names, archive, resource_size, span):
         yield names[name], png
 
 
-def read_weapon_images(directory: Path, keys: set[str]) -> dict[str, bytes]:
+def read_weapon_images(directory: Path, keys: set[str], *, stopped=None) -> dict[str, bytes]:
     """선택한 키마다 정확히 한 건의 유효한 가로형 그림이 확인된 경우에만 반환한다."""
     names = {f"{key}_1024": key for key in keys if valid_icon_key(key, "weapon")}
     if not names:
         return {}
     found = {}
     for path in directory.iterdir():
-        if path.suffix.lower() != ".bundle" or path.is_symlink() or not path.is_file():
-            continue
+        if stopped is not None and stopped():
+            return {}
         try:
+            if path.suffix.lower() != ".bundle" or path.is_symlink() or not path.is_file():
+                continue
             with path.open("rb") as stream:
-                for key, png in _read_bundle(stream, names):
-                    found[key] = None if key in found else png
+                # 목록 판독 도중 손상이 발견되면 해당 묶음의 부분 결과도 사용하지 않는다.
+                matches = list(_read_bundle(stream, names))
         except _READ_ERRORS:
             continue
+        for key, png in matches:
+            found[key] = None if key in found else png
+    if stopped is not None and stopped():
+        return {}
     return {key: png for key, png in found.items() if png is not None}

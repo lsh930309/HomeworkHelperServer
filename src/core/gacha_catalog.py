@@ -257,9 +257,9 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
             needed.setdefault((game, item_id), set()).add(rank)
 
     bundled = {game: _bundled_items(game) for game in {key[0] for key in needed}}
-    catalogs = {}
+    pending = {}
+    missing_gfl2 = {}
     for key, ranks in needed.items():
-        # 저장 신호는 진행 중인 응답을 버리지 않고 다음 품목부터 새 이력을 읽게 한다.
         if stopped() or (changed is not None and changed()):
             return
         game, item_id = key
@@ -280,6 +280,29 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
             original, current = _before_refresh(path, *key)
             if current and (current["kind"] != "character" or current["hero"]):
                 continue
+            # 묶음 판독 중 수동 등록된 그림도 덮어쓰지 않도록 모든 대상의 원래 파일을 먼저 확인한다.
+            pending[key] = path, original, current, bundled_name
+            if game == "gfl2" and not current:
+                missing_gfl2[item_id] = ranks
+        except (LookupError, OSError, ValueError):
+            deferred.add(key)
+
+    catalogs = {}
+    if missing_gfl2 and not stopped():
+        gacha_gfl2_sources.prepare_weapon_images(missing_gfl2, catalogs, stopped)
+
+    for key, (path, original, current, bundled_name) in pending.items():
+        # 저장 신호는 진행 중인 응답을 버리지 않고 다음 품목부터 새 이력을 읽게 한다.
+        if stopped() or (changed is not None and changed()):
+            return
+        game, item_id = key
+        ranks = needed[key]
+        try:
+            if game == "gfl2" and not current:
+                client = gacha_gfl2_sources.client_item(item_id, catalogs)
+                if client and ranks != {None} and client[2] not in ranks:
+                    deferred.add(key)
+                    continue
             # 출처가 없는 예전 아이콘은 새 출처의 그림으로 간주하지 않는다.
             existing = current if current and "artwork" in current else None
             options = {}
@@ -296,7 +319,7 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
             if ((ranks != {None} and metadata["rank"] not in ranks)
                     or ((current or bundled_name) and not metadata["hero"])
                     or (bundled_name and (metadata["name"] != bundled_name or metadata["kind"] != "character"
-                                          or (game == "zzz" and metadata["rank"] != rank)))):
+                                          or (game == "zzz" and metadata["rank"] != ZZZ_ITEMS[item_id][1])))):
                 deferred.add(key)
                 continue
             _check_replacement(game, item_id, current, metadata, images)

@@ -177,6 +177,16 @@ def _gfl2(item_id, catalogs, existing):
     if client and identity != client[:3]:
         raise ValueError("소녀전선2 품목이 클라이언트 표와 일치하지 않습니다.")
     name, kind, rank = identity
+    if not existing and kind == "weapon":
+        raw = catalogs.get("gfl2-weapons", {}).get(client[3])
+        if raw is not None:
+            try:
+                _check_image(raw, client_weapon=True)
+            except (OSError, ValueError, SyntaxError, RuntimeError, Image.DecompressionBombError):
+                pass
+            else:
+                return {"name": name, "kind": kind, "rank": rank, "icon": raw, "hero": None,
+                        "artwork": {"icon": {"provider": "gfl2-client", "purpose": "weapon"}}}
     icons, heroes = gacha_gfl2_sources.images(item_id, kind, client and client[3], catalogs)
     prefixes = gacha_gfl2_sources.IMAGE_PREFIXES
     # 아이콘을 등록한 품목은 큰 그림만 조회한다.
