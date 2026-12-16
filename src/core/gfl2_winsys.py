@@ -5,7 +5,8 @@
 - 현재 사용자 WinINet 시스템 프록시의 ProxyEnable·ProxyServer 두 값을 우리 프록시로 바꾸고 원래 값으로 되돌린다.
 
 모든 OS 호출은 `WinSysBackend` 하나를 거친다. 실제 구현 `WindowsBackend`는 Windows에서만 만들 수 있고,
-테스트는 가짜 백엔드를 주입한다. 로그·예외에는 인증서 지문 앞 8자만 넣고 경로·레지스트리 키는 넣지 않는다.
+테스트는 가짜 백엔드를 주입한다. 인증서 등록·해제 동안에는 `DialogRaiser`가 Windows 확인 대화상자를
+앞으로 올린다(창 관련 호출은 `WindowOps` 하나를 거친다). 로그·예외에는 인증서 지문 앞 8자만 넣고 경로·레지스트리 키는 넣지 않는다.
 """
 from __future__ import annotations
 
@@ -17,7 +18,8 @@ import logging
 import os
 from pathlib import Path
 import sys
-from typing import Any, Protocol
+import threading
+from typing import Any, Iterable, Protocol
 
 
 logger = logging.getLogger(__name__)
@@ -278,6 +280,151 @@ else:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+# ---------------------------------------------------------------- 인증서 확인 대화상자 앞으로 가져오기
+
+class WindowOps(Protocol):
+    """DialogRaiser가 쓰는 창 관련 OS 호출 전부."""
+
+    def current_pid(self) -> int: ...
+    def top_level_windows(self) -> Iterable[int]: ...
+    def is_visible(self, hwnd: int) -> bool: ...
+    def window_pid(self, hwnd: int) -> int: ...
+    def make_topmost(self, hwnd: int) -> None: ...
+    def flash(self, hwnd: int) -> None: ...
+    def set_foreground(self, hwnd: int) -> bool: ...
+
+
+class DialogRaiser:
+    """with 블록 동안 현재 프로세스가 소유한 보이는 최상위 창(Root 저장소 확인 대화상자)을 앞으로 올린다.
+
+    API 프로세스는 전경이 아니므로 Windows 전경 잠금 때문에 대화상자가 다른 창 뒤에 뜬다.
+    자기 프로세스 창은 전경 권한 없이 TOPMOST로 올릴 수 있으므로, 창마다 한 번 TOPMOST·작업표시줄
+    깜빡임을 하고 SetForegroundWindow는 한 번 시도만 한다. 보조 스레드의 예외는 삼켜서 감싼 호출의
+    결과에 영향을 주지 않는다.
+    """
+
+    def __init__(self, ops: WindowOps, interval: float = 0.1) -> None:
+        self._ops = ops
+        self._interval = interval
+        self._stop = threading.Event()
+        self._seen: set[int] = set()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> "DialogRaiser":
+        self._thread = threading.Thread(target=self._run, name="gfl2-dialog-raiser", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+
+    def _run(self) -> None:
+        try:
+            pid = self._ops.current_pid()
+            while True:
+                self.poll(pid)
+                if self._stop.wait(self._interval):
+                    return
+        except Exception:
+            logger.debug("GFL2 확인 대화상자 올리기 중단", exc_info=True)
+
+    def poll(self, pid: int) -> None:
+        """현재 pid의 보이는 최상위 창 중 아직 처리하지 않은 창을 앞으로 올린다."""
+        for hwnd in list(self._ops.top_level_windows()):
+            if hwnd in self._seen or not self._ops.is_visible(hwnd) or self._ops.window_pid(hwnd) != pid:
+                continue
+            self._seen.add(hwnd)
+            self._ops.make_topmost(hwnd)
+            self._ops.flash(hwnd)
+            try:
+                self._ops.set_foreground(hwnd)
+            except Exception:
+                pass
+            logger.debug("GFL2 확인 대화상자를 앞으로 올림")
+
+
+_HWND_TOPMOST = -1
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_SHOWWINDOW = 0x0040
+_FLASHW_ALL = 0x00000003
+_FLASHW_TIMERNOFG = 0x0000000C
+
+
+class Win32WindowOps:
+    """user32로 WindowOps를 구현한다. Windows에서만 만든다."""
+
+    def __init__(self, ctypes: Any) -> None:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+        class FlashWInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD),
+            ]
+
+        self._enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.EnumWindows.argtypes = [self._enum_proc_type, wintypes.LPARAM]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.FlashWindowEx.restype = wintypes.BOOL
+        user32.FlashWindowEx.argtypes = [ctypes.POINTER(FlashWInfo)]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._user32 = user32
+        self._flash_type = FlashWInfo
+
+    def current_pid(self) -> int:
+        return os.getpid()
+
+    def top_level_windows(self) -> list[int]:
+        found: list[int] = []
+
+        def collect(hwnd, _lparam):
+            if hwnd:
+                found.append(hwnd)
+            return True
+
+        self._user32.EnumWindows(self._enum_proc_type(collect), 0)
+        return found
+
+    def is_visible(self, hwnd: int) -> bool:
+        return bool(self._user32.IsWindowVisible(hwnd))
+
+    def window_pid(self, hwnd: int) -> int:
+        pid = self._wintypes.DWORD(0)
+        self._user32.GetWindowThreadProcessId(hwnd, self._ctypes.byref(pid))
+        return int(pid.value)
+
+    def make_topmost(self, hwnd: int) -> None:
+        self._user32.SetWindowPos(
+            hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE | _SWP_SHOWWINDOW,
+        )
+
+    def flash(self, hwnd: int) -> None:
+        info = self._flash_type(
+            self._ctypes.sizeof(self._flash_type), hwnd, _FLASHW_ALL | _FLASHW_TIMERNOFG, 0, 0,
+        )
+        self._user32.FlashWindowEx(self._ctypes.byref(info))
+
+    def set_foreground(self, hwnd: int) -> bool:
+        return bool(self._user32.SetForegroundWindow(hwnd))
+
+
 # ---------------------------------------------------------------- 실제 Windows 백엔드
 
 _INTERNET_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
@@ -340,6 +487,7 @@ class WindowsBackend:
         ]
         self._crypt32 = crypt32
         self._wininet = wininet
+        self._window_ops: WindowOps = Win32WindowOps(ctypes)
 
     # ---- 레지스트리
 
@@ -395,9 +543,10 @@ class WindowsBackend:
     def cert_add(self, cert_der: bytes) -> bool:
         store = self._open_root()
         try:
-            ok = self._crypt32.CertAddEncodedCertificateToStore(
-                store, _X509_ASN_ENCODING, cert_der, len(cert_der), _CERT_STORE_ADD_USE_EXISTING, None,
-            )
+            with DialogRaiser(self._window_ops):
+                ok = self._crypt32.CertAddEncodedCertificateToStore(
+                    store, _X509_ASN_ENCODING, cert_der, len(cert_der), _CERT_STORE_ADD_USE_EXISTING, None,
+                )
             if ok:
                 return True
             err = self._ctypes.get_last_error()
@@ -425,7 +574,9 @@ class WindowsBackend:
             if not ctx:
                 return True
             # CertDeleteCertificateFromStore는 성공·실패와 관계없이 ctx를 해제한다.
-            if self._crypt32.CertDeleteCertificateFromStore(ctx):
+            with DialogRaiser(self._window_ops):
+                deleted = self._crypt32.CertDeleteCertificateFromStore(ctx)
+            if deleted:
                 return True
             err = self._ctypes.get_last_error()
             if self._cancelled(err):

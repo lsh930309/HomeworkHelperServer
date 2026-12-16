@@ -273,3 +273,159 @@ def test_real_backend_refuses_non_windows(journal):
         ProxySession(journal)
     with pytest.raises(ws.WinSysUnsupportedError):
         ws.is_trusted(OUR_CA)
+
+
+# ---------------------------------------------------------------- 확인 대화상자 앞으로 가져오기
+
+import threading
+import time
+
+PID = 4242
+
+
+class FakeWindowOps:
+    """창 목록: hwnd -> (pid, visible). 호출 기록을 남긴다."""
+
+    def __init__(self, windows=None, fail_on=None):
+        self.windows: dict[int, tuple[int, bool]] = dict(windows or {})
+        self.calls: list[tuple[str, int]] = []
+        self.fail_on = fail_on
+        self.threads: set[threading.Thread] = set()
+        self.polled = threading.Event()
+
+    def current_pid(self):
+        return PID
+
+    def top_level_windows(self):
+        self.threads.add(threading.current_thread())
+        if self.fail_on == "enum":
+            self.polled.set()
+            raise OSError("가짜 열거 실패")
+        hwnds = list(self.windows)
+        self.polled.set()
+        return hwnds
+
+    def is_visible(self, hwnd):
+        return self.windows[hwnd][1]
+
+    def window_pid(self, hwnd):
+        return self.windows[hwnd][0]
+
+    def make_topmost(self, hwnd):
+        self.calls.append(("topmost", hwnd))
+
+    def flash(self, hwnd):
+        self.calls.append(("flash", hwnd))
+
+    def set_foreground(self, hwnd):
+        self.calls.append(("foreground", hwnd))
+        if self.fail_on == "foreground":
+            raise OSError("전경 거부")
+        return False
+
+
+def test_raiser_targets_only_own_visible_windows():
+    ops = FakeWindowOps({1: (PID, True), 2: (PID, False), 3: (999, True)})
+    raiser = ws.DialogRaiser(ops)
+    raiser.poll(PID)
+    assert ops.calls == [("topmost", 1), ("flash", 1), ("foreground", 1)]
+    assert all(h != 3 for _, h in ops.calls)
+
+
+def test_raiser_handles_each_window_once():
+    ops = FakeWindowOps({1: (PID, True)})
+    raiser = ws.DialogRaiser(ops)
+    raiser.poll(PID)
+    ops.windows[5] = (PID, True)  # 나중에 뜬 창
+    raiser.poll(PID)
+    raiser.poll(PID)
+    assert [c for c in ops.calls if c[0] == "topmost"] == [("topmost", 1), ("topmost", 5)]
+    assert [c for c in ops.calls if c[0] == "flash"] == [("flash", 1), ("flash", 5)]
+
+
+def test_raiser_ignores_foreground_failure():
+    ops = FakeWindowOps({1: (PID, True), 2: (PID, True)}, fail_on="foreground")
+    ws.DialogRaiser(ops).poll(PID)
+    assert ("flash", 2) in ops.calls
+
+
+class _FakeCtypes:
+    def __init__(self, err=0):
+        self.err = err
+
+    def get_last_error(self):
+        return self.err
+
+    @staticmethod
+    def c_wchar_p(value):
+        return value
+
+
+class _FakeCrypt32:
+    """CertAdd 호출 중 대화상자가 떠 있는 것처럼 보조 스레드의 첫 열거를 기다린 뒤 결과를 돌려준다."""
+
+    def __init__(self, ops, result):
+        self.ops = ops
+        self.result = result
+
+    def CertOpenStore(self, *a):
+        return 1
+
+    def CertCloseStore(self, *a):
+        return True
+
+    def CertAddEncodedCertificateToStore(self, *a):
+        assert self.ops.polled.wait(2)
+        return self.result
+
+    def CertFindCertificateInStore(self, *a):
+        return 7
+
+    def CertDeleteCertificateFromStore(self, ctx):
+        assert self.ops.polled.wait(2)
+        return self.result
+
+
+def _backend(ops, result, err=0):
+    be = ws.WindowsBackend.__new__(ws.WindowsBackend)
+    be._ctypes = _FakeCtypes(err)
+    be._crypt32 = _FakeCrypt32(ops, result)
+    be._window_ops = ops
+    be._find = lambda store, sha1: 7
+    return be
+
+
+def test_cert_add_raises_dialog_and_stops_thread():
+    ops = FakeWindowOps({1: (PID, True), 3: (999, True)})
+    assert _backend(ops, True).cert_add(OUR_CA) is True
+    assert ("topmost", 1) in ops.calls and ("flash", 1) in ops.calls
+    assert all(h != 3 for _, h in ops.calls)
+    assert ops.threads and not any(t.is_alive() for t in ops.threads)
+    count = len(ops.calls)
+    time.sleep(0.25)
+    assert len(ops.calls) == count
+
+
+def test_cert_delete_raises_dialog_and_keeps_decline():
+    ops = FakeWindowOps({1: (PID, True)})
+    be = _backend(ops, False, err=ws._ERROR_CANCELLED)
+    assert be.cert_delete(hashlib.sha1(OUR_CA).digest()) is False
+    assert ("topmost", 1) in ops.calls
+    assert not any(t.is_alive() for t in ops.threads)
+
+
+@pytest.mark.parametrize("result,expected", [(True, True), (False, False)])
+def test_raiser_thread_failure_does_not_change_cert_add(result, expected):
+    ops = FakeWindowOps({1: (PID, True)}, fail_on="enum")
+    be = _backend(ops, result, err=ws._ERROR_CANCELLED)
+    assert be.cert_add(OUR_CA) is expected
+    assert ops.calls == []
+    assert not any(t.is_alive() for t in ops.threads)
+
+
+def test_raiser_log_has_no_fingerprint(caplog):
+    ops = FakeWindowOps({1: (PID, True)})
+    with caplog.at_level("DEBUG", logger=ws.__name__):
+        _backend(ops, True).cert_add(OUR_CA)
+    assert "앞으로 올림" in caplog.text
+    assert hashlib.sha1(OUR_CA).hexdigest()[:8] not in caplog.text
