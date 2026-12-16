@@ -23,13 +23,17 @@ def _production_callbacks() -> str:
     start = source.index("procedure CurStepChanged(")
     exit_code = source.index("function GetCustomSetupExitCode(", start)
     end = source.index("\nend;", exit_code) + len("\nend;")
-    # Copy both callbacks intact; only the operations they call are inert stubs.
+    # Keep both callbacks intact. Use the production binding for real detach
+    # and a fixture entry point to exercise its failure without an OS fault.
     callbacks = source[start:end]
     assert "function GetCustomSetupExitCode(" in callbacks
     globals_source = source[source.index("\nvar\n"):source.index("function ConvertOwnerSid(")]
     declarations = re.findall(r"^\s*[A-Za-z_][A-Za-z_0-9, ]*:\s*Boolean\s*;", globals_source, re.MULTILINE)
     assert declarations, "Use the installer's actual completion declarations"
-    return "var\n" + "\n".join(item.strip() for item in declarations) + "\n\n" + callbacks
+    native_start = source.index("function FreeConsole(")
+    native_end = source.index(";", source.index("external", native_start)) + 1
+    native = source[native_start:native_end].replace("function FreeConsole(", "function NativeFreeConsole(")
+    return "var\n" + "\n".join(item.strip() for item in declarations) + "\n" + native + "\n\n" + callbacks
 
 
 @pytest.fixture(scope="module")
@@ -57,6 +61,30 @@ OutputBaseFilename=fixture
 Compression=none
 
 [Code]
+function AllocConsole(): Boolean;
+  external 'AllocConsole@kernel32.dll stdcall setuponly';
+function GetConsoleCP(): LongWord;
+  external 'GetConsoleCP@kernel32.dll stdcall setuponly';
+
+function FreeConsole(): Boolean;
+var
+  Scenario: String;
+begin
+  Scenario := ExpandConstant('{param:FailAt|success}');
+  Log('HH_INERT_STEP:detach');
+  if Scenario = 'detach' then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if Scenario = 'attached' then
+  begin
+    if not AllocConsole() or (GetConsoleCP() = 0) then
+      RaiseException('Could not attach a private fixture console');
+  end;
+  Result := NativeFreeConsole();
+end;
+
 procedure RecordInertStep(Name: String);
 begin
   Log('HH_INERT_STEP:' + Name);
@@ -65,8 +93,15 @@ begin
 end;
 
 procedure InstallPrivilegeService();
+var
+  ExitCode: Integer;
 begin
   RecordInertStep('service');
+  if GetConsoleCP() <> 0 then
+    RaiseException('Setup is still attached to the fixture console');
+  if not Exec(ExpandConstant('{sys}\cmd.exe'), '/D /C exit 7', '',
+    SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 7) then
+    RaiseException('Console child failed to reach its expected exit');
 end;
 
 procedure DeleteScheduledTasks();
@@ -101,10 +136,12 @@ end;
 @pytest.mark.parametrize(
     "failure, expected_exit, expected_steps",
     [
-        ("success", 0, ["service", "tasks", "shortcut"]),
-        ("service", 1, ["service"]),
-        ("tasks", 1, ["service", "tasks"]),
-        ("shortcut", 1, ["service", "tasks", "shortcut"]),
+        ("success", 0, ["detach", "service", "tasks", "shortcut"]),
+        ("attached", 0, ["detach", "service", "tasks", "shortcut"]),
+        ("detach", 1, ["detach"]),
+        ("service", 1, ["detach", "service"]),
+        ("tasks", 1, ["detach", "service", "tasks"]),
+        ("shortcut", 1, ["detach", "service", "tasks", "shortcut"]),
     ],
 )
 def test_inno_postinstall_exit_matches_completed_operations(
@@ -125,7 +162,9 @@ def test_inno_postinstall_exit_matches_completed_operations(
     observed_steps = re.findall(r"HH_INERT_STEP:([^\r\n]+)", log)
     assert observed_steps == expected_steps, log
     assert result.returncode == expected_exit, log
-    if failure != "success":
+    if failure == "detach":
+        assert "콘솔 연결을 해제하지 못했습니다" in log, log
+    elif expected_exit:
         assert f"HH_INERT_FAILURE:{failure}" in log, log
 
 

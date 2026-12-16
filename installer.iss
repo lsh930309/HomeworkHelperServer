@@ -115,6 +115,8 @@ function CheckOwnerToken(Token, Sid: THandle; var IsMember: LongWord): Boolean;
   external 'CheckTokenMembership@advapi32.dll stdcall uninstallonly';
 function FreeOwnerSid(Sid: THandle): THandle;
   external 'LocalFree@kernel32.dll stdcall uninstallonly';
+function FreeConsole(): Boolean;
+  external 'FreeConsole@kernel32.dll stdcall setuponly';
 function OpenDataPath(const Path: String; Access, Share: LongWord; Security: THandle;
   Creation, Flags: LongWord; Template: THandle): THandle;
   external 'CreateFileW@kernel32.dll stdcall';
@@ -284,6 +286,10 @@ begin
   if CurStep = ssInstall then InstallationStarted := True;
   if CurStep = ssPostInstall then
   begin
+    // Restart Manager가 종료한 프로세스의 콘솔을 후처리 명령이 상속하지 않도록 한다.
+    if not FreeConsole() then
+      RaiseException('설치 프로그램의 콘솔 연결을 해제하지 못했습니다. Windows 오류 ' + IntToStr(DLLGetLastError));
+    Log('설치 후처리 전 콘솔 분리 완료');
     InstallPrivilegeService();
     ServiceStoppedForUpdate := False;
     DeleteScheduledTasks();

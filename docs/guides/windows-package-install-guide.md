@@ -65,6 +65,10 @@ Windows 터미널에서 Setup을 직접 실행할 때는 `/LOG="<로그 경로>"
 공용 install은 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /HostUser=lsh93`와 설치 로그 경로로
 준비된 Setup을 실행하고 실제 종료 코드를 확인한다. Start-Process 호출 성공을 설치 성공으로 보지 않는다.
 
+파일 교체 후 Setup은 권한 서비스 설치 명령을 실행하기 전에 자신의 콘솔 연결을 해제한다.
+이렇게 하면 Windows Restart Manager가 종료한 프로세스의 콘솔을 후속 명령이 상속하지 않는다.
+연결 해제에 실패하면 Setup은 Windows 오류 코드를 기록하고 서비스 등록 전에 설치 실패를 반환한다.
+
 설치 뒤 앱·서비스 서명이 Valid이고 해시가 Portable payload와 같은지 확인한다. 파일 일치와
 release ID가 설치 버전의 근거다. 지원하지 않는 --version 옵션이나 build.version.json만으로 추정하지 않는다.
 
