@@ -53,12 +53,12 @@ function WinIcon() {
   </svg>;
 }
 
-function ItemName({ row }: { row: Pull }) {
+function ItemName({ row, showCopy = true }: { row: Pull; showCopy?: boolean }) {
   const win = row.pity?.result === 'win'
     && (row.group === 'character' || (row.group === 'standard' && row.catalogItem?.kind === 'character'));
   return <span>
     <b className={win ? 'item-name character-win' : 'item-name'}>{item(row)}</b>
-    {row.copy && <span className="copy">{row.copy}</span>}
+    {showCopy && row.copy && <span className="copy">{row.copy}</span>}
   </span>;
 }
 
@@ -564,7 +564,8 @@ function Journey({ account }: { account: GachaAccount }) {
   const selected = selectedIndex === null ? null : milestones.find(hit => hit.row.index === selectedIndex);
   const [grid, setGrid] = React.useState(false);
   const trail = React.useRef<HTMLDivElement>(null);
-  const destination = React.useRef<number | null>(null);
+  const floatingPanel = React.useRef<HTMLDivElement>(null);
+  const destination = React.useRef<{ row: number } | { card: HTMLButtonElement; top: number } | null>(null);
   const cards = React.useRef<HTMLDivElement>(null);
 
   // 카드 표시 여부와 무관하게 하단 목록은 전체 기록에서 필터링한다.
@@ -580,7 +581,7 @@ function Journey({ account }: { account: GachaAccount }) {
   const stats = React.useMemo(() => selectionStats(account.game, banners, milestones, filters.pool),
     [account.game, banners, milestones, filters.pool]);
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
-  const segmentCounts = selected?.segment ? summarize(selected.segment) : {};
+  const segmentCounts = !grid && selected?.segment ? summarize(selected.segment) : {};
   const theme = (key: string) => {
     const index = visible.findIndex(b => b.key === key);
     return 'c' + ((index < 0 ? banners.findIndex(b => b.key === key) : index) % 3);
@@ -595,9 +596,9 @@ function Journey({ account }: { account: GachaAccount }) {
     const row = cards.current;
     if (!row) return;
     const left = target.offsetLeft - row.scrollLeft;
-    if (left < 0 || left + target.offsetWidth > row.clientWidth) {
-      row.scrollLeft = target.offsetLeft - (row.clientWidth - target.offsetWidth) / 2;
-    }
+    const right = left + target.offsetWidth - row.clientWidth;
+    if (left < 0) row.scrollBy({ left });
+    else if (right > 0) row.scrollBy({ left: right });
   };
   const focusCard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const card = event.currentTarget;
@@ -609,11 +610,19 @@ function Journey({ account }: { account: GachaAccount }) {
     }
   };
   React.useLayoutEffect(() => {
-    // 하단 선택 목록·획득 위치에서 변경해도 페이지의 세로 위치는 유지한다.
+    // 카드를 해제해도 같은 분류의 첫 카드로 되돌아가지 않는다.
+    const pending = destination.current;
+    if (pending && 'card' in pending) {
+      destination.current = null;
+      revealCard(pending.card);
+      // 상시 등 여러 통계가 펼쳐질 때 브라우저가 보정하고 남은 이동량만 되돌린다.
+      const dy = pending.card.getBoundingClientRect().top - pending.top;
+      if (Math.abs(dy) >= 1) window.scrollBy({ top: dy });
+      return;
+    }
     const row = cards.current;
     if (!row) return;
-    const target = row.querySelector<HTMLButtonElement>('[aria-pressed=true], [data-in-group=true]:focus')
-      ?? row.querySelector<HTMLButtonElement>('[data-in-group=true]');
+    const target = row.querySelector<HTMLButtonElement>('[aria-pressed=true], [data-in-group=true]');
     if (target) revealCard(target);
     else row.scrollLeft = 0;
   }, [filters.pool]);
@@ -623,30 +632,64 @@ function Journey({ account }: { account: GachaAccount }) {
     setPage(0);
   };
   const jump = (hit: Milestone) => {
-    destination.current = hit.row.index;
+    destination.current = { row: hit.row.index };
     setFilters({ ...all, pool: hit.row.pool });
     setPage(Math.floor(hit.offset / pageSize));
     setSelected(null);
   };
-  React.useLayoutEffect(() => {
-    // 긴 그리드에서 라인으로 접을 때만 위로 벗어난 라인을 다시 보여 준다.
+  const showLine = () => {
     const row = trail.current;
-    if (!grid && row && row.getBoundingClientRect().top < 0) row.scrollIntoView({ block: 'center' });
-  }, [grid]);
+    if (grid && row && row.getBoundingClientRect().top < 0) {
+      row.parentElement?.scrollIntoView({ block: 'start' });
+    }
+    setGrid(false);
+  };
+  const closeDetail = () => {
+    trail.current?.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]')?.focus({ preventScroll: true });
+    setSelected(null);
+  };
   React.useLayoutEffect(() => {
+    if (!grid || !selected) return;
+    const target = trail.current?.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]');
+    const panel = floatingPanel.current;
+    if (!target || !panel) return;
+    const place = () => {
+      const card = target.getBoundingClientRect();
+      const { clientWidth, clientHeight } = document.documentElement;
+      const heading = trail.current?.previousElementSibling;
+      panel.hidden = card.bottom <= Math.max(0, heading?.getBoundingClientRect().bottom ?? 0) || card.top >= clientHeight;
+      if (panel.hidden) return;
+
+      // 같은 줄의 다른 초상화는 가리지 않고, 아래 공간이 부족하면 위쪽을 쓴다.
+      const edge = 12, gap = 6;
+      const above = card.top - gap - edge;
+      const below = clientHeight - card.bottom - gap - edge;
+      const upward = below < panel.scrollHeight + 2 && above > below;
+      const left = card.left + (card.width - panel.offsetWidth) / 2;
+      panel.style.left = Math.max(edge, Math.min(left, clientWidth - panel.offsetWidth - edge)) + 'px';
+      panel.style.maxHeight = Math.max(0, upward ? above : below) + 'px';
+      panel.style.top = (upward ? card.top - panel.offsetHeight - gap : card.bottom + gap) + 'px';
+    };
+    place();
+    window.addEventListener('scroll', place, { passive: true });
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place);
+      window.removeEventListener('resize', place);
+    };
+  }, [grid, selected]);
+  React.useLayoutEffect(() => {
+    if (grid) return;
     const row = trail.current;
     const target = row?.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]');
     if (!row || !target) return;
-    if (grid) {
-      row.querySelector('.detail')?.scrollIntoView({ block: 'nearest' });
-    } else {
-      // 양 끝에서는 브라우저의 실제 스크롤 범위까지만 이동한다.
-      row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
-    }
+    // 양 끝에서는 브라우저의 실제 스크롤 범위까지만 이동한다.
+    row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
   }, [grid, selectedIndex]);
   React.useLayoutEffect(() => {
-    if (destination.current === null) return;
-    const target = document.getElementById('gacha-row-' + destination.current);
+    const pending = destination.current;
+    if (!pending || !('row' in pending)) return;
+    const target = document.getElementById('gacha-row-' + pending.row);
     destination.current = null;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'center' });
@@ -658,20 +701,43 @@ function Journey({ account }: { account: GachaAccount }) {
     <p>선택한 계정의 첫 기록이 저장되면 새로고침으로 확인할 수 있습니다.</p>
   </div>;
 
-  const detail = selected && <div className="detail">
-    <Portrait game={account.game} row={selected.row}/>
+  const jumpLabel = '전체 기간에서 획득 위치 보기';
+  const detail = selected && <div key={grid ? 'grid' : 'line'} ref={grid ? floatingPanel : null}
+    className={grid ? 'detail floating' : 'detail'} role="region" aria-label="선택한 획득 구간">
+    {grid ? <BannerArt game={account.game} row={selected.row} index={visible.length}/>
+      : <Portrait game={account.game} row={selected.row}/>}
     <div role="status">
-      <div className="detail-hit">
-        <ItemName row={selected.row}/><PullCount row={selected.row} detail/>
-      </div>
-      <p>{selected.previous ? stamp(selected.previous.time) + ' 획득 직후부터 '
-        : selected.segment && selected.row.group !== 'ticket' && '첫 저장 기록부터 '}{stamp(selected.row.time)}</p>
-      <p>{selected.row.poolLabel} · {selected.segment
-        ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
-          .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
-        : '구간 확인 불가 · ' + selected.reason}</p>
+      {grid ? <>
+        <ItemName row={selected.row} showCopy={false}/>
+        <div className="detail-hit"><PullCount row={selected.row} detail/></div>
+        <div className="detail-meta">
+          <span>{selected.row.poolLabel}</span>
+          <time dateTime={selected.row.time}>{stamp(selected.row.time)}</time>
+        </div>
+      </> : <>
+        <div className="detail-hit">
+          <ItemName row={selected.row}/><PullCount row={selected.row} detail/>
+        </div>
+        <p>{selected.previous ? stamp(selected.previous.time) + ' 획득 직후부터 '
+          : selected.segment && selected.row.group !== 'ticket' && '첫 저장 기록부터 '}{stamp(selected.row.time)}</p>
+        <p>{selected.row.poolLabel} · {selected.segment
+          ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
+            .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
+          : '구간 확인 불가 · ' + selected.reason}</p>
+      </>}
     </div>
-    <button className="jump" onClick={() => jump(selected)}>전체 기간에서 획득 위치 보기 ↓</button>
+    <button className="jump" onClick={() => jump(selected)} title={grid ? jumpLabel : undefined}
+      aria-label={grid ? jumpLabel : undefined}>
+      {grid ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+        stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M8 2v9m-4-4 4 4 4-4M2 14h12"/>
+      </svg> : jumpLabel + ' ↓'}
+    </button>
+    {grid && <button className="detail-close" aria-label="선택 해제" onClick={closeDetail}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M3 3l10 10M13 3L3 13"/>
+      </svg>
+    </button>}
   </div>;
 
   return <div className="wrap journey">
@@ -698,7 +764,10 @@ function Journey({ account }: { account: GachaAccount }) {
               // 방향키·Tab은 포커스가 옮겨질 때, 포인터는 클릭이 끝난 뒤 선택 변경 시 이동한다.
               if (event.currentTarget.matches(':focus-visible')) revealCard(event.currentTarget);
             }}
-            onClick={() => update({ pool: active ? b.group : b.key })}>
+            onClick={({ currentTarget: card }) => {
+              destination.current = { card, top: card.getBoundingClientRect().top };
+              update({ pool: active ? b.group : b.key });
+            }}>
             <BannerArt game={account.game} row={shown} index={index}/>
             <span className="card-name">
               <span className="cardGroup">{groups.find(g => g.key === b.group)?.label}</span>
@@ -722,13 +791,15 @@ function Journey({ account }: { account: GachaAccount }) {
         <span className="late">{tones.late}</span>
         <span><WinIcon/> {outcomes.win}</span>
       </div>}
-      <div className="milestones">
+      <div className="milestones" onKeyDown={event => {
+        if (grid && selected && event.key === 'Escape') closeDetail();
+      }}>
         <div className="sectiontitle trail-heading">
-          <h3>최고 등급 획득 · {banner?.label ?? group?.label ?? '전체 배너'}</h3>
+          <h3>최고 등급 획득<span><span aria-hidden="true"> · </span>{banner?.label ?? group?.label ?? '전체 배너'}</span></h3>
           {!!hits.length && <>
             <span className="sub">최신순 · 선택하면 구간을 볼 수 있습니다.</span>
             <div className="view-switch" role="group" aria-label="획득 보기">
-              <button aria-pressed={!grid} onClick={() => setGrid(false)}>
+              <button aria-pressed={!grid} onClick={showLine}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                   <path d="M2 7.4h12v1.2H2z"/><circle cx="2" cy="8" r="2"/><circle cx="8" cy="8" r="2"/><circle cx="14" cy="8" r="2"/>
                 </svg>라인
@@ -742,17 +813,15 @@ function Journey({ account }: { account: GachaAccount }) {
           </>}
         </div>
         {hits.length ? <div className={grid ? 'trail grid' : 'trail'} key={filters.pool} ref={trail} role="group" aria-label="최고 등급 획득 내역">
-          {hits.map(hit => <React.Fragment key={hit.row.index}>
-            <button className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')}
-              aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit.row.index)}>
-              <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
-              <PullCount row={hit.row}/>
-              <span className="stamp"><ItemName row={hit.row}/><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
-            </button>
-            {grid && selected === hit && detail}
-          </React.Fragment>)}
+          {hits.map(hit => <button key={hit.row.index}
+            className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')}
+            aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit.row.index)}>
+            <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
+            <PullCount row={hit.row}/>
+            <span className="stamp"><ItemName row={hit.row}/><time dateTime={hit.row.time}>{day(hit.row)}</time></span>
+          </button>)}
         </div> : <p className="blank">저장된 기록에서 확인할 수 있는 최고 등급 획득이 없습니다.</p>}
-        {!grid && detail}
+        {detail}
       </div>
     </section>
     <section className="history" aria-label="획득 내역">

@@ -60,20 +60,39 @@
 .gacha .wrap { width: min(94%,1376px); margin: auto; }
 .gacha .top { background: #0a1019b0; border-bottom: 1px solid var(--line); }
 .gacha :is(.bar,.sectiontitle,.bottom,.detail,.breakdown) { justify-content: space-between; }
-.gacha .bar { min-height: 78px; gap: 14px; flex-wrap: wrap; }
+.gacha .bar {
+  display: grid;
+  grid-template-columns: max-content minmax(0,1fr) 36em 17em;
+  min-height: 78px;
+  gap: 10px 14px;
+  white-space: nowrap;
+}
 .gacha h1 { font-size: 23px; gap: 9px; }
 .gacha h1 svg { color: var(--gold); }
-.gacha .games { gap: clamp(14px,2.5vw,32px); }
+.gacha .games { justify-content: center; gap: clamp(12px,1.5vw,28px); }
 .gacha .games button { position: relative; display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 15px; color: #bdc5d1; white-space: nowrap; }
 /* 게임 타이틀 로고는 높이만 맞추고 폭은 원본 비율을 따른다. */
-.gacha .game-logo { display: block; height: 30px; width: auto; }
+.gacha .game-logo { display: block; height: 30px; width: auto; max-width: 100%; object-fit: contain; }
+.gacha .game-logo.wuwa { aspect-ratio: 97 / 64; }
+.gacha .game-logo.zzz { aspect-ratio: 182 / 64; }
+.gacha .game-logo.gfl2 { aspect-ratio: 307 / 64; }
+.gacha .game-logo.hsr { aspect-ratio: 1; }
 .gacha .games button[aria-pressed=true] .game-logo { filter: drop-shadow(0 0 7px #f8d79655); }
 .gacha .games button[aria-pressed=true] { font-weight: 700; color: var(--gold); }
 .gacha .games button[aria-pressed=true]:after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: linear-gradient(90deg,transparent,var(--gold),transparent); }
-.gacha .owner { font-size: 13px; color: var(--muted); min-width: 0; flex-wrap: wrap; }
-.gacha .owner label { display: flex; align-items: center; }
+.gacha .owner {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 10em 11em;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.gacha .owner label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gacha .owner :is(.status,.trust-enable) { grid-column: 3; justify-self: center; }
 .gacha .reload, .app .empty .reload { display: inline-flex; gap: 6px; align-items: center; color: #cfdae8; font-size: 13px; min-height: 36px; }
-.gacha .record-actions { display: flex; align-items: center; gap: 6px; flex: none; max-width: 100%; flex-wrap: wrap; }
+/* 사이트 선택이 없는 게임도 새로고침과 전송 버튼은 같은 열을 쓴다. */
+.gacha .record-actions { display: grid; grid-template-columns: max-content minmax(0,1fr) 36px 36px; align-items: center; gap: 6px; }
+.gacha .reload + .transfer-open { grid-column: 3; }
 .gacha :is(.transfer-open,.transfer-target) {
   display: grid;
   place-items: center;
@@ -84,12 +103,13 @@
   border-radius: 7px;
   background: #0f1621;
 }
-.gacha .transfer-target { display: inline-flex; align-items: center; gap: 6px; width: auto; padding-inline: 9px; font-size: 13px; }
+.gacha .transfer-target { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; font-size: 13px; }
 .gacha :is(.transfer-open,.transfer-target):enabled:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
 .gacha :is(.transfer-open,.transfer-target):disabled { opacity: .52; }
 .gacha .gacha-transfer {
   width: min(32rem,94vw);
   max-height: 92dvh;
+  overflow-y: auto;
   margin: auto;
   padding: clamp(18px,4vw,28px);
   border: 1px solid #f8d79640;
@@ -99,13 +119,14 @@
   font: inherit;
   font-size: 14px;
   color: #d0d8e4;
+  white-space: normal;
 }
-.gacha .gacha-transfer[open] { display: grid; gap: 16px; }
+.gacha .gacha-transfer[open] { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 .gacha .gacha-transfer::backdrop { background: #03070dc9; }
 .gacha .gacha-transfer h2 { font-size: 21px; color: var(--text); margin-top: 5px; }
 .gacha .gacha-transfer a { color: var(--gold); text-underline-offset: .2em; }
 .gacha .gacha-transfer a:hover { color: white; }
-.gacha .gacha-transfer button { min-height: 40px; padding: 8px 14px; border: 1px solid #b8c5d244; }
+.gacha .gacha-transfer button { min-height: 40px; padding: 8px 14px; border: 1px solid #b8c5d244; white-space: nowrap; }
 .gacha .gacha-transfer button:enabled:hover { border-color: var(--gold); }
 .gacha .gacha-transfer button:disabled { opacity: .65; }
 .gacha .transfer-sites {
@@ -159,8 +180,10 @@
 }
 .gacha .transfer-notice strong { color: var(--gold); }
 .gacha .transfer-notice p { margin-top: 4px; }
-.gacha .transfer-tools { display: flex; flex-wrap: wrap; gap: 8px; }
-.gacha .transfer-tools button { flex: auto; }
+/* 두 사이트가 공유하는 탭 아래의 세 안내 문단과 파일 안내는 긴 쪽의 줄 수를 확보한다. */
+.gacha .transfer-sites + .transfer-notice { min-height: calc(5lh + 32px); }
+.gacha .transfer-sites + p { min-height: 3lh; }
+.gacha .transfer-tools { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
 .gacha .transfer-actions {
   display: flex;
   justify-content: flex-end;
@@ -170,6 +193,7 @@
   border-top: 1px solid var(--line);
 }
 .gacha .transfer-actions .primary:enabled { color: #211805; font-weight: 700; background: var(--gold); }
+.gacha .transfer-actions button { flex: none; white-space: normal; }
 .gacha .transfer-actions .primary:enabled:hover { background: #ffebc1; }
 .gacha select, .gacha .search, .gacha .reset, .gacha .pager button, .gacha .jump {
   background: #0f1621;
@@ -179,7 +203,7 @@
   color: var(--text);
   font-size: 14px;
 }
-.gacha .owner select { max-width: min(230px,65vw); margin-left: 6px; min-height: 36px; padding: 5px 10px; }
+.gacha .owner select { width: 100%; min-height: 36px; padding: 5px 10px; }
 .gacha .status:before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: 2px; }
 .gacha .status.live { color: #78debe; }
 .gacha .status.live:before { box-shadow: 0 0 10px #7be6bd90; }
@@ -228,9 +252,19 @@
   border-radius: 14px;
   background: linear-gradient(110deg,#182230,#101822ae);
 }
-.gacha .stat-main { display: grid; justify-items: start; gap: 5px; color: #c8d3e1; font-weight: 550; }
+.gacha .stat-main {
+  --value-size: clamp(23px,2.25vw,32px);
+  display: grid;
+  /* 배지나 환산 설명이 없는 배너도 제목·대표 수치·지표의 기준선을 공유한다. */
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: auto minmax(calc(1.15 * var(--value-size)),auto) minmax(24px,auto);
+  place-items: center start;
+  gap: 5px;
+  color: #c8d3e1;
+  font-weight: 550;
+}
 .gacha .stat-main strong {
-  font-size: clamp(23px,2.25vw,32px);
+  font-size: var(--value-size);
   letter-spacing: -.04em;
   color: var(--text);
   font-weight: 680;
@@ -263,7 +297,7 @@
 .gacha .luck-delta.negative { color: #ff8986; }
 .gacha .sectiontitle { flex-wrap: wrap; gap: 8px 20px; }
 .gacha h2 { font-size: clamp(21px,2vw,27px); }
-.gacha .card-heading { justify-content: flex-start; }
+.gacha .card-heading { justify-content: flex-start; min-height: 40px; }
 .gacha .pool-scope { color: var(--gold); font-size: 14px; font-weight: 600; }
 .gacha .card-heading .sub { margin-left: auto; }
 .gacha .card-nav { display: flex; gap: 6px; }
@@ -282,8 +316,12 @@
 .gacha .card-nav button:hover { background: #f8d79622; border-color: var(--gold); }
 .gacha .cards {
   position: relative;
-  display: flex;
-  gap: clamp(12px,1.4vw,20px);
+  /* 한 줄의 카드가 제목·건수와 날짜·최근 획득·스택의 높이를 함께 결정한다. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(29%,1fr);
+  grid-template-rows: repeat(4,auto);
+  column-gap: clamp(12px,1.4vw,20px);
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
@@ -305,12 +343,12 @@
 .gacha .c1 { --light: #ffd091; --base: #382622; --glow: #c37a3f; }
 .gacha .c2 { --light: #d1bbff; --base: #29233f; --glow: #8469cd; }
 .gacha .pool-card {
-  flex: 1 0 29%;
   scroll-snap-align: start;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-row: 1/-1;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: subgrid;
   align-items: start;
-  justify-content: space-between;
   position: relative;
   isolation: isolate;
   text-align: left;
@@ -355,18 +393,18 @@
 .gacha .card-name { display: grid; gap: 3px; }
 .gacha .cardGroup { color: #d3dce8; font-size: 13px; font-weight: 550; }
 .gacha .pool-card[data-in-group=true] .cardGroup { color: var(--gold); }
-.gacha .pool-card[data-in-group=true] .cardGroup:before { content: "◆"; margin-right: 5px; font-size: 10px; }
+.gacha .cardGroup:before { content: "◆"; margin-right: 5px; font-size: 10px; visibility: hidden; }
+.gacha .pool-card[data-in-group=true] .cardGroup:before { visibility: visible; }
 .gacha .cardTitle { font-size: clamp(16px,1.34vw,19px); font-weight: 680; color: var(--light); }
-.gacha .after { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; line-height: 1.2; margin: 9px 0; color: #f2f2ee; font-size: 14px; text-shadow: 0 1px 5px #000; }
+.gacha .after { display: flex; flex-direction: column; align-items: start; gap: 3px; line-height: 1.2; margin: 9px 0; color: #f2f2ee; font-size: 14px; text-shadow: 0 1px 5px #000; }
 @media (min-width:801px) {
-  .gacha .artwork ~ :is(.after,.card-name) { max-width: 62%; }
+  .gacha .card-name { max-width: 62%; }
   .gacha .pool-card:only-child { padding-inline: 4%; min-height: clamp(192px,17vw,236px); }
   .gacha .pool-card:only-child .vista { width: 36%; right: 8%; top: -5%; }
   .gacha .pool-card:only-child .artwork {
     max-width: 22rem;
     mask-image: linear-gradient(90deg,transparent,black 18% 82%,transparent);
   }
-  .gacha .pool-card:only-child .after { max-width: 54%; }
   .gacha .piece { width: 28%; }
 }
 .gacha .after strong { font-size: clamp(40px,3.6vw,54px); letter-spacing: -.035em; font-weight: 520; line-height: 1.1; }
@@ -382,6 +420,8 @@
 .gacha .bottom {
   display: grid;
   grid-template-columns: minmax(0,1fr) auto;
+  grid-template-rows: 1fr 4px auto;
+  align-self: stretch;
   width: 100%;
   margin-top: 13px;
   font-size: 13px;
@@ -390,6 +430,7 @@
   text-shadow: 0 1px 4px #000;
 }
 .gacha .interval, .gacha .stack, .gacha progress { grid-column: 1/-1; }
+.gacha .interval { grid-row: span 2; }
 .gacha .stack { display: flex; justify-content: space-between; column-gap: 8px; flex-wrap: wrap; align-items: baseline; }
 .gacha .stack b { font-size: 16px; color: var(--light); }
 .gacha progress {
@@ -446,11 +487,11 @@
 
 .gacha .milestones { padding: 20px 0 24px; }
 .gacha h3 { font-size: 16px; letter-spacing: -.03em; font-weight: 620; }
+.gacha .trail-heading { padding-block: 5px; }
 .gacha .trail-heading:has(+ .grid) {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding-block: 5px;
   background: var(--bg);
 }
 .gacha .view-switch {
@@ -521,9 +562,10 @@
 .gacha .stop[aria-pressed=true], .gacha .stop:hover { background: #ffffff08; }
 .gacha .stop[aria-pressed=true] .gem, .gacha .stop:hover .gem { color: #10151e; background: var(--light); }
 .gacha .stop .pull-count { margin: 2px 0 4px; }
-.gacha .stamp { display: flex; flex-direction: column; align-items: center; width: 100%; gap: 2px; }
+.gacha .stamp { display: flex; flex: 1; flex-direction: column; align-items: center; width: 100%; gap: 2px; }
+.gacha .trail:not(.grid) .stamp > span { min-height: 3em; }
 .gacha .stamp > span { max-width: 100%; overflow-wrap: anywhere; }
-.gacha .stamp time { font-size: 13px; color: #b4bfce; }
+.gacha .stamp time { margin-top: auto; font-size: 13px; color: #b4bfce; }
 .gacha .item-name { color: var(--text); font-weight: 620; }
 .gacha .item-name.character-win { color: #ffd364; font-weight: 750; }
 .gacha .copy {
@@ -540,12 +582,10 @@
 .gacha .trail.grid {
   display: grid;
   grid-template-columns: repeat(auto-fill,minmax(116px,1fr));
-  /* 상세가 선택 항목 직후에 있어도 나머지 칸을 같은 순서대로 채운다. */
-  grid-auto-flow: row dense;
   gap: 6px;
   overflow: visible;
 }
-.gacha .grid .stop { padding: 10px 4px 7px; background-color: #ffffff04; font-size: 14px; scroll-margin-top: 80px; }
+.gacha .grid .stop { padding: 10px 4px 7px; background-color: #ffffff04; font-size: 14px; scroll-margin-block: 80px 12px; }
 .gacha .grid .stop[aria-pressed=true] { background: #ffffff0b; box-shadow: inset 0 0 0 1px var(--pity-color); }
 .gacha .grid .stop:before { display: none; }
 .gacha .grid .stop .portrait { width: 46px; height: 46px; margin-bottom: 5px; }
@@ -553,9 +593,9 @@
 .gacha .grid .stop .pull-count { margin-bottom: 1px; }
 .gacha .grid .stamp { gap: 0; }
 .gacha .grid .stamp time { font-size: 12px; }
-.gacha .grid .detail { grid-column: 1/-1; margin: 0 0 5px; scroll-margin-block: 10px; }
 .gacha .detail { padding: 14px 18px; background: #252321; flex-wrap: wrap; border-radius: 10px; border: 1px solid #f0c28844; margin-top: 10px; }
 .gacha .detail .portrait { width: 64px; height: 64px; border-radius: 10px; }
+.gacha .detail:not(.floating):not(:has(.portrait))::before { content: ""; flex: 0 0 64px; }
 .gacha .detail [role=status] { flex: 1 1 12em; }
 .gacha .detail p { font-size: 14px; color: #d9d0c2; margin-top: 3px; }
 .gacha :is(.stack-badge,.outcome-badge) {
@@ -575,6 +615,80 @@
 .gacha .outcome-badge.guaranteed { color: #d8cbff; }
 .gacha .jump { color: #221b14; background: var(--gold); font-weight: 650; }
 .gacha .jump:hover { color: #0b0f17; background: #ffe9bb; }
+
+/* 그리드의 행 높이와 선택한 항목의 위치는 상세의 유무와 무관하다. */
+.gacha .detail.floating {
+  --art-width: clamp(60px,50vw - 100px,92px);
+  position: fixed;
+  z-index: 2;
+  left: 0;
+  top: 0;
+  width: min(352px,100% - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px 8px calc(var(--art-width) + 4px);
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 30px;
+  grid-template-rows: 1fr 1fr;
+  gap: 6px;
+  border-radius: 12px;
+  background: linear-gradient(110deg,#624632,#251f1b 38%,#171e28);
+  box-shadow: 0 6px 22px #02060bd9;
+}
+.gacha .detail.floating[hidden], .gacha:has(dialog[open]) .detail.floating { display: none; }
+.gacha .floating .vista {
+  inset: 0 auto 0 0;
+  width: calc(var(--art-width) + 22px);
+  height: 100%;
+  color: var(--gold);
+  mask-image: linear-gradient(90deg,black 52%,transparent 91%);
+}
+.gacha .floating .artwork::after { background: linear-gradient(0deg,#231c15aa,transparent 32%); }
+.gacha .floating .illustration img {
+  object-position: 50% 0;
+  mask-image: linear-gradient(180deg,transparent,black 12% 70%,transparent);
+}
+.gacha .floating [role=status] {
+  grid-area: 1/1/-1/2;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  align-content: center;
+  gap: 5px;
+  min-height: 98px;
+  line-height: 1.3;
+}
+.gacha .floating .item-name { font-size: 16px; }
+.gacha .floating .detail-hit { gap: 4px; }
+.gacha .floating .detail-meta { display: grid; gap: 1px; font-size: 12px; color: #ccc6bf; }
+.gacha .floating :is(.stack-badge,.outcome-badge) { min-height: 24px; font-size: 12px; padding: 2px 6px; }
+.gacha .floating :is(.jump,.detail-close) {
+  grid-column: 2;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+}
+.gacha .floating .jump { grid-row: 2; align-self: end; }
+.gacha .detail-close { grid-row: 1; align-self: start; }
+.gacha .detail-close:hover { background: #ffffff16; }
+@media (min-width:1440px) and (min-height:1250px) {
+  .gacha .journey { padding-top: 16px; }
+  .gacha .account-stats { margin-bottom: 18px; }
+  .gacha .cards { padding-block: 10px; }
+  .gacha .milestones { padding-top: 12px; }
+  .gacha .trail.grid { grid-template-columns: repeat(12,minmax(0,1fr)); padding-top: 8px; gap: 5px; }
+  .gacha .grid .stop { padding: 3px; font-size: 13px; line-height: 1.25; }
+  .gacha .grid .stop .portrait { width: 40px; height: 40px; margin-bottom: 2px; }
+  .gacha .grid .stop .gem { margin: 8px 0 10px; }
+  .gacha .grid .stop .pull-count { margin-block: 1px; }
+  .gacha .grid .stamp > span { min-height: 2lh; }
+  .gacha .grid .copy { padding: 0 3px; }
+}
 
 .gacha .history { padding: clamp(15px,1.9vw,26px); background: linear-gradient(118deg,#18212c,#121925 52%); border-radius: 16px; border: 1px solid var(--line); }
 .gacha .match { font-size: 17px; color: var(--gold); font-weight: 600; }
@@ -614,23 +728,32 @@
 .gacha .blank { margin: auto; padding: 28px 0; text-align: center; color: var(--muted); }
 .gacha .blank h2 { justify-content: center; color: var(--text); font-size: 18px; margin-bottom: 8px; }
 .gacha .pager { margin-top: 20px; justify-content: center; gap: 24px; }
+.gacha .pager [role=status] { min-width: 9ch; text-align: center; }
 .gacha .pager button:disabled { color: #7b8491; }
+.gacha :is(.period,.view-switch,.pager,.reset,.jump,.pick,.copy,.stack-badge,.outcome-badge,.counts span,.pity-key span) { white-space: nowrap; }
+.gacha :is(.view-switch,.period) button { flex: none; }
 
+@media (max-width:1240px) {
+  .gacha .bar { grid-template-columns: max-content minmax(0,1fr) 19em 17em; padding-block: 14px; column-gap: 10px; }
+  .gacha .games { gap: 12px; }
+  .gacha .owner { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: repeat(2,36px); }
+  .gacha .owner label { grid-column: 1/-1; }
+  .gacha .owner :is(.status,.trust-enable) { grid-column: 2; }
+}
 @media (max-width:1100px) {
   .gacha .stat-panels { grid-template-columns: minmax(0,1fr); }
   .gacha .stat-model { grid-column: auto; }
   .gacha .combined .stat-model { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .gacha .stat-model h4 { grid-column: 1/-1; }
-  .gacha .bar { padding: 14px 0; gap: 10px 18px; }
-  .gacha .owner { flex-direction: column; align-items: flex-end; gap: 3px; }
   .gacha .pool-card .vista { width: 49%; right: -2%; }
   .gacha .after { font-size: 13px; }
-  .gacha .pool-card { flex-basis: 43%; min-height: 180px; }
+  .gacha .cards { grid-auto-columns: minmax(43%,1fr); }
+  .gacha .pool-card { min-height: 180px; }
   .gacha :is(td,th) { padding: 12px 6px; }
 }
 @media (max-width:915px) {
-  .gacha .games { order: 3; width: 100%; justify-content: center; gap: 4%; flex-wrap: wrap; }
-  .gacha .bar { padding-bottom: 0; }
+  .gacha .bar { grid-template-columns: max-content minmax(0,1fr) 17em; padding-bottom: 0; }
+  .gacha .games { grid-column: 1/-1; grid-row: 2; gap: 4%; }
   .gacha .pool-card .vista { width: 44%; right: -5%; top: -15%; }
   .gacha .pool-card .artwork { top: -5%; }
   .gacha .cardTitle { font-size: 15px; }
@@ -638,12 +761,17 @@
   .gacha .pick { font-size: 12px; }
 }
 @media (max-width:740px) {
+  .gacha .bar { grid-template-columns: minmax(0,1fr) 17em; }
+  .gacha .record-actions { grid-column: 2; grid-row: 1; }
+  .gacha .owner { grid-column: 1/-1; grid-row: 2; }
+  .gacha .games { grid-row: 3; }
   .gacha .stat-model, .gacha .combined .stat-model { grid-template-columns: minmax(0,1fr); }
   .gacha .stat-panel { padding-block: 10px; border-radius: 11px; }
   .gacha .stat-main { gap: 3px; }
 }
 @media (max-width:800px) {
   .gacha .trail-heading .sub { display: none; }
+  .gacha .trail-heading h3 { flex: 1; min-width: 0; }
   .gacha .card-heading {
     display: grid;
     grid-template-columns: minmax(0,1fr) auto;
@@ -651,11 +779,9 @@
   }
   .gacha .card-heading .sub { margin-left: 0; grid-column: 1/-1; }
   .gacha .card-nav { grid-column: 2; grid-row: 1/3; }
-  .gacha .cards { gap: 10px; }
+  .gacha .cards { grid-auto-columns: minmax(78%,1fr); grid-template-rows: repeat(3,auto); column-gap: 10px; }
   .gacha .pool-card {
-    flex-basis: 78%;
     min-height: 105px;
-    display: grid;
     grid-template-columns: minmax(0,1fr) auto;
     gap: 2px 5px;
     padding: 14px 20px 14px 115px;
@@ -664,12 +790,12 @@
   .gacha .pool-card .vista { width: 112px; left: -4px; top: -5%; }
   .gacha .artwork { mask-image: linear-gradient(90deg,black 74%,transparent); }
   .gacha .artwork:after { display: none; }
-  .gacha .after { grid-column: 2; flex-direction: column; align-items: flex-end; margin: 0; }
+  .gacha .after { grid-column: 2; align-items: flex-end; margin: 0; }
   .gacha .recent { grid-column: 1/-1; font-size: 13px; margin-top: 5px; }
   .gacha .cardTitle { font-size: 17px; }
   .gacha .after strong { font-size: 32px; }
   .gacha .bottom { grid-column: 1/-1; gap: 4px; margin-top: 5px; }
-  .gacha .search-filters { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .gacha .search-filters { grid-template-columns: minmax(0,1fr) 7em; gap: 8px; }
   .gacha :is(.search,.reset) { grid-column: 1/-1; }
   .gacha .reset { justify-self: end; background: none; border: 0; padding: 3px; min-height: 30px; }
   .gacha .history :is(table,tbody) { display: block; }
@@ -687,19 +813,19 @@
   .gacha .grid .stop { font-size: 13px; }
   .gacha .grid .pity { padding-inline: 5px; }
   .gacha .wrap { width: calc(100% - 28px); }
-  .gacha .bar { padding-top: 13px; }
+  .gacha .bar { grid-template-columns: minmax(0,1fr) 15.5em; column-gap: 6px; padding-top: 13px; }
   .gacha h1 { font-size: 20px; }
   .gacha h1 svg { width: 30px; height: 30px; }
-  .gacha .owner { flex-direction: row; width: 100%; align-items: center; justify-content: space-between; }
-  .gacha .owner select { padding-inline: 5px; margin-left: 2px; font-size: 13px; }
-  .gacha .owner label, .gacha .status { font-size: 12px; }
-  .gacha .games { gap: 3%; justify-content: space-around; flex-wrap: wrap; }
-  .gacha .record-actions { order: 1; }
-  .gacha .owner { order: 2; }
+  .gacha .games { gap: 3%; justify-content: space-around; }
+  .gacha .record-actions { gap: 4px; }
+  .gacha .record-actions .transfer-target { font-size: 12px; gap: 3px; padding-inline: 5px; }
+  .gacha .trail-heading h3 > span { display: block; }
+  .gacha .trail-heading h3 > span > span { display: none; }
   .gacha .games button { font-size: clamp(12px,3.4vw,14px); gap: 4px; }
   .gacha .game-logo { height: 23px; }
   .gacha .cardGroup { font-size: 12px; }
-  .gacha .pool-card { flex-basis: 89%; padding: 12px 15px 12px 86px; min-height: 97px; }
+  .gacha .cards { grid-auto-columns: minmax(89%,1fr); }
+  .gacha .pool-card { padding: 12px 15px 12px 86px; min-height: 97px; }
   .gacha .pool-card .vista { width: 89px; }
   .gacha .illustration img { object-position: center; }
   .gacha .cardTitle { font-size: 15px; }
@@ -718,9 +844,27 @@
   .gacha .search-filters { margin-top: 12px; }
   .gacha .history select { font-size: 13px; padding-inline: 5px; }
   .gacha :is(.sub,small,.breakdown) { font-size: 12px; }
+  .gacha .transfer-tools { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .gacha .transfer-tools button:first-child { grid-column: 1/-1; }
+  .gacha .gacha-transfer button { padding-inline: 8px; }
+  .gacha .transfer-sites + .transfer-notice { min-height: calc(7lh + 32px); }
+  .gacha .transfer-sites + p { min-height: 4lh; }
+}
+@media (max-width:440px) {
+  /* 좁은 카드에서 최근 품목과 횟수가 두 줄이 되어도 이후 영역의 높이를 유지한다. */
+  .gacha .recent { min-height: 3.75em; align-content: center; }
+}
+@media (max-width:389px) {
+  .gacha .bar { grid-template-columns: minmax(0,1fr); }
+  .gacha .record-actions { grid-column: 1; grid-row: 2; }
+  .gacha .owner { grid-row: 3; }
+  .gacha .games { grid-row: 4; }
+  .gacha .search-filters { grid-template-columns: minmax(0,1fr); }
+  .gacha .pager { gap: 10px; }
+  .gacha .transfer-sites + .transfer-notice { min-height: calc(9lh + 32px); }
+  .gacha .transfer-notice + p { min-height: 4lh; }
 }
 @media (max-width:370px) {
-  .gacha .bar { column-gap: 6px; }
   .gacha .account-stats { font-size: 12px; }
   .gacha .stat-panel { padding-inline: 9px; }
   .gacha .luck-delta { padding-inline: 4px; }
@@ -728,7 +872,6 @@
   .gacha .pool-card .vista { width: 62px; }
   .gacha .cardTitle { font-size: 14px; }
   .gacha .after { font-size: 11px; }
-  .gacha .owner { flex-wrap: wrap; }
   .gacha .counts { gap: 6px; }
   .gacha .games { gap: 4px; }
   .gacha .games button { flex-direction: column; gap: 2px; padding-bottom: 5px; }

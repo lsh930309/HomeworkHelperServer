@@ -27,6 +27,7 @@ const { output } = await build({
         import { createElement } from 'react';
         import { renderToStaticMarkup } from 'react-dom/server';
         import Dashboard from './src/GachaDashboard';
+        export { Dashboard, renderToStaticMarkup };
         export { default as App } from './src/App';
         import { TransferDialog } from './src/GachaTransfer';
         export { ExiliumTransfer, ZzzTransfer, TransferDialog, postTransfer } from './src/GachaTransfer';
@@ -46,7 +47,8 @@ const { output } = await build({
 // 스택 트레이스에는 번들 전체 대신 짧은 파일명을 남긴다.
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
 const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory,
-  render, dialog, postTransfer, React, App, TransferDialog, ExiliumTransfer, ZzzTransfer } = await import(
+  render, dialog, postTransfer, React, App, Dashboard, renderToStaticMarkup,
+  TransferDialog, ExiliumTransfer, ZzzTransfer } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -1200,6 +1202,72 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
   assert.match(normal.replace(/<[^>]*>/g, ''), /스택 1 \/ 90.*S급까지 최대 89회/);
   assert.match(tied, /class="interval"[^>]*>[^<]*동시각 획득 순서 미확인/);
   assert.doesNotMatch(tied, /최대 \d+회/);
+});
+
+test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫으면 스크롤 없이 복귀한다', t => {
+  // 최신순. 직전 S급부터 센 뽑기 횟수는 엘렌 3회, 미야비 2회, 상시 에이전트 1회다.
+  const records = ['1191', '12001', '12001', '1091', '12001', '1211'].map((id, index) => pull(id, {
+    rank: id === '12001' ? '2' : '4', banner_type: '2', time: `2026-01-0${6 - index}T12:34:56Z`,
+  }));
+  records.push(pull('14145', { rank: '4', banner_type: '3', time: '2025-12-31T01:02:03Z' }));
+  const state = [];
+  let index = 0;
+  t.mock.method(React, 'useState', initial => {
+    const slot = index++;
+    if (!(slot in state)) state[slot] = initial;
+    return [state[slot], next => { state[slot] = next; }];
+  });
+  t.mock.method(React, 'useMemo', fn => fn());
+  t.mock.method(React, 'useEffect', () => {});
+  t.mock.method(React, 'useLayoutEffect', () => {});
+  t.mock.method(React, 'useRef', current => ({ current }));
+  const dashboard = Dashboard({ accounts: [account('zzz', records)], initialAccount: { game: 'zzz' } });
+  const journey = React.Children.toArray(dashboard.props.children).at(-1);
+  const journeyStart = index;
+  function view() {
+    index = journeyStart;
+    const labels = new Map();
+    function visit(node) {
+      if (!React.isValidElement(node)) return;
+      if (node.props['aria-label']) labels.set(node.props['aria-label'], node);
+      React.Children.forEach(node.props.children, visit);
+    }
+    visit(journey.type(journey.props));
+    const trail = labels.get('최고 등급 획득 내역');
+    return { labels, trail, stops: React.Children.toArray(trail.props.children) };
+  }
+  view().labels.get('획득 보기').props.children[1].props.onClick();
+  const initial = view();
+  const keys = initial.stops.map(stop => stop.key);
+  assert.equal(keys.length, 3);
+  for (const [selected, name, expected, day, pulls, result] of [
+    [0, '엘렌', itemArt('zzz', '1191', 'hero'), '06', 3, '반천'],
+    [1, '미야비', itemArt('zzz', '1091', 'hero'), '03', 2, '확천'],
+    [2, '리나', itemArt('zzz', '1211'), '01', 1, '픽뚫'],
+  ]) {
+    view().stops[selected].props.onClick();
+    const { labels, stops } = view();
+    const detail = renderToStaticMarkup(labels.get('선택한 획득 구간'));
+    assert.ok(expected && detail.includes(expected));
+    assert.equal(textIn(detail), `${name} ${pulls}회 · 비틱 ${result} 한정 캐릭터 배너 2026.01.${day} 12:34:56`);
+    assert.ok(labels.has('전체 기간에서 획득 위치 보기'));
+    assert.deepEqual(stops.map(stop => stop.key), keys);
+    assert.deepEqual(stops.map(stop => stop.props['aria-pressed']), keys.map((_, i) => selected === i));
+  }
+  view().labels.get('획득 보기').props.children[0].props.onClick();
+  const line = renderToStaticMarkup(view().labels.get('선택한 획득 구간'));
+  assert.match(textIn(line), /명함.*첫 저장 기록부터.*저장 1건.*S급 1건.*획득 위치 보기/);
+  view().labels.get('획득 보기').props.children[1].props.onClick();
+  const { labels, trail } = view();
+  const focus = t.mock.fn();
+  trail.ref.current = { querySelector: () => ({ focus }) };
+  labels.get('선택 해제').props.onClick();
+  assert.deepEqual(focus.mock.calls.map(call => call.arguments), [[{ preventScroll: true }]]);
+  assert.ok(!view().labels.has('선택한 획득 구간'));
+  view().labels.get('배너 유형').props.onChange({ target: { value: 'game:3' } });
+  view().stops[0].props.onClick();
+  const engine = renderToStaticMarkup(view().labels.get('선택한 획득 구간'));
+  assert.equal(textIn(engine), '꿈을 빚는 용광로의 노래 1회 · 비틱 반천 한정 무기 배너 2025.12.31 01:02:03');
 });
 
 test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배너명은 하단 내역에 남긴다', () => {
