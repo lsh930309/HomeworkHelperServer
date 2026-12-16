@@ -1,4 +1,4 @@
-"""공개 도감은 게임·품목별 파일로 등록하고, 대시보드는 로컬 파일만 읽는다."""
+"""공개 도감과 설치 리소스의 그림을 게임·품목별 파일로 등록하고, 대시보드는 로컬 파일만 읽는다."""
 
 import json
 import os
@@ -22,7 +22,7 @@ _ART_PROVIDERS = {
     "zzz": {"portrait": {"bundled", "hoyoverse", "enka"}, "ld": {"enka", "nanoka"}, "weapon": {"enka"}},
     "wuwa": {"portrait": {"bundled", "encore", "kuro"}, "ld": {"encore", "kuro"},
              "weapon": {"encore", "kuro", "wuthering-wiki"}},
-    "gfl2": {"portrait": {"haoplay", "tsuncloud"}, "ld": {"haoplay"}, "weapon": {"tsuncloud"}},
+    "gfl2": {"portrait": {"haoplay", "tsuncloud"}, "ld": {"haoplay"}, "weapon": {"tsuncloud", "gfl2-client"}},
 }
 
 
@@ -31,10 +31,10 @@ def _supported(game, item_id) -> bool:
             and re.fullmatch(r"[1-9][0-9]{0,19}", item_id) is not None)
 
 
-def _item_path(game: str, item_id: str) -> Path:
+def _item_path(game: str, item_id: str, *, catalog_dir=None) -> Path:
     if not _supported(game, item_id):
         raise ValueError("게임과 품목 ID를 확인하세요.")
-    return get_gacha_catalog_dir() / game / f"{item_id}.zip"
+    return (catalog_dir or get_gacha_catalog_dir()) / game / f"{item_id}.zip"
 
 
 def _metadata(item: dict, hero: bool) -> dict:
@@ -45,10 +45,12 @@ def _metadata(item: dict, hero: bool) -> dict:
     return {"name": name, "kind": kind, "rank": rank, "hero": hero}
 
 
-def _check_image(raw: bytes) -> str:
+def _check_image(raw: bytes, *, client_weapon=False) -> str:
     if not isinstance(raw, bytes) or not 0 < len(raw) <= _MAX_IMAGE_BYTES:
         raise ValueError
     with Image.open(BytesIO(raw), formats=("PNG", "WEBP")) as image:
+        if client_weapon and (image.format != "PNG" or image.size != (1024, 512)):
+            raise ValueError
         if image.width * image.height > 16_000_000 or image.is_animated:
             raise ValueError
         image.verify()
@@ -119,14 +121,16 @@ def _write_item(path: Path, game: str, item_id: str, metadata: dict, images: dic
     return _metadata(metadata, "hero" in images)
 
 
-def _before_refresh(path, game, item_id):
+def _before_refresh(path, game, item_id, *, archive_legacy=True):
     original = _file_identity(path)
     if original is None:
         return None, None
-    current = read_catalog_item(game, item_id, check_files=True, with_artwork=True)
-    if game == "gfl2" and current is None and read_catalog_item(game, item_id) is None:
+    root = path.parents[1]
+    current = read_catalog_item(game, item_id, check_files=True, with_artwork=True, catalog_dir=root)
+    if (archive_legacy and game == "gfl2" and current is None
+            and read_catalog_item(game, item_id, catalog_dir=root) is None):
         # 출처 불명의 구형 자료는 조회에서 이미 제외했다. 새 그림이 없어도 원본은 별도 보관한다.
-        backup = path.parents[1].with_name("gacha_catalog_legacy") / game / path.name
+        backup = root.with_name("gacha_catalog_legacy") / game / path.name
         backup.parent.mkdir(parents=True, exist_ok=True)
         if _file_identity(path) != original:
             raise LookupError
@@ -147,7 +151,7 @@ def _pixels(raw):
         return image.width * image.height
 
 
-def _check_replacement(game, item_id, current, metadata, images):
+def _check_replacement(game, item_id, current, metadata, images, *, catalog_dir=None):
     if not current:
         return
     if any(current[key] != metadata[key] for key in ("kind", "rank")):
@@ -156,7 +160,7 @@ def _check_replacement(game, item_id, current, metadata, images):
         # 소전2의 얼굴 전용 그림은 명부 카드보다 작아도 초상화로 우선한다.
         if game == "gfl2" and variant == "icon" and current["kind"] == "character":
             continue
-        prior = read_catalog_item(game, item_id, variant)
+        prior = read_catalog_item(game, item_id, variant, catalog_dir=catalog_dir)
         if prior and (variant not in images or _pixels(images[variant]) < _pixels(prior[0])):
             raise LookupError("기존 고해상도 그림을 유지합니다.")
 
@@ -174,10 +178,11 @@ def register_catalog_item(game: str, item_id: str, *, catalogs=None) -> dict:
     return saved
 
 
-def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, check_files=False, with_artwork=False):
+def read_catalog_item(game: str, item_id: str, variant: str | None = None, *,
+                      check_files=False, with_artwork=False, catalog_dir=None):
     """미등록·손상된 자료는 표시에서 제외한다. 목록 조회에서는 그림을 디코딩하지 않는다."""
     try:
-        path = _item_path(game, item_id)
+        path = _item_path(game, item_id, catalog_dir=catalog_dir)
         with ZipFile(path) as archive:
             names = archive.namelist()
             if sorted(names) not in (["icon", "item.json"], ["hero", "icon", "item.json"]):
@@ -190,8 +195,12 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, ch
             if item["game"] != game or item["item_id"] != item_id:
                 return None
             metadata = _metadata(item, "hero" in names)
+            client_weapon = False
             if game == "gfl2" or "artwork" in item:
                 artwork = _artwork(game, metadata, item["artwork"])
+                client_weapon = artwork["icon"]["provider"] == "gfl2-client"
+                if client_weapon and item.get("hero") is not False:
+                    return None
                 if with_artwork:
                     metadata["artwork"] = artwork
             if check_files and archive.testzip() is not None:
@@ -200,7 +209,7 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, ch
                 return metadata
             if variant in ("icon", "hero"):
                 raw = archive.read(variant)
-                return raw, _check_image(raw)
+                return raw, _check_image(raw, client_weapon=client_weapon)
     except (BadZipFile, KeyError, OSError, ValueError, TypeError, RuntimeError, SyntaxError,
             Image.DecompressionBombError):
         return None

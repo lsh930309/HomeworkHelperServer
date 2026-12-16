@@ -15,6 +15,7 @@
 | `tools/windows_media_probe.py` | 설치 전 미디어·음량·포커스 검수와 격리된 실제 사이드바 렌더링. 운영 DB는 표시 필드만 읽고 조작은 명시한 시나리오만 수행 |
 | `tools/ssh_host_testbench.py` | 설치 패키지 shadow copy의 격리 API 시험. 운영 설치·서비스·전원·게임 시험에 사용하지 않음 |
 | `tools/gacha_history_probe.py` | 명조·젠존제·스타레일의 로컬 백업 진단과 [가져오기](#가챠-백업-미리보기와-가져오기), [젠존제 StarDB 대조·제출 파일 생성·반영 확인](#젠존제-stardb-대조), [가챠 수집 대상 설정과 조회](#가챠-수집-대상-설정과-조회), [공개 도감 등록](#가챠-품목의-공개-도감-등록) |
+| `tools/gfl2_weapon_art.py` | [소녀전선2 무기 고화질 그림 등록](#소녀전선2-무기-고화질-그림-등록) 미리보기와 선택 적용 |
 | `tools/wuwa_resource_testbench.py` | 명조 글로벌 아시아 런처 인증을 호스트 안에서만 사용해 일반·초과 자원 필드를 1회 읽고 허용한 수치·상태만 출력 |
 | `tools/verify_remote_controller.py`, `tools/smoke_*.py` | 기존 원격 계약 자동 검증. 변경 범위에 필요한 검사만 선택 |
 | `tools/diagnose_button.py` | 명시적으로 요청된 Windows 입력 이벤트 조사. 일반 진단에서 자동 실행하지 않음 |
@@ -392,6 +393,37 @@ python tools/gacha_history_probe.py --game gfl2 --catalog-item 1066
 성공하면 한국어 이름(`name`), 종류(`kind`), 등급 코드(`rank`), 큰 그림 유무(`hero`)를 출력한다.
 대시보드를 새로고침하면 해당 품목의 과거 기록에도 반영된다. 종료 코드 2가 나오면
 호스트 연결과 공개 도감의 품목 ID를 확인하고 같은 명령으로 다시 등록할 수 있다.
+
+### 소녀전선2 무기 고화질 그림 등록
+
+한국판 설치 리소스에서 [도감의 무기 그림](../data-safety-policy.md#품목-이름과-그림)을 갱신한다.
+게임 실행, 호스트 API, 계정 연결은 필요 없다. `gfl2-client` 출처를 인식하지 못하는 구버전 호스트는
+새 그림을 표시하지 못하고 자동 보완 중에 기존 파일을 분리할 수 있다. 구버전을 쓰는 동안에는
+`--catalog-dir`로 지정한 도감 사본에서만 적용한다.
+
+도구를 실행하는 Python 가상환경에만 다음 두 패키지를 추가한다. 호스트 앱은 두 패키지를 사용하지 않는다.
+
+```bash
+python -m pip install UnityPy==1.25.2 lz4==4.4.5
+```
+
+아래 명령은 차례대로 현재 도감의 무기 전체를 미리 보고, 두 품목만 미리 보고, 두 품목을 저장한다.
+처음 등록하는 무기도 `--item-id`로 지정할 수 있다. 전체를 적용하려면 첫 명령에 `--apply`를 붙인다.
+
+```bash
+python tools/gfl2_weapon_art.py
+python tools/gfl2_weapon_art.py --item-id 10331 --item-id 10332
+python tools/gfl2_weapon_art.py --item-id 10331 --item-id 10332 --apply
+```
+
+- `--data-dir`로 `GF2_Exilium_Data` 폴더를 지정한다. 생략하면 마지막 실행 경로를 찾는다.
+  그 아래 `LocalCache/Data/Table`의 품목표와 `LocalCache/Data/AssetBundles_Windows` 바로 아래의
+  `.bundle` 파일을 사용한다. 현재 판독 대상은 한국판 Unity 2019.4.29f1 형식이다.
+- `--catalog-dir`은 `gfl2` 폴더를 담는 도감 루트다. 생략하면 앱 데이터의 `gacha_catalog`를 쓴다.
+- `적용 가능`은 미리보기 결과다. 저장한 품목은 다음 실행부터 `기존 유지`로 표시하며 다시 추출하지 않는다.
+  `보류`가 나오면 품목표와 그림이 일치하는지, 설치 데이터가 모두 내려받아졌는지, 도감이 바뀌었는지 확인한 뒤
+  해당 ID만 다시 실행한다. 다른 품목의 저장 결과는 유지된다.
+- 종료 코드 0은 정상 종료, 1은 보류 품목 있음, 2는 입력·경로·실행 환경 오류다.
 
 ### 가챠 수집 대상 설정과 조회
 

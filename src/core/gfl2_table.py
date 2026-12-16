@@ -181,14 +181,15 @@ def read_banners():
         return None
 
 
-def read_items():
+def read_items(data: Path | None = None):
     """{품목 ID: (한국어 이름, 'character'|'weapon', 등급 문자열, 아이콘 키 또는 None)}.
 
-    표가 없거나 형식이 다르면 None.
+    데이터 폴더를 생략하면 마지막 실행 경로를 쓴다. 표가 없거나 형식이 다르면 None.
     """
     global _cache
     try:
-        data = _data_dir()
+        if data is None:
+            data = _data_dir()
         if data is None:
             return None
         table = data / "LocalCache" / "Data" / "Table"
