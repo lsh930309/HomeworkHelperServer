@@ -473,8 +473,8 @@ HTTPS GET 요청을 보낸다. 외부 주소를 입력받거나 리디렉션을 
 | 명조 무기 | Encore.moe → [쿠로 공식 공략 사이트](https://wuwaguide.kurogames.com/ko/) → WuwaMetric-Data | 이름과 같은 순서 → [Wuthering Wiki](https://wuthering.wiki/weapon_21010016.html) | 해당 없음 |
 | 젠레스 존 제로 에이전트 | [Enka.Network](https://github.com/EnkaNetwork/API-docs/tree/master/store/zzz) | HoYoverse 공식 초상화 → Enka.Network | Enka.Network → [Nanoka](https://zzz.nanoka.cc/) |
 | 젠레스 존 제로 W-엔진 | Enka.Network | Enka.Network | 해당 없음 |
-| 소녀전선2 인형 | [EXILIUM](https://exilium.xyz/ko/doll) → [gf2kr](https://github.com/gf2kr/gf2kr.github.io) | EXILIUM → gf2kr → [공식 인형 명부](https://gf2.haoplay.com/kr/roleinfo/allroles.html) → 공식 인형 명부 + [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) 등급 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/dolls) |
-| 소녀전선2 장비 | [EXILIUM](https://exilium.xyz/ko/weapon) 필수 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/weapons) → [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) | 해당 없음 |
+| 소녀전선2 인형 | 설치된 한국판 클라이언트 표(아래) → [EXILIUM](https://exilium.xyz/ko/doll) → [gf2kr](https://github.com/gf2kr/gf2kr.github.io) | EXILIUM → gf2kr → [공식 인형 명부](https://gf2.haoplay.com/kr/roleinfo/allroles.html) → 공식 인형 명부 + [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) 등급 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/dolls) |
+| 소녀전선2 장비 | 설치된 한국판 클라이언트 표 → [EXILIUM](https://exilium.xyz/ko/weapon) 중 하나 필수 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/weapons) → [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) | 해당 없음 |
 
 명조 무기를 보완할 때는 쿠로 공식 목록의 첫 공명자에 관한 공략 중 한국어 제목이 있는 첫 번째 글만 확인한다.
 추천 무기의 게임 ID가 조회 대상과 일치할 때만 해당 공략의 이름·등급·아이콘을 사용한다.
@@ -483,9 +483,25 @@ WuwaMetric-Data는 Encore의 한국어 도감 데이터를 복제해 제공하�
 
 젠레스 존 제로의 공식 초상화는 게임 ID로 찾고 Nanoka의 큰 그림은 Enka.Network의 그림 번호로 찾는다.
 소녀전선2의 공식 명부는 그림의 게임 ID와 한국어 이름을 함께 확인한다. TsunCloud의 인형 반신상은
-gf2kr의 인형 식별자와 영문 이름으로 대조한다. 장비는 EXILIUM에 한국어 이름이 없으면 등록을 보류한다.
+gf2kr의 인형 식별자와 영문 이름으로 대조한다. 장비는 클라이언트 표와 EXILIUM 모두에 한국어 이름이 없으면 등록을 보류한다.
 EXILIUM과 gf2kr에 한국어 이름이 없는 최근 인형은 공식 명부 카드의 이름·그림과 Refitting Room의 등급(Elite 5성, Standard 4성)이
 모두 있을 때만 등록한다. Refitting Room 장비 아이콘은 글로벌(en)과 중국판(cn) 출시분을 모두 쓰되 미리보기는 제외한다.
+
+**소녀전선2 클라이언트 표**
+
+호스트에 한국판 소녀전선2가 설치되어 있으면 게임 클라이언트의 품목 표가 이름·종류·등급의 첫 출처다.
+`%USERPROFILE%\AppData\LocalLow\SunBorn\EXILIUM\Player.log`에서
+`[Subsystems] Discovering subsystems at path <데이터 폴더>/UnitySubsystems` 줄만 찾아 데이터 폴더를 정한다.
+이 로그에는 인증 정보가 있을 수 있으므로 다른 줄은 보존·기록·출력하지 않는다.
+`<데이터 폴더>/LocalCache/Data/Table/kr/ItemData.bytes`의 인형(종류 10)·장비(종류 20)와 등급(1~5),
+같은 폴더 `LangPackageTableKokrData.bytes`의 한국어 이름을 품목 ID로 연결한다. 게임 파일은 읽기만 하며
+두 파일의 수정 시각이 바뀔 때만 다시 해석한다. 같은 ID가 두 번 나오면 그 품목은 쓰지 않는다.
+로그·표가 없거나 잘렸거나 알려진 종류·등급 형식과 다르면 표 전체를 출처 없음으로 보고 위 공개 도감 순서를 그대로 쓴다.
+기존 등록 자료는 바뀌지 않는다.
+
+표에서 이름·종류·등급을 얻은 품목은 공개 도감에서 그림만 받는다. 같은 게임 ID의 그림이면 공개 도감의 표기가
+달라도 쓰지만, 종류나 등급이 표와 다르면 그 출처는 건너뛴다. 이미 등록한 캐릭터의 큰 그림을 보완할 때는
+표가 아니라 등록된 이름·종류·등급을 기준으로 한다.
 
 검사를 마친 자료는 호스트 앱 데이터의 `gacha_catalog/{game}/{item_id}.zip`에 저장한다.
 직접 재등록하면 품목 전체를 한 번에 교체한다. 조회나 검사가 실패하거나 새 자료에 기존 큰 그림이

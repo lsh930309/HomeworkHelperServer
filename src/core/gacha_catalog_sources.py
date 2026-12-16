@@ -212,6 +212,10 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
     if catalogs is None:
         catalogs = {}
     identity = (existing["name"], existing["kind"], existing["rank"]) if existing else None
+    # 소녀전선2 클라이언트 표가 있으면 이름·종류·등급을 정하고, 공개 도감에서는 같은 종류·등급의 그림만 받는다.
+    client = identity is None and game == "gfl2" and gacha_gfl2_sources.client_item(item_id, catalogs)
+    if client:
+        identity = client
     icon = hero = None
     for lookup, prefixes, weapon_icon in sources:
         # 무기 그림 전용 자료는 이름과 분류·등급을 먼저 확인한 경우에만 조회한다.
@@ -220,13 +224,15 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
                 continue
         elif lookup is gacha_wuwa_sources.kuro_weapon and identity and identity[1] != "weapon":
             continue  # 공명자의 큰 그림을 보완할 때에는 무기 공략을 조회하지 않는다.
-        elif game == "gfl2" and identity and identity[1] == "weapon":
+        elif game == "gfl2" and identity and identity[1] == "weapon" and lookup is not _gfl2:
             continue  # 소녀전선2의 나머지 보조 도감은 인형만 제공한다.
         try:
             candidate = lookup(item_id, catalogs)
             if candidate is None:
                 continue
             name, kind, rank, icons, heroes = candidate
+            if client:
+                name = None  # 공개 도감의 번역 차이로 같은 게임 ID의 그림을 버리지 않는다.
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             continue
         if kind not in ("character", "weapon") or str(rank) not in ("1", "2", "3", "4", "5"):

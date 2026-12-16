@@ -566,6 +566,44 @@ def test_gfl2_weapon_icon_accepts_cn_release_and_keeps_rank_check(dashboard, cat
     assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10803")).status_code == 502
 
 
+def test_gfl2_client_table_names_items_and_public_sources_supply_only_art(
+    dashboard, catalog_pages, catalog_dir, monkeypatch,
+):
+    from src.core import gfl2_table
+
+    monkeypatch.setattr(gfl2_table, "read_items", lambda: {
+        "1080": ("아스테리아", "character", "5"), "10803": ("참회의 나침반", "weapon", "5"),
+        "1066": ("보이마스티나", "character", "4"),
+    })
+    room = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main"
+    official = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
+    role = "https://res.17996cdn.net/gf2/kr/images/home/roles/allroles-roles-1080.png"
+    path = "/game-assets/weapons/compass-of-repentance.webp"
+    weapon = dict(gunWeaponDataId=10803, rarity="Elite", preview=False, regionTag="cn",
+                  name="Compass of Repentance", imageUrl=path)
+    card = (f'<a href="?role=60"><img src="{role}">'
+            '<div class="allroles-roles-name-name-div nowrap">아스테리아(공식)<div></div></div></a>')
+    pages = {
+        room + "/data/weapons.json": reply(json.dumps({"weapons": [weapon]}).encode()),
+        room + "/web/public" + path: reply(png("gold")),
+        official: reply(card.encode()),
+        room + "/data/dolls.json": reply(json.dumps({"dolls": [
+            dict(gunDataId=1080, rarity="Elite", preview=False)]}).encode()),
+        role: reply(png("pink")),
+    }
+    replace_responses(monkeypatch, pages)
+    # EXILIUM에 한국어 이름이 없는 장비도 표의 이름·등급과 기존 장비 그림 출처로 등록한다.
+    catalog_pages["/ko/weapon"]["weaponsData"].append(dict(id=10803, name="1", rarity=5))
+    assert register(dashboard, "gfl2", "10803") == dict(name="참회의 나침반", rank="5", kind="weapon", hero=False)
+    assert dashboard.get(f"{ART}/gfl2/10803/icon").content == png("gold")
+    # 공개 출처의 표기가 달라도 같은 게임 ID의 그림은 쓰고 이름은 표를 따른다.
+    assert register(dashboard, "gfl2", "1080") == dict(name="아스테리아", rank="5", kind="character", hero=False)
+    assert dashboard.get(f"{ART}/gfl2/1080/icon").content == png("pink")
+    # 표와 등급이 다른 공개 자료의 그림은 쓰지 않는다.
+    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1066")).status_code == 502
+    assert not (catalog_dir / "gfl2" / "1066.zip").exists()
+
+
 def test_gfl2_weapon_uses_only_matching_art_with_korean_translation(dashboard, catalog_pages, monkeypatch):
     wiki = "https://wiki.gfl.tsuncloud.com/weapons"
     icon = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/weapon/Weapon_BpSMGssr001_5_256.png"

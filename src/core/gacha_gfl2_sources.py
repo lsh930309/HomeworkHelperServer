@@ -4,6 +4,8 @@ import json
 import re
 from html import unescape
 
+from src.core import gfl2_table
+
 
 _KOREAN = "https://raw.githubusercontent.com/gf2kr/gf2kr.github.io/main/assets/js/data.js"
 _OFFICIAL = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
@@ -19,6 +21,13 @@ _WIKI = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/"
 _WEAPON_ICON = f"{_ROOM}/web/public/game-assets/weapons/"
 IMAGE_PREFIXES = (_DOLL_ICON, _ROLE, _WIKI + "portrait/", _WIKI + "weapon/", _WEAPON_ICON)
 _RANKS = {"Elite": 5, "Standard": 4, "Retired": 3}
+
+
+def client_item(item_id, catalogs):
+    """설치된 한국판 클라이언트 표의 (이름, 종류, 등급). 한 보완 회차에서 표를 한 번만 확인한다."""
+    if "gfl2-client" not in catalogs:
+        catalogs["gfl2-client"] = gfl2_table.read_items()
+    return (catalogs["gfl2-client"] or {}).get(item_id)
 
 
 def allows_metadata(url):

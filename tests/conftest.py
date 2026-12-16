@@ -25,6 +25,15 @@ def block_wuwa_game_logs(monkeypatch):
     monkeypatch.setattr(wuwa_log, "_read_from", blocked)
 
 
+@pytest.fixture(autouse=True)
+def no_gfl2_client_table(monkeypatch):
+    """설치된 소녀전선2의 Player.log와 품목 표를 읽지 않는다. 표가 필요한 검사는 폴더를 다시 주입한다."""
+    from src.core import gfl2_table
+
+    monkeypatch.setattr(gfl2_table, "_data_dir", lambda: None)
+    monkeypatch.setattr(gfl2_table, "_cache", None)
+
+
 @pytest.fixture
 def resource_test_isolation(monkeypatch, tmp_path):
     """명시적으로 선택한 자원 검사 모듈만 사용하는 격리 경계다.
