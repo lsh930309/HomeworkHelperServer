@@ -222,8 +222,9 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
             {accounts.map((a, i) => a.game === activeGame &&
               <option key={i} value={i}>{a.server} · {a.uid_masked}</option>)}
           </select></label>
-          {account && <span className={activeGame !== 'gfl2' && account.collection_enabled ? 'status live' : 'status'}>
-            {activeGame === 'hsr' || activeGame === 'gfl2' ? '백업 보관' : account.collection_enabled ? '자동 수집 켜짐' : '자동 수집 꺼짐'}
+          {account && <span className={account.collection_enabled ? 'status live' : 'status'}>
+            {activeGame === 'hsr' ? '백업 보관' : !account.collection_enabled ? '자동 수집 꺼짐'
+              : activeGame === 'gfl2' ? '자동 수집 허용' : '자동 수집 켜짐'}
           </span>}
         </div>
         <div className="record-actions">
@@ -237,8 +238,8 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
     </header>
     {account ? <Journey key={accountIndex + ':' + account.records.length} account={account}/> : <div className="wrap blank" role="status">
       <h2>아직 소녀전선2 발주 기록이 없습니다.</h2>
-      <p>오른쪽 위의 ↓ 버튼을 누르면 EXILIUM에서 발주 기록을 가져옵니다.</p>
-      <p>처음 연결할 때는 안내에 따라 Windows 호스트의 Firefox에서 로그인하고 기존 기록을 동기화하세요.</p>
+      <p>호스트에 수집 대상을 등록하면 이곳에서 계정을 선택할 수 있습니다.</p>
+      <p>EXILIUM에 저장한 발주 기록이 있다면 오른쪽 위의 ↓ 버튼으로 가져올 수 있습니다.</p>
     </div>}
   </main>;
 }
@@ -416,6 +417,7 @@ function Journey({ account }: { account: GachaAccount }) {
 
   if (!rows.length) return <div className="wrap blank" role="status">
     <h2>아직 저장된 기록이 없습니다.</h2>
+    {account.game === 'gfl2' && account.collection_enabled && <p>이 계정은 소녀전선2 발주 기록 수집 대상으로 등록되어 있습니다.</p>}
     <p>선택한 계정의 첫 기록이 저장되면 새로고침으로 확인할 수 있습니다.</p>
   </div>;
 

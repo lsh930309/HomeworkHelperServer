@@ -11,6 +11,7 @@ from src.core.star_rail_station import decompress_srs
 
 
 MAX_BACKUP_BYTES = 16 * 1024 * 1024
+GFL2_PULL_FIELDS = frozenset({"poolType", "poolId", "itemId", "name", "rarity", "time", "raw_order"})
 
 
 # rng.moe 배너 번호에서 젠존제 채널 번호로 변환한다. 102·103은 StarDB의 복각 확장이다.
@@ -335,6 +336,58 @@ def _rng_records(store: dict) -> list[dict]:
     return records
 
 
+def _gfl2_records(data: dict, server: str, uid: str) -> list[dict]:
+    """발주 유형별 응답 순서를 복구하고 같은 시각 안에서만 획득 순번을 매긴다."""
+    if data.keys() != {"server", "uid", "pulls"} or data["server"] != server or data["uid"] != uid:
+        raise ValueError("소녀전선2 발주 계정과 서버를 확인하세요.")
+    fields = GFL2_PULL_FIELDS - {"poolId"}
+    pools: dict[int, dict[int, dict]] = {}
+    for row in _objects(data["pulls"]):
+        if row.keys() - {"poolId"} != fields:
+            raise ValueError("소녀전선2 발주 항목을 확인하세요.")
+        category, order = row["poolType"], row["raw_order"]
+        if type(category) is not int or category < 1 or type(order) is not int or order < 0:
+            raise ValueError("발주 유형과 응답 순번을 확인하세요.")
+        pool = pools.setdefault(category, {})
+        if order in pool:
+            raise ValueError("발주 응답 순번이 중복되었습니다.")
+        item_id = _digits(_text(row["itemId"]))
+        pool_id = _digits(row.get("poolId"), optional=True)
+        if not item_id.strip("0") or (pool_id is not None and not pool_id.strip("0")):
+            raise ValueError("발주 품목과 회차 번호를 확인하세요.")
+        rank = row["rarity"]
+        if rank is not None and (type(rank) is not int or rank not in (3, 4, 5)):
+            raise ValueError("발주 품목 등급을 확인하세요.")
+        stamp = _text(row["time"])
+        if _offset_minutes(stamp, None) is None:
+            raise ValueError("발주 시각에는 시간대가 필요합니다.")
+        pool[order] = {
+            "banner_type": str(category), "banner_id": pool_id, "record_id": None,
+            "item_id": item_id, "name": _text(row["name"]) if row["name"] is not None else None,
+            "rank": str(rank) if rank is not None else None, "count": None,
+            "time": gacha_instant({"time": stamp}), "offset_minutes": 0,
+        }
+
+    records = []
+    for pool in pools.values():
+        if len(pool) != max(pool) + 1:
+            raise ValueError("발주 응답 순번이 누락되었습니다.")
+        orders = range(len(pool))
+        # 동일 시각만 있는 응답은 최신순으로 약속한다. DB 안에서는 과거순을 유지한다.
+        if pool[0]["time"] >= pool[len(pool) - 1]["time"]:
+            orders = orders[::-1]
+        previous, group = None, 0
+        for order in orders:
+            record = pool[order]
+            if previous is not None and record["time"] < previous:
+                raise ValueError("발주 시각과 응답 순번이 맞지 않습니다.")
+            group = group + 1 if record["time"] == previous else 1
+            record.update(group=group, is_sorted=True)
+            records.append(record)
+            previous = record["time"]
+    return sorted(records, key=lambda record: record["time"])
+
+
 def check_history_owner(*, game: str, server: str, uid: str) -> None:
     _text(server)
     _text(uid)
@@ -342,16 +395,18 @@ def check_history_owner(*, game: str, server: str, uid: str) -> None:
         raise ValueError("지원하지 않는 게임입니다.")
 
 
-def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
+def read_history(data: dict, *, game: str, server: str, uid: str, collecting: bool = False) -> dict:
     """입력 전체가 선택과 일치할 때만 반환한다. 서버가 생략되면 검증 여부를 구분한다."""
     check_history_owner(game=game, server=server, uid=uid)
     if not isinstance(data, dict) or data.get("game", game) != game:
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
     if game == "gfl2":
-        _check_owner(data, server, uid)
+        if not collecting:
+            _check_owner(data, server, uid)
         return {
-            "format": "exilium", "game": game, "server": server, "uid": uid,
-            "lang": None, "server_verified": True, "records": exilium_records(data, server, uid),
+            "format": "gfl2" if collecting else "exilium", "game": game, "server": server, "uid": uid,
+            "lang": None, "server_verified": True,
+            "records": _gfl2_records(data, server, uid) if collecting else exilium_records(data, server, uid),
         }
     if "data" in data:
         if game != "zzz":

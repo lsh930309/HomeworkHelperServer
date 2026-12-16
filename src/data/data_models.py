@@ -1,5 +1,6 @@
 # data_models.py
 import datetime
+import ntpath
 import time
 import uuid # 프로세스 ID 생성을 위해 추가
 from typing import List, Optional, Dict, Any, Tuple
@@ -12,7 +13,16 @@ SIDEBAR_MODE_GAME = "game"
 SIDEBAR_MODE_DISABLED = "disabled"
 SIDEBAR_MODE_VALUES = {SIDEBAR_MODE_ALWAYS, SIDEBAR_MODE_GAME, SIDEBAR_MODE_DISABLED}
 DEFAULT_MEDIA_AUTO_BGM = False
-GACHA_HISTORY_PRESETS = {"zzz": "zenless_zone_zero", "wuwa": "wuwa"}
+GACHA_HISTORY_PRESETS = {"zzz": "zenless_zone_zero", "wuwa": "wuwa", "gfl2": "gfl2"}
+
+
+def gacha_history_preset(process) -> str | None:
+    """프리셋 없는 소전2 등록은 런처가 아닌 감시 실행 파일의 전체 이름으로 확인한다."""
+    if process.user_preset_id:
+        return process.user_preset_id
+    if ntpath.basename(process.monitoring_path or "").casefold() == "gf2_exilium.exe":
+        return GACHA_HISTORY_PRESETS["gfl2"]
+    return None
 
 
 def normalize_sidebar_mode(value: object, sidebar_enabled: bool = True) -> str:

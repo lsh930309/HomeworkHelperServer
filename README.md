@@ -34,7 +34,7 @@ flowchart LR
 | 💾 [호스트 설정과 가챠 기록을 따로 백업·복구](docs/data-safety-policy.md#db-복원) | Windows의 Beholder 데이터 보호 안내 → 백업으로 복구 |
 | 📚 명조·젠존제·스타레일 가챠 백업 미리보기와 가져오기 · [젠존제 StarDB와 rng.moe 백업 합치기](docs/data-safety-policy.md#백업-파일-가져오기) | [호스트 소스의 명령줄 도구](docs/guides/operations-guide.md#가챠-백업-미리보기와-가져오기) |
 | 🗃️ 호스트 기록으로 [WuWa Tracker 뽑기 복원 파일](docs/guides/operations-guide.md#명조-wuwa-tracker-뽑기-복원-파일-생성) · [rng.moe 전체 복원 파일](docs/guides/operations-guide.md#젠존제-rngmoe-전체-복원-파일-생성) · [StarDB 제출 파일 생성과 반영 확인](docs/guides/operations-guide.md#젠존제-stardb-대조) | 호스트 소스의 명령줄 도구 |
-| 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 화면을 열면 자동 조회 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) |
+| 🎫 젠존제 HoYoLAB 자동 갱신 · 명조 실행 중 기록 화면을 열면 자동 조회 · 소녀전선2 발주 수집 대상 지정 및 결과 저장 | [호스트에서 가챠 수집 대상 설정](docs/guides/operations-guide.md#가챠-수집-대상-설정과-조회) · 소녀전선2는 게임사 조회 기능이 별도로 필요 |
 | 🖼️ 명조·젠존제·소녀전선2의 새 품목 이름과 그림 자동 보완 · [명조와 젠존제의 공개 일정으로 픽업 대상 확인](docs/data-safety-policy.md#공개-배너-일정과-픽업-판정) | [가챠 기록의 한국어 이름과 그림](docs/data-safety-policy.md#품목-이름과-그림) |
 | 🗂️ 배너별 기록·스택·픽업 보장 확인 · 선택한 배너의 평균 스택·반천 성공률과 기대값 비교 · 원화 환산 · 품목 검색 · 자동 수집 상태 확인 | [호스트 통계 대시보드 → 가챠 기록](docs/data-safety-policy.md#대시보드의-가챠-기록-조회) |
 | ↕️ [젠존제 신호 기록](docs/data-safety-policy.md#젠존제-사이트-동기화)을 rng.moe(기본) 또는 StarDB에 반영(↑)하거나 호스트에 저장(↓) | 가챠 기록 → 기존 젠존제 계정 선택 → [사이트 이름 확인](docs/guides/operations-guide.md#젠존제-사이트-선택과-처음-연결) 후 원하는 화살표 한 번 |

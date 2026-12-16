@@ -43,7 +43,7 @@ from src.api.client import (
     BeholderIncidentRequired,
     DatabaseFaultedResponse,
 )
-from src.data.data_models import GACHA_HISTORY_PRESETS, ManagedProcess, GlobalSettings, WebShortcut
+from src.data.data_models import GACHA_HISTORY_PRESETS, gacha_history_preset, ManagedProcess, GlobalSettings, WebShortcut
 from src.utils.process import get_qicon_for_file
 from src.utils.windows import (
     apply_windows_title_bar_color,
@@ -67,7 +67,7 @@ from src.core.process_progress import calculate_process_progress
 from src.core.resource_observation import resource_target
 from src.core.resource_reconcile import ResourceReconcileCoordinator
 from src.core.daily_checkin_coordinator import DailyCheckInCoordinator
-from src.core.gacha_collection import collect_gacha_history, request_history
+from src.core.gacha_collection import Gfl2HistoryReader, collect_gacha_history, request_history
 from src.core.wuwa_log import WuwaLogTail
 from src.core.process_monitor import (
     ProcessLifecycleEvent,
@@ -171,7 +171,8 @@ class MainWindow(QMainWindow):
     _TABLE_LAUNCH_BUTTON_HEIGHT = 32
     _QWIDGETSIZE_MAX = 16_777_215
 
-    def __init__(self, data_manager: ApiClient, instance_manager: Optional[SingleInstanceApplication] = None):
+    def __init__(self, data_manager: ApiClient, instance_manager: Optional[SingleInstanceApplication] = None,
+                 *, read_gfl2_history: Gfl2HistoryReader | None = None):
         super().__init__()
         MainWindow.INSTANCE = self
         self._pending_bottom_right_placement = False
@@ -203,6 +204,7 @@ class MainWindow(QMainWindow):
         self._lifecycle_shutdown_event = threading.Event()
         # 게임별 수집 일정. 한 게임의 일정 교체가 다른 게임의 진행 중 작업을 폐기하지 않게 나눈다.
         self._gacha_schedules: dict[str, tuple] = {}
+        self._read_gfl2_history = read_gfl2_history
         # 명조 로그의 실행별 읽은 위치. 메인 창이 하나만 소유한다.
         self._wuwa_log_tail = WuwaLogTail()
         self._lifecycle_session_lock = threading.Lock()
@@ -892,7 +894,8 @@ class MainWindow(QMainWindow):
     def _send_runtime_heartbeat(self):
         if self._timer_registry.is_enabled("heartbeat"):
             self._submit_telemetry("runtime_heartbeat", self._collect_runtime_heartbeat, False)
-            if any(p.user_preset_id in GACHA_HISTORY_PRESETS.values() for p in self.data_manager.managed_processes):
+            if any(gacha_history_preset(p) in GACHA_HISTORY_PRESETS.values()
+                   for p in self.data_manager.managed_processes):
                 self._submit_telemetry("gacha_targets", request_history, "/api/gacha-history/targets")
             else:
                 self._gacha_schedules.clear()
@@ -900,7 +903,7 @@ class MainWindow(QMainWindow):
     def _maybe_collect_gacha_history(self) -> None:
         """호스트가 수집 허용을 다시 확인한 heartbeat마다 게임별 일정을 따로 판단한다.
 
-        젠존제는 기동·대상 변경 직후와 30분마다, 명조는 이전 작업이 끝났으면 매번 로그를 확인한다.
+        젠존제는 기동·대상 변경 직후와 30분마다, 실행 기반 게임은 이전 작업이 끝났을 때만 확인한다.
         """
         if self._shutting_down or self._beholder_restore_runtime_suspended:
             return
@@ -909,16 +912,17 @@ class MainWindow(QMainWindow):
 
         def registered_paths(preset: str) -> dict:
             return {p.id: (p.monitoring_path, p.launch_path)
-                    for p in manager.managed_processes if p.user_preset_id == preset}
+                    for p in manager.managed_processes if gacha_history_preset(p) == preset}
 
+        reader = getattr(self, "_read_gfl2_history", None)
         for game, preset in GACHA_HISTORY_PRESETS.items():
             target = manager.global_settings.gacha_history_targets.get(game) or {}
             registered = registered_paths(preset)
             server, uid = target.get("server"), target.get("uid")
-            if not registered or not server or not uid:
+            if not registered or not server or not uid or (game == "gfl2" and reader is None):
                 schedules.pop(game, None)
                 continue
-            # 젠존제는 실행 없이 첫 등록 프로세스로 조회한다. 명조는 등록 전체(ID·경로)를 일정에 묶고
+            # 젠존제는 실행 없이 첫 등록 프로세스로 조회한다. 나머지는 등록 전체(ID·경로)를 일정에 묶고
             # 그중 실제로 실행 중인 프로세스를 수집 작업이 고른다.
             identity = next(iter(registered)) if game == "zzz" else registered
             owner = (identity, server, uid)
@@ -930,7 +934,7 @@ class MainWindow(QMainWindow):
             elif "gacha_" + game in (
                 (work := self._work_coordinator.snapshot()).running_telemetry + work.pending_telemetry
             ):
-                # 명조: 진행 중 작업이 있으면 새로 제출하지 않는다. 대상이 바뀌었으면 일정만 교체해 폐기한다.
+                # 진행 중 작업이 있으면 새로 제출하지 않는다. 대상이 바뀌었으면 일정만 교체해 폐기한다.
                 if previous and previous[:3] != owner:
                     schedules[game] = (*owner, now)
                 continue
@@ -945,13 +949,17 @@ class MainWindow(QMainWindow):
                     not self._lifecycle_shutdown_event.is_set()
                     and not self._shutting_down and not self._beholder_restore_runtime_suspended
                     and self._gacha_schedules.get(game) is schedule
+                    and (game != "gfl2" or self._read_gfl2_history is reader)
                     and manager.global_settings.gacha_history_targets.get(game) == {"server": server, "uid": uid}
                     and (identity in registered if game == "zzz" else registered == identity)
                 )
 
-            extra = {"process_id": identity} if game == "zzz" else {
-                "log_tail": self._wuwa_log_tail, "game_paths": identity,
-            }
+            if game == "zzz":
+                extra = {"process_id": identity}
+            elif game == "gfl2":
+                extra = {"read_gfl2_history": reader, "game_paths": identity}
+            else:
+                extra = {"log_tail": self._wuwa_log_tail, "game_paths": identity}
             if self._submit_telemetry(
                 "gacha_" + game, collect_gacha_history,
                 game=game, server=server, uid=uid, is_current=is_current, **extra,

@@ -166,7 +166,10 @@ def prepare_exilium(history: dict, data: dict) -> tuple[dict, dict | None]:
                     reasons.add("conflict")
                 else:
                     matched += len(batch)
-            elif instant < last:
+            # 직접 수집한 묶음 순번으로는 사이트의 누적 번호·스택·보장 여부를 대신할 수 없다.
+            elif instant < last or any(
+                record.get(field) is None for record in batch for field in ("banner_id", "rank", *_DERIVED)
+            ):
                 reasons.add("exilium_order")
             else:
                 additions.extend(_pull(record, server, uid) for record in batch)

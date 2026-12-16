@@ -6,7 +6,9 @@ from src.core.gacha_history import check_history_owner, gacha_instant, is_zzz_ti
 from src.data import models
 from src.data import schemas
 from src.data import beholder
-from src.data.data_models import GACHA_HISTORY_PRESETS, normalize_sidebar_mode, SIDEBAR_MODE_DISABLED, SIDEBAR_MODE_VALUES
+from src.data.data_models import (
+    GACHA_HISTORY_PRESETS, gacha_history_preset, normalize_sidebar_mode, SIDEBAR_MODE_DISABLED, SIDEBAR_MODE_VALUES,
+)
 from src.utils.app_paths import validate_capture_output_path
 from src.utils.resource_tracking import (
     STAMINA_RECOVERY_SECONDS_PER_UNIT,
@@ -748,14 +750,16 @@ def get_active_gacha_target(db: Session, game: str) -> dict:
     if not target:
         return {}
     session = models.ProcessSession
-    active = db.query(session.id, session.process_id, session.lease_token).join(
+    monitored = db.query(
+        session.id, session.process_id, session.lease_token, models.Process.user_preset_id, models.Process.monitoring_path,
+    ).join(
         models.Process, models.Process.id == session.process_id,
     ).filter(
-        models.Process.user_preset_id == GACHA_HISTORY_PRESETS[game],
         session.end_timestamp.is_(None),
         session.session_status == "open",
         session.session_owner == "process_monitor",
-    ).limit(2).all()
+    )
+    active = [row for row in monitored if gacha_history_preset(row) == GACHA_HISTORY_PRESETS[game]]
     if len(active) != 1 or not active[0].lease_token:
         return {}
     row = active[0]
@@ -800,7 +804,9 @@ def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bo
         if len(batch) == 10 and by_group.keys() == set(range(1, 11)):
             return [by_group[i] for i in range(10, 0, -1)], True
     elif game == "gfl2":
-        # EXILIUM 배열은 과거부터 시작한다. 개별 순번이 확인된 묶음만 순서를 표시한다.
+        # 직접 수집의 묶음 내 순번과 EXILIUM의 누적 발주 번호는 모두 과거순이다.
+        if all(row.get("is_sorted") and row.get("group") == i for i, row in enumerate(batch, 1)):
+            return batch[::-1], True
         first = batch[0].get("pull_number")
         if first and all(row.get("pull_number") == first + i for i, row in enumerate(batch)):
             return batch[::-1], True
@@ -904,7 +910,7 @@ def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
 
 def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, mode: str, site: str | None = None):
     """직접 저장과 백업 미리보기 모두 같은 소유자·묶음 단위로 판정한다."""
-    parsed = read_history(data, **owner)
+    parsed = read_history(data, **owner, collecting=mode == "collect")
     if type(confirm_server) is not bool:
         raise ValueError("서버 확인 값이 올바르지 않습니다.")
 

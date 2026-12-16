@@ -75,7 +75,7 @@ function TransferButtons({ account, start, busy = false, site = 'rngmoe' }: {
         : site === 'rngmoe' ? '전용 Firefox의 rng.moe 전체 백업 복원하기 · 연결된 Google Drive에 영향을 줄 수 있어요'
           : 'StarDB에 기록 제출하기 · 계정 ID와 기록이 공개될 수 있어요';
       return <button className="transfer-open" key={direction} title={label} aria-label={label}
-        disabled={busy || (direction === 'export' && !account)}
+        disabled={busy || (direction === 'export' && game === 'gfl2' && !account?.records.length)}
         aria-haspopup="dialog" onClick={() => start(direction)}>
         <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

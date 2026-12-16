@@ -17,6 +17,7 @@ if __name__ == "__main__":
 
 from src.core.gacha_collection import request_history as _post_history
 from src.core.gacha_history import SRSProfileRequired, read_backup_file, read_history, rng_store
+from src.data.data_models import GACHA_HISTORY_PRESETS
 
 
 class _ProbeParser(argparse.ArgumentParser):
@@ -242,7 +243,7 @@ def _live_wuwa() -> int:
 
 
 def _configure_auto(args: argparse.Namespace) -> int:
-    if args.game not in ("zzz", "wuwa") or args.file is not None or args.srs_profile is not None:
+    if args.game not in GACHA_HISTORY_PRESETS or args.file is not None or args.srs_profile is not None:
         raise ValueError
     payload = {"game": args.game}
     if args.enable_auto:
@@ -321,10 +322,10 @@ def main(argv: list[str] | None = None) -> int:
             except (Exception, KeyboardInterrupt):
                 print("도감 등록을 확인하지 못했습니다. 품목 ID와 호스트 연결을 확인하세요.", file=sys.stderr)
                 return 2
-        if args.game == "gfl2":
-            raise ValueError
         if args.enable_auto or args.disable_auto:
             return _configure_auto(args)
+        if args.game == "gfl2":
+            raise ValueError
         if args.live:
             if (args.game != "wuwa" or args.server is not None
                     or args.file is not None or args.srs_profile is not None):

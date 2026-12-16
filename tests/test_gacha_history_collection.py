@@ -410,7 +410,10 @@ def test_auto_merge_reconciles_late_rows_and_retries_without_partial_writes(clie
     assert sorted(row["record_id"] for row in records(client, OWNER)) == ["100", "101", "102"]
 
 
-def test_cli_asks_before_setting_or_releasing_a_target(client, monkeypatch, capsys):
+@pytest.mark.parametrize("game,account", [
+    ("zzz", ACCOUNT), ("gfl2", {"server": "haoplay-kr", "uid": "123456"}),
+])
+def test_cli_asks_before_setting_or_releasing_a_target(client, monkeypatch, capsys, game, account):
     from src.data import database, models
     from tools import gacha_history_probe as probe
 
@@ -427,18 +430,18 @@ def test_cli_asks_before_setting_or_releasing_a_target(client, monkeypatch, caps
         return response.json()
 
     monkeypatch.setattr(probe, "_post_history", post)
-    enable = ["--game", "zzz", "--server", ACCOUNT["server"], "--enable-auto"]
-    disable = ["--game", "zzz", "--disable-auto"]
+    enable = ["--game", game, "--server", account["server"], "--enable-auto"]
+    disable = ["--game", game, "--disable-auto"]
     for options, answer, count in (
         (enable, "취소", 0), (enable, "활성화", 1), (disable, "유지", 1), (disable, "해제", 2),
     ):
-        stdin = (ACCOUNT["uid"] + "\n" if options == enable else "") + answer + "\n"
+        stdin = (account["uid"] + "\n" if options == enable else "") + answer + "\n"
         monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
         assert probe.main(options) == 0
         assert writes == [PATH + "/target"] * count
-        assert client.get(PATH + "/targets").json() == ({"zzz": ACCOUNT} if count == 1 else {})
+        assert client.get(PATH + "/targets").json() == ({game: account} if count == 1 else {})
         out, err = capsys.readouterr()
-        assert ACCOUNT["uid"] not in out + err
+        assert account["uid"] not in out + err
 
 
 @pytest.fixture
@@ -915,3 +918,38 @@ def test_wuwa_is_not_submitted_without_target_or_game_and_zzz_keeps_running(both
     s.tick()
     s.tick()
     assert s.keys == ["gacha_zzz"]
+
+
+def test_gfl2_requires_a_provider_and_preserves_other_schedules(both_games, monkeypatch):
+    from src.core import gacha_collection
+
+    s = both_games
+    path = r"C:\fixture\gf2_exilium.exe"
+    s.manager.managed_processes.append(SimpleNamespace(
+        id="dolls", user_preset_id=None, monitoring_path=path, launch_path=None,
+    ))
+    owner = {"server": "haoplay-kr", "uid": "123456"}
+    s.manager.global_settings.gacha_history_targets["gfl2"] = owner
+    s.window._read_gfl2_history = None
+    s.tick()
+    assert sorted(s.keys) == ["gacha_wuwa", "gacha_zzz"]
+    received = []
+    active = dict(owner, game="gfl2", process_id="dolls", session_id=3, runtime_token="fixture-3")
+
+    def read(selected, is_current):
+        received.append((selected, is_current()))
+        return dict(owner, pulls=[])
+
+    monkeypatch.setattr(gacha_collection, "request_history", lambda path: active)
+    s.window._read_gfl2_history = read
+    s.tick()
+    s.tick()
+    assert sorted(s.keys) == ["gacha_gfl2", "gacha_wuwa", "gacha_zzz"]
+    s.pending["gacha_gfl2"]()
+    assert received == [(active, True)]
+    finish(s, "gacha_gfl2")
+    s.tick()
+    assert s.keys.count("gacha_gfl2") == 2
+    s.window._read_gfl2_history = None
+    s.pending["gacha_gfl2"]()
+    assert received == [(active, True)]

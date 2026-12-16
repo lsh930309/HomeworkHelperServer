@@ -155,6 +155,13 @@ test('소녀전선2는 첫 기록이 없어도 가져올 수 있고 등록 후 �
   }
   const registered = render([another, source], 'gfl2');
   assert.match(textIn(registered), /haoplay-kr · ••••3456/);
+  assert.match(textIn(registered), /자동 수집 꺼짐/);
+  const enabled = { ...source, collection_enabled: true };
+  assert.match(textIn(render([enabled], 'gfl2')), /자동 수집 허용/);
+  const waiting = render([{ ...enabled, records: [] }], 'gfl2');
+  assert.match(textIn(waiting), /수집 대상/);
+  assert.match(buttons(waiting)[0], /disabled/);
+  assert.doesNotMatch(buttons(waiting)[1], /disabled/);
   assert.doesNotMatch(registered, /등록된 계정 없음|<dialog/);
   assert.equal(buttons(registered)?.length, 2);
   for (const button of buttons(registered)) assert.doesNotMatch(button, /disabled/);

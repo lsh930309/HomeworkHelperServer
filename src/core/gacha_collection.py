@@ -5,10 +5,12 @@ from collections.abc import Callable, Mapping
 import logging
 
 from src.api.runtime_config import resolve_local_api_base_url
+from src.core.gacha_history import GFL2_PULL_FIELDS
 from src.core.wuwa_log import WuwaLogTail, find_log_files
 
 
 logger = logging.getLogger(__name__)
+Gfl2HistoryReader = Callable[[dict, Callable[[], bool]], dict | None]
 
 
 def request_history(path: str, payload: dict | None = None) -> dict:
@@ -33,13 +35,18 @@ def request_history(path: str, payload: dict | None = None) -> dict:
 def collect_gacha_history(
     *, game: str, server: str, uid: str, is_current: Callable[[], bool], process_id: str | None = None,
     log_tail: WuwaLogTail | None = None, game_paths: Mapping[str, tuple[str | None, ...]] | None = None,
+    read_gfl2_history: Gfl2HistoryReader | None = None,
 ) -> None:
     """한 번 확정한 대상만 사용하고 폐기된 작업의 응답은 반영하지 않는다.
 
-    젠존제는 `process_id`로 저장한다. 명조는 `game_paths`(등록 프로세스 ID → 탐색 경로) 중
-    호스트가 확인한 실행 중 프로세스를 고른다.
+    젠존제는 `process_id`로 저장한다. 명조와 소전2는 등록 중인 단일 실행을 확인한다.
+    소전2는 제공자가 돌려준 계정과 발주 결과만 받는다.
     """
     if not is_current():
+        return
+    if game == "gfl2":
+        if read_gfl2_history is not None and game_paths:
+            _collect_gfl2(server, uid, is_current, game_paths, read_gfl2_history)
         return
     if game == "wuwa":
         if log_tail is not None and game_paths:
@@ -67,6 +74,41 @@ def collect_gacha_history(
     except Exception:
         # 작업 큐의 오류 메시지로 계정·응답·SDK 예외가 전파되지 않게 한다.
         logger.warning("가챠 기록 갱신에 실패했습니다. 다음 주기에 다시 확인합니다.")
+
+
+def _collect_gfl2(
+    server: str, uid: str, is_current: Callable[[], bool],
+    game_paths: Mapping[str, tuple[str | None, ...]], read_gfl2_history: Gfl2HistoryReader,
+) -> None:
+    """완료된 소전2 결과만 같은 계정과 게임 실행에 반영한다."""
+    try:
+        path = "/api/gacha-history/active/gfl2"
+        active = request_history(path)
+        if (active.get("process_id") not in game_paths
+                or (active.get("game"), active.get("server"), active.get("uid")) != ("gfl2", server, uid)
+                or not is_current()):
+            return
+
+        def current() -> bool:
+            return is_current() and request_history(path) == active
+
+        data = read_gfl2_history(active.copy(), current)
+        if not data or (data.get("server"), data.get("uid")) != (server, uid):
+            return
+        # 결과 외의 필드는 루프백 요청에도 포함시키지 않는다.
+        if data.keys() != {"server", "uid", "pulls"}:
+            raise ValueError
+        pulls = data["pulls"]
+        if not isinstance(pulls, list) or any(
+            not isinstance(row, dict) or not row.keys() <= GFL2_PULL_FIELDS
+            or any(value is not None and type(value) not in (str, int) for value in row.values())
+            for row in pulls
+        ):
+            raise ValueError
+        if pulls and current():
+            request_history("/api/gacha-history/collect", {**active, "data": data})
+    except Exception:
+        logger.warning("소녀전선2 발주 기록을 반영하지 못했습니다.")
 
 
 def _collect_wuwa(
