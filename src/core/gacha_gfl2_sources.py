@@ -11,6 +11,7 @@ _DOLLS = "https://wiki.gfl.tsuncloud.com/dolls"
 _WEAPONS = "https://wiki.gfl.tsuncloud.com/weapons"
 _ROOM = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main"
 _EQUIPMENT = f"{_ROOM}/data/weapons.json"
+_TEAM = f"{_ROOM}/data/dolls.json"
 
 _DOLL_ICON = "https://gf2kr.github.io/assets/img/dolls/"
 _ROLE = "https://res.17996cdn.net/gf2/kr/images/home/roles/allroles-roles-"
@@ -21,7 +22,7 @@ _RANKS = {"Elite": 5, "Standard": 4, "Retired": 3}
 
 
 def allows_metadata(url):
-    return url in (_KOREAN, _OFFICIAL, _DOLLS, _WEAPONS, _EQUIPMENT)
+    return url in (_KOREAN, _OFFICIAL, _DOLLS, _WEAPONS, _EQUIPMENT, _TEAM)
 
 
 def _korean_dolls(url):
@@ -105,9 +106,18 @@ def _portrait(item_id, catalogs):
     return doll["nameKo"], "character", _RANKS[doll["rarity"]], (), (url,)
 
 
-def _official(item_id, catalogs):
+def _role_card(item_id, catalogs):
     from src.core.gacha_catalog_sources import _catalog, _one
 
+    # 공식 명부의 ?role= 값은 표시 순번이다. 그림의 게임 ID와 같은 카드의 이름을 읽는다.
+    url = f"{_ROLE}{item_id}.png"
+    cards = _catalog(catalogs, _anchors, _OFFICIAL)
+    card = _one([body for _, body in cards if f'src="{url}"' in body])
+    title = _one(re.findall(r'<div class="allroles-roles-name-name-div[^"]*">([^<]+)', card))
+    return unescape(title).strip(), url
+
+
+def _official(item_id, catalogs):
     original = _exilium(item_id, catalogs, "doll")
     if original and original[1]:
         name, rank = original[1], original[0]["rarity"]
@@ -116,13 +126,27 @@ def _official(item_id, catalogs):
         if not doll:
             return None
         name, rank = doll["nameKo"], _RANKS[doll["rarity"]]
-    # 공식 명부의 ?role= 값은 표시 순번이다. 그림의 게임 ID와 같은 카드의 이름을 확인한다.
-    url = f"{_ROLE}{item_id}.png"
-    cards = _catalog(catalogs, _anchors, _OFFICIAL)
-    card = _one([body for _, body in cards if f'src="{url}"' in body])
-    title = _one(re.findall(r'<div class="allroles-roles-name-name-div[^"]*">([^<]+)', card))
-    if unescape(title).strip() != name:
+    title, url = _role_card(item_id, catalogs)
+    if title != name:
         return None
+    return name, "character", rank, (url,), ()
+
+
+def _team(item_id, catalogs):
+    from src.core.gacha_catalog_sources import _catalog, _json, _one
+
+    # 한국어 도감에 아직 없는 인형만 공식 명부의 이름·그림과 편성 도구의 등급으로 확인한다.
+    original = _exilium(item_id, catalogs, "doll")
+    if _exilium(item_id, catalogs, "weapon") or (original and original[1]):
+        return None
+    rows = _catalog(catalogs, _json, _TEAM)["dolls"]
+    doll = _one([r for r in rows if str(r["gunDataId"]) == item_id])
+    if doll["preview"] is not False or doll["rarity"] not in ("Elite", "Standard"):
+        return None
+    rank = _RANKS[doll["rarity"]]
+    if original and str(original[0]["rarity"]) != str(rank):
+        return None
+    name, url = _role_card(item_id, catalogs)
     return name, "character", rank, (url,), ()
 
 
@@ -151,7 +175,7 @@ def _room_weapon(item_id, catalogs):
 
     rows = _catalog(catalogs, _json, _EQUIPMENT)["weapons"]
     item = _one([r for r in rows if str(r["gunWeaponDataId"]) == item_id])
-    if item["preview"] is not False or item["regionTag"] != "en":
+    if item["preview"] is not False or item["regionTag"] not in ("en", "cn"):
         return None
     path = item["imageUrl"]
     if not re.fullmatch(r"/game-assets/weapons/[a-z0-9-]+\.webp", path):
@@ -159,5 +183,5 @@ def _room_weapon(item_id, catalogs):
     return None, "weapon", _RANKS[item["rarity"]], (_ROOM + "/web/public" + path,), ()
 
 
-SOURCES = (_gf2kr, _portrait, _official)
+SOURCES = (_gf2kr, _portrait, _official, _team)
 WEAPON_ICONS = (_wiki_weapon, _room_weapon)

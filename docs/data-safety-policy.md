@@ -473,7 +473,7 @@ HTTPS GET 요청을 보낸다. 외부 주소를 입력받거나 리디렉션을 
 | 명조 무기 | Encore.moe → [쿠로 공식 공략 사이트](https://wuwaguide.kurogames.com/ko/) → WuwaMetric-Data | 이름과 같은 순서 → [Wuthering Wiki](https://wuthering.wiki/weapon_21010016.html) | 해당 없음 |
 | 젠레스 존 제로 에이전트 | [Enka.Network](https://github.com/EnkaNetwork/API-docs/tree/master/store/zzz) | HoYoverse 공식 초상화 → Enka.Network | Enka.Network → [Nanoka](https://zzz.nanoka.cc/) |
 | 젠레스 존 제로 W-엔진 | Enka.Network | Enka.Network | 해당 없음 |
-| 소녀전선2 인형 | [EXILIUM](https://exilium.xyz/ko/doll) → [gf2kr](https://github.com/gf2kr/gf2kr.github.io) | EXILIUM → gf2kr → [공식 인형 명부](https://gf2.haoplay.com/kr/roleinfo/allroles.html) | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/dolls) |
+| 소녀전선2 인형 | [EXILIUM](https://exilium.xyz/ko/doll) → [gf2kr](https://github.com/gf2kr/gf2kr.github.io) | EXILIUM → gf2kr → [공식 인형 명부](https://gf2.haoplay.com/kr/roleinfo/allroles.html) → 공식 인형 명부 + [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) 등급 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/dolls) |
 | 소녀전선2 장비 | [EXILIUM](https://exilium.xyz/ko/weapon) 필수 | EXILIUM → [TsunCloud](https://wiki.gfl.tsuncloud.com/weapons) → [Refitting Room](https://github.com/Infernal-Crack-LED/gfl2-team-builder/tree/main/data) | 해당 없음 |
 
 명조 무기를 보완할 때는 쿠로 공식 목록의 첫 공명자에 관한 공략 중 한국어 제목이 있는 첫 번째 글만 확인한다.
@@ -484,6 +484,8 @@ WuwaMetric-Data는 Encore의 한국어 도감 데이터를 복제해 제공하�
 젠레스 존 제로의 공식 초상화는 게임 ID로 찾고 Nanoka의 큰 그림은 Enka.Network의 그림 번호로 찾는다.
 소녀전선2의 공식 명부는 그림의 게임 ID와 한국어 이름을 함께 확인한다. TsunCloud의 인형 반신상은
 gf2kr의 인형 식별자와 영문 이름으로 대조한다. 장비는 EXILIUM에 한국어 이름이 없으면 등록을 보류한다.
+EXILIUM과 gf2kr에 한국어 이름이 없는 최근 인형은 공식 명부 카드의 이름·그림과 Refitting Room의 등급(Elite 5성, Standard 4성)이
+모두 있을 때만 등록한다. Refitting Room 장비 아이콘은 글로벌(en)과 중국판(cn) 출시분을 모두 쓰되 미리보기는 제외한다.
 
 검사를 마친 자료는 호스트 앱 데이터의 `gacha_catalog/{game}/{item_id}.zip`에 저장한다.
 직접 재등록하면 품목 전체를 한 번에 교체한다. 조회나 검사가 실패하거나 새 자료에 기존 큰 그림이

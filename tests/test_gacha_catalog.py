@@ -513,6 +513,59 @@ def test_gfl2_doll_fallbacks_check_game_id_and_names(dashboard, catalog_pages, m
     assert dashboard.get(url + "/icon").content == png("gold")
 
 
+def test_gfl2_recent_doll_uses_official_card_with_team_builder_rank(dashboard, catalog_pages, monkeypatch):
+    official = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
+    team = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main/data/dolls.json"
+    icon = "https://res.17996cdn.net/gf2/kr/images/home/roles/allroles-roles-1080.png"
+    card = (f'<a href="?role=60"><img src="{icon}">'
+            '<div class="allroles-roles-name-name-div nowrap">아스테리아<div></div></div></a>')
+    doll = dict(gunDataId=1080, name="Asteria", rarity="Elite", regionTag="cn", preview=False)
+    pages = {
+        official: reply(card.encode()),
+        team: reply(json.dumps({"syncedAt": "x", "dolls": [doll]}).encode()),
+        icon: reply(png("gold")),
+    }
+    calls = replace_responses(monkeypatch, pages)
+    url = f"{ART}/gfl2/1080"
+    assert register(dashboard, "gfl2", "1080") == dict(name="아스테리아", rank="5", kind="character", hero=False)
+    assert dashboard.get(url + "/icon").content == png("gold")
+    assert calls.count(official) == 1 and calls.count(team) == 1
+
+    # 기존 도감에서 확인되는 인형은 편성 도구를 읽지 않는다.
+    calls.clear()
+    assert register(dashboard, "gfl2", "1066")["name"] == "보이마스티나"
+    assert team not in calls
+
+    # 편성 도구에 없거나 미리보기·다른 등급 체계인 인형은 등록을 보류한다.
+    for row in (dict(doll, gunDataId=1081), dict(doll, preview=True), dict(doll, rarity="Retired")):
+        pages[team] = reply(json.dumps({"dolls": [row]}).encode())
+        assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1080")).status_code == 502
+    assert dashboard.get(url + "/icon").content == png("gold")
+
+
+def test_gfl2_weapon_icon_accepts_cn_release_and_keeps_rank_check(dashboard, catalog_pages, monkeypatch):
+    room = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main"
+    path = "/game-assets/weapons/compass-of-repentance.webp"
+    elite = dict(gunWeaponDataId=10803, rarity="Elite", preview=False, regionTag="cn",
+                 name="Compass of Repentance", imageUrl=path)
+    pages = {room + "/web/public" + path: reply(png("gold"))}
+    replace_responses(monkeypatch, pages)
+    data = catalog_pages["/ko/weapon"]
+    data["messages"]["WEAPON_10803"] = "참회의 나침반"
+    data["weaponsData"].append(dict(id=10803, name="1", rarity=5))
+    retired = dict(elite, gunWeaponDataId=10801, rarity="Retired", imageUrl="/game-assets/weapons/retired.webp")
+    data["messages"]["WEAPON_10801"] = "퇴역 장비"
+    data["weaponsData"].append(dict(id=10801, name="2", rarity=4))
+    pages[room + "/data/weapons.json"] = reply(json.dumps({"weapons": [elite, retired]}).encode())
+    assert register(dashboard, "gfl2", "10803") == dict(name="참회의 나침반", rank="5", kind="weapon", hero=False)
+    assert dashboard.get(f"{ART}/gfl2/10803/icon").content == png("gold")
+    # Retired(3성)는 기본 도감 등급과 다르면 예외 없이 보류한다.
+    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10801")).status_code == 502
+    pages[room + "/data/weapons.json"] = reply(json.dumps({"weapons": [dict(elite, preview=True)]}).encode())
+    data["messages"]["WEAPON_10803"] = "참회의 나침반"
+    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10803")).status_code == 502
+
+
 def test_gfl2_weapon_uses_only_matching_art_with_korean_translation(dashboard, catalog_pages, monkeypatch):
     wiki = "https://wiki.gfl.tsuncloud.com/weapons"
     icon = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/weapon/Weapon_BpSMGssr001_5_256.png"
