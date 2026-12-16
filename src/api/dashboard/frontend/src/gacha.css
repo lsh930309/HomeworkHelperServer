@@ -37,7 +37,8 @@
   padding-bottom: 40px;
   background: radial-gradient(ellipse 75% 28rem at 40% 0%,#2433418c,transparent),var(--bg);
   color: var(--text);
-  font: 15px/1.5 var(--font);
+  font-size: 15px;
+  line-height: 1.5;
   letter-spacing: -.025em;
   font-variant-numeric: tabular-nums;
   word-break: keep-all;
