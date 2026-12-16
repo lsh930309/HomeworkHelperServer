@@ -133,6 +133,85 @@ def test_only_matching_games_and_records_receive_local_metadata(dashboard, monke
     assert records(dashboard, WUWA) == original
 
 
+def test_catalog_image_revalidates_without_reading_or_decoding_the_image(
+    dashboard, catalog_pages, monkeypatch,
+):
+    register(dashboard, "zzz", "1401")
+    url = f"{ART}/zzz/1401"
+    first = dashboard.get(f"{url}/hero")
+    assert first.status_code == 200 and first.content == png("gold")
+    tag = first.headers["etag"]
+    assert first.headers["cache-control"] == "private, no-cache"
+    assert first.headers["x-content-type-options"] == "nosniff"
+    for path in (url, DASHBOARD):
+        metadata = dashboard.get(path, headers={"If-None-Match": tag})
+        assert metadata.status_code == 200 and metadata.headers["cache-control"] == "no-store"
+        assert "etag" not in metadata.headers
+
+    read = ZipFile.read
+
+    def metadata_only(archive, name, *args, **kwargs):
+        assert name == "item.json"
+        return read(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "read", metadata_only)
+    monkeypatch.setattr(Image, "open", lambda *a, **kw: pytest.fail("이미 받은 그림을 다시 디코딩했습니다"))
+    for match in (tag, '"other", ' + tag.removeprefix("W/")):
+        cached = dashboard.get(f"{url}/hero", headers={"If-None-Match": match})
+        assert cached.status_code == 304 and cached.content == b""
+        for name in ("etag", "cache-control", "x-content-type-options"):
+            assert cached.headers[name] == first.headers[name]
+
+
+def test_image_revalidation_distinguishes_variants_items_and_replacements(
+    dashboard, catalog_pages, monkeypatch,
+):
+    for game, item_id in (("zzz", "1401"), ("zzz", "1191"), ("wuwa", "1404")):
+        register(dashboard, game, item_id)
+    url = f"{ART}/zzz/1401/hero"
+    tag = dashboard.get(url).headers["etag"]
+    headers = {"If-None-Match": tag}
+    for path, color in (("zzz/1401/icon", "pink"), ("zzz/1191/hero", "gold"), ("wuwa/1404/hero", "blue")):
+        other = dashboard.get(f"{ART}/{path}", headers=headers)
+        assert other.status_code == 200 and other.content == png(color)
+        assert other.headers["etag"] != tag
+
+    updated = png("purple", (128, 128))
+    replace_responses(monkeypatch, {"https://enka.network/ui/zzz/IconRole46.png": reply(updated)})
+    register(dashboard, "zzz", "1401")
+    fresh = dashboard.get(url, headers=headers)
+    assert fresh.status_code == 200 and fresh.content == updated
+    assert fresh.headers["etag"] != tag
+
+
+def test_image_revalidation_fails_closed_on_invalid_or_deleted_art(dashboard, catalog_dir, catalog_pages):
+    register(dashboard, "gfl2", "1066")
+    url = f"{ART}/gfl2/1066/hero"
+    tag = dashboard.get(url).headers["etag"]
+    path = catalog_dir / "gfl2" / "1066.zip"
+    with ZipFile(path) as archive:
+        item = json.loads(archive.read("item.json"))
+        icon, hero = archive.read("icon"), archive.read("hero")
+
+    def unavailable():
+        for match in (tag, "*"):
+            response = dashboard.get(url, headers={"If-None-Match": match})
+            assert response.status_code == 404 and response.headers["cache-control"] == "no-store"
+            assert "etag" not in response.headers
+
+    for metadata, image in ((item, b"broken"), (dict(item, artwork={}), hero)):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("item.json", json.dumps(metadata))
+            archive.writestr("icon", icon)
+            archive.writestr("hero", image)
+        before = path.read_bytes()
+        unavailable()
+        assert path.read_bytes() == before
+    path.unlink()
+    unavailable()
+    assert not path.exists()
+
+
 def test_repeated_registration_failure_and_offline_reopen(dashboard, catalog_dir, catalog_pages, monkeypatch):
     from src.core import gacha_catalog
 

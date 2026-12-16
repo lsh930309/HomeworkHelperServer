@@ -998,9 +998,9 @@ test('내장 초상화만 있는 캐릭터는 중복 없이 큰 그림을 보완
     const snapshot = structuredClone(source);
     const patches = [];
     const stop = watchCatalog(source, patch => patches.push(patch));
-    assert.equal(await tab.next(), 15 * 60_000);
+    assert.equal(await tab.next(), 4_000);
     assert.deepEqual(patches, []);
-    assert.equal(await tab.next(), 15 * 60_000);
+    assert.equal(await tab.next(), 8_000);
     assert.equal(patches.length, 1);
     assert.equal(tab.timers.size, 0);
     stop();
@@ -1016,7 +1016,7 @@ test('내장 초상화만 있는 캐릭터는 중복 없이 큰 그림을 보완
   assert.equal(tab.calls.length, 4);
 });
 
-test('새 품목을 먼저 연결한 뒤 큰 그림만 기다리는 캐릭터는 15분 시점에 보완한다', async t => {
+test('새 품목을 먼저 연결한 뒤 내장 이름과 관계없이 큰 그림은 4초에 보완한다', async t => {
   const weapon = { name: '새 엔진', kind: 'weapon', rank: '4', hero: false };
   const icon = { name: '새 에이전트', kind: 'character', rank: '4', hero: false };
   const hero = { ...icon, hero: true };
@@ -1032,7 +1032,7 @@ test('새 품목을 먼저 연결한 뒤 큰 그림만 기다리는 캐릭터는
   assert.deepEqual(tab.calls.map(call => call.url), ['/api/dashboard/gacha-art/zzz/60001']);
   assert.deepEqual(updates, [{ 60001: weapon }]);
   await tab.next();
-  assert.equal(Date.now() - start, 15 * 60_000);
+  assert.equal(Date.now() - start, 4_000);
   assert.deepEqual(updates[1], { 60002: hero });
   assert.equal(tab.timers.size, 0);
   assert.equal(source.catalog[60002].hero, false);
@@ -1155,8 +1155,7 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.match(stats, /aria-label="캐릭터 전체 통계"/);
   assert.match(textIn(stats), /캐릭터 전체 · 전체 기간.*완결 구간 2개 기대 62\.5회.*환산 3회 폴리크롬 480개/);
   assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
-  assert.match(html, /이전 배너/);
-  assert.match(html, /다음 배너/);
+  assert.doesNotMatch(html, /card-nav|이전 배너|다음 배너/);
   assert.match(html, /aria-pressed="true">전체 기간/);
   const cards = cardsIn(html);
   const titles = ['한정 캐릭터 배너', '한정 무기 배너', '복각 캐릭터 배너', '상시 채널'];
@@ -1255,7 +1254,7 @@ function journeyView(t, owner) {
   t.mock.method(React, 'useState', initial => {
     const slot = index++;
     if (!(slot in state)) state[slot] = initial;
-    return [state[slot], next => { state[slot] = next; }];
+    return [state[slot], next => { state[slot] = typeof next === 'function' ? next(state[slot]) : next; }];
   });
   t.mock.method(React, 'useMemo', fn => fn());
   t.mock.method(React, 'useEffect', () => {});
@@ -1278,6 +1277,86 @@ function journeyView(t, owner) {
     return { tree, labels, trail, stops: React.Children.toArray(trail.props.children) };
   };
 }
+
+test('태양을 가져온 자는 내장 LD가 없어도 첫 카드와 라인·그리드 팝업에 도감 원본을 우선한다', t => {
+  const source = {
+    ...account('zzz', [
+      pull('1601', { rank: '4', banner_type: '2' }),
+      pull('14145', { rank: '4', banner_type: '3' }),
+    ]),
+    catalog: { 1601: { name: '태양을 가져온 자', kind: 'character', rank: '4', hero: true } },
+  };
+  const cards = cardsIn(render([source]));
+  assert.match(cards[0], /gacha-art\/zzz\/1601\/hero/);
+  assert.match(cards[0], /loading="eager".*fetchpriority="high"/);
+  assert.match(cards[1], /loading="lazy"/);
+  const view = journeyView(t, source);
+  view().stops[0].props.onClick();
+  for (const grid of [false, true]) {
+    if (grid) view().labels.get('획득 보기').props.children[1].props.onClick();
+    const detail = renderToStaticMarkup(view().labels.get('선택한 획득 구간'));
+    assert.match(detail, /태양을 가져온 자/);
+    assert.match(detail, /gacha-art\/zzz\/1601\/hero/);
+    assert.match(detail, /loading="eager".*fetchpriority="high"/);
+  }
+});
+
+test('등록 LD 실패 시 내장 그림으로 대체하고 한 번 재시도하며 장기 장애 뒤 첫 카드 재선택으로 복구한다', async t => {
+  const tab = catalogTab(t, () => assert.fail('별도 원격 조회'));
+  const view = journeyView(t, {
+    ...account('zzz', [pull('1601', { rank: '4', banner_type: '2' })]),
+    catalog: { 1601: { name: '태양을 가져온 자', kind: 'character', rank: '4', hero: true } },
+  });
+  const card = () => view().labels.get('배너 선택').props.children[0];
+  const image = () => {
+    const art = card().props.children[0];
+    const frame = art.type(art.props);
+    // 그림 컴포넌트가 예약한 타이머만 실행한다.
+    React.useEffect.mock.mockImplementation(effect => effect());
+    const result = frame.type(frame.props).props.children.props;
+    React.useEffect.mock.mockImplementation(() => {});
+    return result;
+  };
+  const ld = '/api/dashboard/gacha-art/zzz/1601/hero';
+  assert.equal(image().src, ld);
+  image().onError();
+  assert.equal(image().src, itemArt('zzz', '1601'));
+  assert.equal(await tab.next(), 1_000);
+  const retry = image();
+  assert.equal(retry.src, ld);
+  retry.onError();
+  assert.equal(image().src, itemArt('zzz', '1601'));
+  assert.equal(tab.timers.size, 0);
+  assert.equal(image().src, itemArt('zzz', '1601'));
+  card().props.onClick({ currentTarget: {} });
+  image();
+  assert.equal(image().src, ld);
+});
+
+test('배너 키보드 이동은 가로 가운데로만 이동하고 포인터 초점은 선택 전까지 움직이지 않는다', t => {
+  const view = journeyView(t, account('zzz', [pull('1601', { rank: '4', banner_type: '2' })]));
+  const group = view().labels.get('배너 선택');
+  const card = group.props.children[0].props;
+  const scrollTo = t.mock.fn();
+  group.ref.current = { clientWidth: 900, scrollTo };
+  const target = { offsetLeft: 650, offsetWidth: 300, matches: () => false };
+  card.onFocus({ currentTarget: target });
+  assert.equal(scrollTo.mock.callCount(), 0);
+  card.onFocus({ currentTarget: { ...target, matches: query => query === ':focus-visible' } });
+  assert.deepEqual(scrollTo.mock.calls.map(call => call.arguments), [[{ left: 350 }]]);
+  globalThis.HTMLButtonElement = class {};
+  t.after(() => { delete globalThis.HTMLButtonElement; });
+  for (const [key, sibling] of [['ArrowRight', 'nextElementSibling'], ['ArrowLeft', 'previousElementSibling']]) {
+    const next = new HTMLButtonElement();
+    next.focus = t.mock.fn();
+    const preventDefault = t.mock.fn();
+    card.onKeyDown({ currentTarget: { [sibling]: next }, key, preventDefault });
+    assert.equal(preventDefault.mock.callCount(), 1);
+    assert.deepEqual(next.focus.mock.calls[0].arguments, [{ preventScroll: true }]);
+    card.onKeyDown({ currentTarget: {}, key, preventDefault });
+    assert.equal(preventDefault.mock.callCount(), 1);
+  }
+});
 
 test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용을 표시하고 반천 제외를 한 번만 안내한다', t => {
   const view = journeyView(t, account('wuwa', [

@@ -56,7 +56,7 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
   const pending = [...ranks].filter(([, seen]) => seen.size <= 1).map(([id, seen]) => {
     const item = catalog?.[id];
     const heroOnly = item ? item.icon !== false : Object.prototype.hasOwnProperty.call(labels, id);
-    const delay = heroOnly ? slow : 2_000;
+    const delay = heroOnly ? 4_000 : 2_000;
     return { id, seen, delay, due: now + delay, heroOnly };
   });
   if (!pending.length) return () => {};
@@ -95,7 +95,7 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
         if (item.kind === 'weapon' || item.hero) return;
         job.heroOnly = true;
       }
-      job.delay = job.heroOnly ? slow : Math.min(slow, job.delay * 2);
+      job.delay = Math.min(slow, job.delay * 2);
       job.due = Date.now() + job.delay;
       pending.push(job);
     });

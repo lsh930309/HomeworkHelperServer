@@ -99,15 +99,49 @@ function Stack({ banner: b, active }: { banner: BannerCard; active: boolean }) {
   </span>;
 }
 
-function BannerArt({ game, row, index }: { game: string; row: Pull; index: number }) {
+// 화면 밖 배너의 대형 원본은 카드가 보이기 시작할 때 한 번만 요청한다.
+function Artwork({ src, fallback, hero, first, active }: {
+  src: string; fallback?: string; hero: boolean; first: boolean; active: boolean;
+}) {
+  const priority = first || active;
+  const frame = React.useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = React.useState(priority || typeof IntersectionObserver === 'undefined');
+  const [phase, setPhase] = React.useState<'initial' | 'waiting' | 'retry' | 'failed'>('initial');
+  React.useEffect(() => {
+    if (visible || !frame.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setVisible(true);
+    });
+    observer.observe(frame.current);
+    return () => observer.disconnect();
+  }, [visible]);
+  // 오류 동안 대체 그림을 표시하고 동일 품목이 남아 있을 때만 원본을 한 번 더 시도한다.
+  React.useEffect(() => {
+    if (phase !== 'waiting') return;
+    const timer = window.setTimeout(() => setPhase('retry'), 1000);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+  // 장기 장애가 끝난 뒤 카드를 다시 선택한 경우에도 원본으로 복귀할 기회를 준다.
+  React.useEffect(() => {
+    if (active) setPhase(current => current === 'failed' ? 'initial' : current);
+  }, [active]);
+  const primary = phase === 'initial' || phase === 'retry';
+  const url = primary ? src : fallback;
+  return <span ref={frame} className={'vista artwork ' + (hero ? 'illustration' : 'icon')} aria-hidden="true">
+    {(priority || visible) && url && <img key={url} src={url} alt="" decoding="async" loading={priority ? 'eager' : 'lazy'}
+      {...{ fetchpriority: priority ? 'high' : 'auto' }}
+      onError={primary ? () => setPhase(phase === 'initial' ? 'waiting' : 'failed') : undefined}/>}
+  </span>;
+}
+
+function BannerArt({ game, row, index, active = true }: { game: string; row: Pull; index: number; active?: boolean }) {
   const bundledHero = itemArt(game, row.item_id, 'hero');
   const bundledIcon = itemArt(game, row.item_id);
   const hero = (row.catalogItem?.hero ? catalogArt(game, row.item_id, 'hero') : undefined) ?? bundledHero;
   const icon = catalogIcon(game, row) ?? bundledIcon;
   const src = hero ?? icon;
-  if (src) return <span className={'vista artwork ' + (hero ? 'illustration' : 'icon')} aria-hidden="true">
-    <img key={src} src={src} alt="" decoding="async" onError={imageFallback(src, bundledHero ?? bundledIcon ?? icon)}/>
-  </span>;
+  const fallback = [bundledHero, bundledIcon, icon].find(url => url && url !== src);
+  if (src) return <Artwork key={src} src={src} fallback={fallback} hero={!!hero} first={index === 0} active={active}/>;
 
   const color = 'gacha-color-' + index;
   const fog = 'gacha-fog-' + index;
@@ -565,6 +599,11 @@ function segmentDescription({ previous, row, segment, reason }: Milestone, ranks
     .map(label => label + ' ' + count(totals[label]) + '건')].join(' · ');
 }
 
+// 카드와 초상화 모두 가로축만 이동하고 양 끝은 실제 스크롤 범위에서 멈춘다.
+function centerInRow(row: HTMLDivElement, target: HTMLButtonElement) {
+  row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
+}
+
 function Journey({ account }: { account: GachaAccount }) {
   const [catalog, setCatalog] = React.useState(account.catalog);
   React.useEffect(() => {
@@ -604,20 +643,6 @@ function Journey({ account }: { account: GachaAccount }) {
     const index = visible.findIndex(b => b.key === key);
     return 'c' + ((index < 0 ? banners.findIndex(b => b.key === key) : index) % 3);
   };
-  const moveCards = (direction: number) => {
-    const row = cards.current;
-    if (!row) return;
-    const [first, second] = row.querySelectorAll('button');
-    if (second) row.scrollBy({ left: direction * (second.offsetLeft - first.offsetLeft) });
-  };
-  const revealCard = (target: HTMLButtonElement) => {
-    const row = cards.current;
-    if (!row) return;
-    const left = target.offsetLeft - row.scrollLeft;
-    const right = left + target.offsetWidth - row.clientWidth;
-    if (left < 0) row.scrollBy({ left });
-    else if (right > 0) row.scrollBy({ left: right });
-  };
   const focusCard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const card = event.currentTarget;
     const next = event.key === 'ArrowLeft' ? card.previousElementSibling
@@ -629,16 +654,16 @@ function Journey({ account }: { account: GachaAccount }) {
   };
   React.useLayoutEffect(() => {
     // 카드를 해제해도 같은 분류의 첫 카드로 되돌아가지 않는다.
+    const row = cards.current;
+    if (!row) return;
     const pending = destination.current;
     if (pending && 'card' in pending) {
       destination.current = null;
-      revealCard(pending.card);
+      centerInRow(row, pending.card);
       return;
     }
-    const row = cards.current;
-    if (!row) return;
     const target = row.querySelector<HTMLButtonElement>('[aria-pressed=true], [data-in-group=true]');
-    if (target) revealCard(target);
+    if (target) centerInRow(row, target);
     else row.scrollLeft = 0;
   }, [filters.pool]);
   const update = (fields: Partial<GachaFilters>) => {
@@ -704,8 +729,7 @@ function Journey({ account }: { account: GachaAccount }) {
     const row = trail.current;
     const target = row?.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]');
     if (!row || !target) return;
-    // 양 끝에서는 브라우저의 실제 스크롤 범위까지만 이동한다.
-    row.scrollTo({ left: target.offsetLeft + (target.offsetWidth - row.clientWidth) / 2 });
+    centerInRow(row, target);
   }, [grid, selectedIndex]);
   React.useLayoutEffect(() => {
     const pending = destination.current;
@@ -758,10 +782,6 @@ function Journey({ account }: { account: GachaAccount }) {
           {scope} · {count(banner?.total ?? group?.total ?? rows.length)}건
         </span>
         <span className="sub">계정 최근 획득 {stamp(rows[0].time)}</span>
-        {visible.length > 1 && <div className="card-nav">
-          <button aria-label="이전 배너" onClick={() => moveCards(-1)}>‹</button>
-          <button aria-label="다음 배너" onClick={() => moveCards(1)}>›</button>
-        </div>}
       </div>
       {!!visible.length && <div className="cards" role="group" aria-label="배너 선택" ref={cards}>
         {visible.map((b, index) => {
@@ -771,13 +791,13 @@ function Journey({ account }: { account: GachaAccount }) {
             aria-pressed={active} data-in-group={filters.pool === b.group} onKeyDown={focusCard}
             onFocus={event => {
               // 방향키·Tab은 포커스가 옮겨질 때, 포인터는 클릭이 끝난 뒤 선택 변경 시 이동한다.
-              if (event.currentTarget.matches(':focus-visible')) revealCard(event.currentTarget);
+              if (cards.current && event.currentTarget.matches(':focus-visible')) centerInRow(cards.current, event.currentTarget);
             }}
             onClick={({ currentTarget: card }) => {
               destination.current = { card };
               update({ pool: active ? b.group : b.key });
             }}>
-            <BannerArt game={account.game} row={shown} index={index}/>
+            <BannerArt game={account.game} row={shown} index={index} active={active}/>
             <span className="card-name">
               <span className="cardGroup">{groups.find(g => g.key === b.group)?.label}</span>
               <span className="cardTitle">{b.label}</span>

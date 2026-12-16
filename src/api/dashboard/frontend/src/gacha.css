@@ -307,20 +307,6 @@
 .gacha .card-heading { justify-content: flex-start; min-height: 40px; }
 .gacha .pool-scope { color: var(--gold); font-size: 14px; font-weight: 600; }
 .gacha .card-heading .sub { margin-left: auto; }
-.gacha .card-nav { display: flex; gap: 6px; }
-.gacha .card-nav button {
-  display: grid;
-  place-content: center;
-  width: 40px;
-  height: 40px;
-  color: var(--gold);
-  background: #ffffff08;
-  font-size: 26px;
-  line-height: 1;
-  border: 1px solid #f8d79644;
-  border-radius: 50%;
-}
-.gacha .card-nav button:hover { background: #f8d79622; border-color: var(--gold); }
 .gacha .cards {
   position: relative;
   /* 한 줄의 카드가 제목·건수와 날짜·최근 획득·스택의 높이를 함께 결정한다. */
@@ -332,25 +318,16 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  scroll-snap-type: x proximity;
-  scroll-padding-inline: 4px;
   padding: 14px 4px 12px;
 }
 .gacha :is(.cards,.trail)::-webkit-scrollbar { display: none; }
 @media (prefers-reduced-motion:no-preference) {
   .gacha :is(.cards,.trail) { scroll-behavior: smooth; }
 }
-@media (min-width:1101px) {
-  .gacha .card-heading:has(+ .cards > .pool-card:nth-child(3):last-child) .card-nav { display: none; }
-}
-@media (min-width:801px) {
-  .gacha .card-heading:has(+ .cards > .pool-card:nth-child(2):last-child) .card-nav { display: none; }
-}
 .gacha .c0 { --light: #8dedda; --base: #102b2f; --glow: #2d9f9a; }
 .gacha .c1 { --light: #ffd091; --base: #382622; --glow: #c37a3f; }
 .gacha .c2 { --light: #d1bbff; --base: #29233f; --glow: #8469cd; }
 .gacha .pool-card {
-  scroll-snap-align: start;
   display: grid;
   grid-row: 1/-1;
   grid-template-columns: minmax(0,1fr);
@@ -782,11 +759,10 @@
   .gacha .trail-heading h3 { flex: 1; min-width: 0; }
   .gacha .card-heading {
     display: grid;
-    grid-template-columns: minmax(0,1fr) auto;
+    grid-template-columns: minmax(0,1fr);
     gap: 5px;
   }
   .gacha .card-heading .sub { margin-left: 0; grid-column: 1/-1; }
-  .gacha .card-nav { grid-column: 2; grid-row: 1/3; }
   .gacha .cards { grid-auto-columns: minmax(78%,1fr); grid-template-rows: repeat(3,auto); column-gap: 10px; }
   .gacha .pool-card {
     min-height: 105px;

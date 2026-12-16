@@ -14,7 +14,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy import func
 from contextlib import contextmanager
@@ -519,19 +519,32 @@ def get_dashboard_gacha_history():
 
 @router.get("/api/dashboard/gacha-art/{game}/{item_id}")
 def get_gacha_catalog_item(game: str, item_id: str):
+    headers = {"Cache-Control": "no-store"}
     metadata = read_catalog_item(game, item_id)
     if metadata is None:
-        raise HTTPException(404, "등록된 도감 품목이 없습니다.")
-    return JSONResponse(metadata, headers={"Cache-Control": "no-store"})
+        raise HTTPException(404, "등록된 도감 품목이 없습니다.", headers=headers)
+    return JSONResponse(metadata, headers=headers)
 
 
 @router.get("/api/dashboard/gacha-art/{game}/{item_id}/{variant}")
-def get_gacha_catalog_image(game: str, item_id: str, variant: str):
-    image = read_catalog_item(game, item_id, variant)
+def get_gacha_catalog_image(game: str, item_id: str, variant: str, request: Request):
+    headers = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
+    tags = {tag.strip().removeprefix("W/") for line in request.headers.getlist("if-none-match")
+            for tag in line.split(",")}
+
+    def image_unchanged(version: str) -> bool:
+        tag = f'"{version}"'
+        headers["ETag"] = f"W/{tag}"
+        return tag in tags
+
+    image = read_catalog_item(game, item_id, variant, image_unchanged=image_unchanged)
     if image is None:
-        raise HTTPException(404, "등록된 도감 그림이 없습니다.")
+        raise HTTPException(404, "등록된 도감 그림이 없습니다.", headers={"Cache-Control": "no-store"})
     raw, mime = image
-    return Response(raw, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    # *만으로는 정상 그림을 확인한 적이 없으므로 이때는 원본을 검사한 뒤 응답한다.
+    if raw is None or "*" in tags:
+        return Response(status_code=304, headers=headers)
+    return Response(raw, media_type=mime, headers=headers)
 
 
 @router.post("/api/dashboard/settings")

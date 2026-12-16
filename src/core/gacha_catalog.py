@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections.abc import Callable
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -179,8 +180,9 @@ def register_catalog_item(game: str, item_id: str, *, catalogs=None) -> dict:
 
 
 def read_catalog_item(game: str, item_id: str, variant: str | None = None, *,
-                      check_files=False, with_artwork=False, catalog_dir=None):
-    """미등록·손상된 자료는 표시에서 제외한다. 목록 조회에서는 그림을 디코딩하지 않는다."""
+                      check_files=False, with_artwork=False, catalog_dir=None,
+                      image_unchanged: Callable[[str], bool] | None = None):
+    """미등록·손상은 None, 이미 받은 그림과 같은 버전이면 본문 없이 (None, None)을 반환한다."""
     try:
         path = _item_path(game, item_id, catalog_dir=catalog_dir)
         with ZipFile(path) as archive:
@@ -208,6 +210,14 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None, *,
             if variant is None:
                 return metadata
             if variant in ("icon", "hero"):
+                if image_unchanged is not None:
+                    # 경로를 다시 stat하면 원자적 교체 직전의 그림에 새 파일의 버전이 붙을 수 있다.
+                    info = archive.getinfo(variant)
+                    file = os.fstat(archive.fp.fileno())
+                    version = (f"{game}-{item_id}-{variant}-{file.st_ino:x}-{file.st_mtime_ns:x}"
+                               f"-{info.CRC:x}-{info.file_size:x}")
+                    if image_unchanged(version):
+                        return None, None
                 raw = archive.read(variant)
                 return raw, _check_image(raw, client_weapon=client_weapon)
     except (BadZipFile, KeyError, OSError, ValueError, TypeError, RuntimeError, SyntaxError,
