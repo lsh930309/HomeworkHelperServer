@@ -1,7 +1,6 @@
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError, IntegrityError
 from datetime import datetime
-from src.core.gacha_exilium import exilium_identity
 from src.core.gacha_history import check_history_owner, gacha_instant, is_zzz_time_shift, read_history, stardb_profile
 from src.data import models
 from src.data import schemas
@@ -874,7 +873,7 @@ def get_dashboard_gacha_history(db: Session) -> dict:
             ordered, known = _dashboard_gacha_batch(game, batch)
             local_time = instant.astimezone().isoformat()
             for record in ordered:
-                records.append({
+                row = {
                     "time": local_time,
                     "banner_scheme": "rng.moe" if "timestamp_ms" in record else "game",
                     "banner_type": record["banner_type"],
@@ -883,7 +882,13 @@ def get_dashboard_gacha_history(db: Session) -> dict:
                     "name": record.get("name"),
                     "rank": record.get("rank"),
                     **({"order_known": True} if known else {}),
-                })
+                }
+                # 개인 선택을 알 수 없는 발주는 EXILIUM에 명시된 5성 결과만 전달한다.
+                if game == "gfl2" and row["banner_type"] in ("1", "6", "7") and row["rank"] == "5":
+                    status = record.get("wonStatus")
+                    if status == "guarantee" or (status in ("win", "lose") and not record.get("isFirstGuarantee")):
+                        row["wonStatus"] = status
+                records.append(row)
         accounts.append({
             "game": game,
             "server": server,
@@ -894,15 +899,20 @@ def get_dashboard_gacha_history(db: Session) -> dict:
     return {"accounts": accounts}
 
 
-def _same_gacha_record(left: dict, right: dict, *, importing: bool) -> bool:
+def _same_gacha_record(game: str, left: dict, right: dict, *, importing: bool) -> bool:
     if not importing:
         # 가져올 때 호스트가 붙인 출처만 맞춰 보고 원본의 모든 획득 정보는 그대로 대조한다.
         if right.get("source") == "stardb":
             return {**left, "source": "stardb"} == right
         return left == right
-    # 같은 계정·기록 ID(명조는 배너·시각·순번)끼리만 호출한다.
+    # 같은 계정·기록 ID(명조와 소전2는 유형·시각·순번)끼리만 호출한다.
     if left["item_id"] != right["item_id"] or left["time"] != right["time"]:
         return False
+    if game == "gfl2":
+        # 게임 기록의 빈 등급은 EXILIUM 등급과 모순되지 않는다. 저장한 원본은 보완하지 않는다.
+        return left["banner_id"] == right["banner_id"] and (
+            left["rank"] is None or right["rank"] is None or left["rank"] == right["rank"]
+        )
     # rng.moe와 UIGF는 배너 유형 코드 체계가 다르다. 같은 형식이면 유형도 일치해야 한다.
     return (left["banner_type"] == right["banner_type"]
             or ("timestamp_ms" in left) != ("timestamp_ms" in right))
@@ -914,8 +924,8 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
     if type(confirm_server) is not bool:
         raise ValueError("서버 확인 값이 올바르지 않습니다.")
 
-    wuwa = owner["game"] == "wuwa"
-    grouped = wuwa or owner["game"] == "gfl2"
+    game = owner["game"]
+    grouped = game in ("wuwa", "gfl2")
     importing = mode != "save"
     from_stardb = mode == "import" and stardb_profile(data, parsed) is not None
     # 대시보드의 사이트 선택은 출처를 지정하지 않는다. 판독한 형식과 일치해야 한다.
@@ -967,22 +977,21 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
         if any(record["item_id"] is None for record in group):
             reasons.add("missing_item")
             continue
-        if wuwa and (len(group) not in (1, 10)
-                     or (len(group) == 1 and group[0]["group"] not in (None, 0, 1))):
+        if game == "wuwa" and (len(group) not in (1, 10)
+                               or (len(group) == 1 and group[0]["group"] not in (None, 0, 1))):
             reasons.add("incomplete_group")
             continue
         # 개별 ID는 입력 안에서도 중복될 수 있다. 시각 묶음은 반복 획득을 그대로 비교한다.
-        if not grouped and any(not _same_gacha_record(group[0], row, importing=importing) for row in group[1:]):
+        if not grouped and any(not _same_gacha_record(game, group[0], row, importing=importing) for row in group[1:]):
             reasons.add("conflict")
             continue
         if key in stored:
             unique = group if grouped else group[:1]
             if len(unique) != len(stored[key]) or any(
-                (exilium_identity(a) != exilium_identity(b) if owner["game"] == "gfl2" and importing
-                 else not _same_gacha_record(a, b, importing=importing))
+                not _same_gacha_record(game, a, b, importing=importing)
                 for a, b in zip(unique, stored[key])
             ):
-                if (mode == "import" and owner["game"] == "zzz" and len(group) == len(stored[key]) == 1
+                if (mode == "import" and game == "zzz" and len(group) == len(stored[key]) == 1
                         and is_zzz_time_shift(group[0], stored[key][0])):
                     time_shifted += 1
                 else:

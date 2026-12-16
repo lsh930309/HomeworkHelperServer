@@ -9,8 +9,10 @@ export type GachaRecord = {
   rank: string | null;
   // 호스트가 획득 시점의 공개 일정과 대조한 결과. 생략은 추가 근거 없음, null은 판정 보류다.
   featured?: boolean | null;
+  // 소녀전선2 일반·선택 발주의 EXILIUM 원본에 명시된 5성 결과.
+  wonStatus?: 'win' | 'lose' | 'guarantee';
 };
-type CatalogItem = { name: string; kind: 'character' | 'weapon'; rank: string; hero: boolean };
+type CatalogItem = { name: string; kind: 'character' | 'weapon'; rank: string; hero: boolean; icon?: false };
 export type GachaAccount = {
   game: 'wuwa' | 'zzz' | 'hsr' | 'gfl2';
   server: string;
@@ -221,25 +223,27 @@ function featured(game: GachaAccount['game'], row: Pull): boolean | null {
 }
 
 function resultFor(row: Pull, target: boolean | null, prior: boolean | null | undefined,
-                   pickup: BannerType[3], knownInterval: boolean): Pity['result'] {
+                   pickup: BannerType[3], knownInterval: boolean, reported?: GachaRecord['wonStatus']): Pity['result'] {
   if (row.group === 'other') return 'unknown';
   if (!pickup || pickup === 100) return null;
   if (!knownInterval || target === null) return 'unknown';
   if (!target) return 'loss';
+  if (reported) return reported === 'guarantee' ? 'guaranteed' : 'win';
   // 유형별 저장 시작점은 반천으로 가정한다. 개별 회차 변경으로 보장을 재설정하지 않는다.
   return prior === null ? 'unknown' : prior === false ? 'guaranteed' : 'win';
 }
 
 // 배너와 무관하게 품목 번호로 구분한다. 같은 상시 배너에도 캐릭터와 무기가 섞인다.
-// 캐릭터 ID 형식이 확인되지 않은 게임은 돌파 차수를 표시하지 않는다.
-const characterIds: Partial<Record<GachaAccount['game'], RegExp>> = { wuwa: /^1[1-6]\d{2}$/, zzz: /^1\d{2}1$/, hsr: /^1\d{3}$/ };
+// 소녀전선2는 한국판 품목 표가 확인한 종류만 사용한다.
+const characterIds = { wuwa: /^1[1-6]\d{2}$/, zzz: /^1\d{2}1$/, hsr: /^1\d{3}$/ };
 
-function markCharacterCopies(game: GachaAccount['game'], pattern: RegExp, rows: Pull[]) {
+function markCharacterCopies(game: GachaAccount['game'], rows: Pull[]) {
   const characters = new Map<string, Pull[]>();
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
     const id = row.item_id;
-    if (!id || row.group === 'bangboo' || row.group === 'other' || !pattern.test(id)) continue;
+    if (!id || row.group === 'bangboo' || row.group === 'other') continue;
+    if (game === 'gfl2' ? row.catalogItem?.kind !== 'character' : !characterIds[game].test(id)) continue;
     if (!row.top && row.rank !== (game === 'zzz' ? '3' : '4')) continue;
     const copies = characters.get(id);
     if (copies) copies.push(row);
@@ -250,11 +254,12 @@ function markCharacterCopies(game: GachaAccount['game'], pattern: RegExp, rows: 
       let end = start + 1;
       while (end < copies.length && copies[end].time === copies[start].time) end++;
       // 한 시각에 같은 캐릭터가 여러 번 나온 경우만 순번 근거가 필요하다.
-      // 명조 순번은 같은 배너 안에서만 유효하다. 순서가 모호해도 다음 획득 차수에는 모두 센다.
+      // 명조와 소녀전선2의 순번은 같은 배너 안에서만 유효하다. 모호해도 다음 획득 차수에는 모두 센다.
       if (end - start === 1 || copies.slice(start, end).every(row =>
-        row.order_known && (game !== 'wuwa' || row.pool === copies[start].pool))) {
+        row.order_known && ((game !== 'wuwa' && game !== 'gfl2') || row.pool === copies[start].pool))) {
         for (let i = start; i < end; i++) {
-          copies[i].copy = i === 0 ? '명함' : i <= 6 ? `${i}돌` : `${i + 1}번째 획득`;
+          copies[i].copy = i === 0 ? '명함' : i <= 6 ? `${i}돌`
+            : game === 'gfl2' ? '잉여 파편' : `${i + 1}번째 획득`;
         }
       }
       start = end;
@@ -263,9 +268,15 @@ function markCharacterCopies(game: GachaAccount['game'], pattern: RegExp, rows: 
 }
 
 // 한국 일반 충전 묶음 기준의 재화 가치다. 실제 결제 금액이나 최초 충전 보너스를 추정하지 않는다.
-const charge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
-// 위 충전 기준을 쓰는 게임과 재화 이름이다. 소녀전선2는 환산 기준이 확인되지 않아 환산하지 않는다.
-export const currencyNames: Partial<Record<GachaAccount['game'], string>> = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥' };
+const commonCharge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
+const charges = {
+  wuwa: { ...commonCharge, discountPool: 'game:5' },
+  zzz: { ...commonCharge, discountPool: null },
+  hsr: { ...commonCharge, discountPool: 'game:2' },
+  // 소녀전선2는 일반 충전 6,480 + 상시 추가 1,600을 기준으로 추산한다. 초보자 10회에는 8장을 쓴다.
+  gfl2: { perPull: 150, discounted: 120, won: 130000, currency: 8080, discountPool: 'game:5' },
+};
+export const currencyNames = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥', gfl2: '붕괴결정 샤드' };
 
 export type Luck = { n: number; observed: number; expected: number; deltaPp: number };
 
@@ -275,12 +286,12 @@ function firstFifty(base: number) {
 }
 const hoyo90 = { soft: 74, mean: 1 / 0.016 };
 const hoyo50 = firstFifty(0.006);
-// mean이 null이면 확률 상승 시점만 확인됐고 이론 기대 횟수는 비교하지 않는다.
-type StackRules = Partial<Record<number, { soft: number | null; mean: number | null }>>;
+type StackRules = Partial<Record<number, { soft: number | null; mean: number }>>;
 const stackRules: Record<GachaAccount['game'], StackRules> = {
   wuwa: { 50: firstFifty(0.008), 80: { soft: 66, mean: 1 / 0.018 } },
   zzz: { 50: hoyo50, 80: { soft: 65, mean: 1 / 0.02 }, 90: hoyo90 },
-  gfl2: { 50: { soft: null, mean: null }, 70: { soft: 50, mean: null }, 80: { soft: 58, mean: null } },
+  // 한국판 군비 강화는 50회, 지정·일반 발주는 58회 연속 미획득한 다음 회부터 확률이 오른다.
+  gfl2: { 70: { soft: 51, mean: 1 / 0.0218 }, 80: { soft: 59, mean: 1 / 0.0189 } },
   hsr: { 50: hoyo50, 80: { soft: 66, mean: 1 / 0.0187 }, 90: hoyo90 },
 };
 
@@ -304,9 +315,9 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
       intervals++;
       total += segment.length;
       const limit = stackLimit(game, row.group, typeOf(game, row.pool)?.[2] ?? null, !previous);
-      // 첫 보장이 끝난 초보자 배너의 추가 획득은 실제 평균에는 포함하고 이론 비교에서는 뺀다.
+      // 초보자 추가 획득과 종합 확률이 확인되지 않은 소녀전선2 선택형도 실제 평균에는 포함한다.
       const rule = limit && stackRules[game][limit];
-      if (rule && rule.mean !== null) {
+      if (rule && (game !== 'gfl2' || ['1', '3', '4'].includes(row.banner_type))) {
         stackCount++;
         stackTotal += segment.length;
         stackExpected += rule.mean;
@@ -326,6 +337,7 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
 }
 
 export function selectionStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[], pool: string) {
+  const charge = charges[game];
   const models = new Map<string, { label: string; pickup: BannerType[3] }>();
   let pricedPulls = 0, currency = 0;
   for (const banner of banners) {
@@ -338,11 +350,10 @@ export function selectionStats(game: GachaAccount['game'], banners: Banner[], mi
     } else {
       models.set(key, { label, pickup });
     }
-    if (group === 'bangboo' || !currencyNames[game]) continue;
+    if (group === 'bangboo') continue;
     // 최고 등급 획득 전까지 쌓이는 뽑기도 환산한다. 젠존제 상시의 할인 사용 여부는 알 수 없다.
-    const discounted = (game === 'wuwa' && key === 'game:5') || (game === 'hsr' && key === 'game:2');
     pricedPulls += total;
-    currency += total * (discounted ? charge.discounted : charge.perPull);
+    currency += total * (key === charge.discountPool ? charge.discounted : charge.perPull);
   }
   return {
     models: Array.from(models, ([key, { label, pickup }]) => ({
@@ -384,8 +395,7 @@ export function buildHistory(account: GachaAccount) {
     return row;
   });
 
-  const pattern = characterIds[game];
-  if (pattern) markCharacterCopies(game, pattern, rows);
+  markCharacterCopies(game, rows);
   const banners: Banner[] = [];
   const milestones: Milestone[] = [];
   const unknown = (row: Pull) => row.rank === null || !labels[row.rank];
@@ -395,7 +405,7 @@ export function buildHistory(account: GachaAccount) {
     const cap = type?.[2] ?? null;
     const pickup = type?.[3];
     const firstCap = stackLimit(game, group, cap, true);
-    // 커뮤니티의 확률 상승 추정 시점부터 5회는 주황, 그 이후는 빨강으로 표시한다.
+    // 확률 상승 시작부터 5회는 주황, 그 이후는 빨강으로 표시한다.
     const soft = cap ? stackRules[game][cap]?.soft ?? null : null;
     const late = soft === null ? null : soft + 5;
     // GET은 최신순이다. 원본 순번이 확인된 묶음에서만 첫 획득을 1로 표시한다.
@@ -414,10 +424,17 @@ export function buildHistory(account: GachaAccount) {
     const latest = pulls[hits[0]] ?? null;
     const currentCap = latest ? cap : firstCap;
     const after = hits[0] ?? pulls.length;
-    const targets = hits.map(i => pickup && pickup !== 100 ? featured(game, pulls[i]) : null);
-    // 최신순에서 바로 다음 행이 직전 획득이다. 픽뚫 직후의 비픽업은 확정 보장과 모순된다.
+    const personal = game === 'gfl2' && ['1', '6', '7'].includes(pulls[0].banner_type);
+    const targets = hits.map(i => {
+      if (!personal) return pickup && pickup !== 100 ? featured(game, pulls[i]) : null;
+      const status = pulls[i].wonStatus;
+      return status === 'lose' ? false : status === 'win' || status === 'guarantee' ? true : null;
+    });
+    // 최신순에서 바로 다음 행이 직전 획득이다. 픽뚫 직후의 반천 성공·실패는 확정 보장과 모순된다.
     for (let i = 0; i < targets.length - 1; i++) {
-      if (targets[i] === false && targets[i + 1] === false) targets[i] = null;
+      if (targets[i + 1] === false && (targets[i] === false || (personal && pulls[hits[i]].wonStatus === 'win'))) {
+        targets[i] = null;
+      }
     }
     const target = targets[0] ?? null;
     // 초행길 워프·소전2 초보자 발주는 5성 보장을 소진해도 총 횟수까지 이용할 수 있다.
@@ -462,7 +479,7 @@ export function buildHistory(account: GachaAccount) {
         tone,
         label: !tone ? null : segment.length === limit ? '천장'
           : tone === 'early' ? '비틱' : tone === 'middle' ? '확률업' : '천장급',
-        result: resultFor(row, targets[i], targets[i + 1], pickup, !reason),
+        result: resultFor(row, targets[i], targets[i + 1], pickup, !reason, personal ? row.wonStatus : undefined),
       };
       milestones.push({
         row, offset, previous: reason ? null : previous, segment: reason ? null : segment, reason,

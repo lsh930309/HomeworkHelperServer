@@ -32,9 +32,13 @@ function imageFallback(primary: string, fallback?: string) {
   };
 }
 
+function catalogIcon(game: string, row: Pull) {
+  if (row.catalogItem && row.catalogItem.icon !== false) return catalogArt(game, row.item_id);
+}
+
 function Portrait({ game, row, children }: { game: string; row: Pull; children?: React.ReactNode }) {
   const bundled = itemArt(game, row.item_id);
-  const src = (row.catalogItem && catalogArt(game, row.item_id)) ?? bundled;
+  const src = catalogIcon(game, row) ?? bundled;
   return src ? <img key={src} className="portrait" src={src} alt="" loading="lazy" decoding="async"
     onError={imageFallback(src, bundled)}/> : children;
 }
@@ -50,7 +54,8 @@ function WinIcon() {
 }
 
 function ItemName({ row }: { row: Pull }) {
-  const win = row.group === 'character' && row.pity?.result === 'win';
+  const win = row.pity?.result === 'win'
+    && (row.group === 'character' || (row.group === 'standard' && row.catalogItem?.kind === 'character'));
   return <span>
     <b className={win ? 'item-name character-win' : 'item-name'}>{item(row)}</b>
     {row.copy && <span className="copy">{row.copy}</span>}
@@ -98,7 +103,7 @@ function BannerArt({ game, row, index }: { game: string; row: Pull; index: numbe
   const bundledHero = itemArt(game, row.item_id, 'hero');
   const bundledIcon = itemArt(game, row.item_id);
   const hero = (row.catalogItem?.hero ? catalogArt(game, row.item_id, 'hero') : undefined) ?? bundledHero;
-  const icon = (row.catalogItem && catalogArt(game, row.item_id)) ?? bundledIcon;
+  const icon = catalogIcon(game, row) ?? bundledIcon;
   const src = hero ?? icon;
   if (src) return <span className={'vista artwork ' + (hero ? 'illustration' : 'icon')} aria-hidden="true">
     <img key={src} src={src} alt="" decoding="async" onError={imageFallback(src, bundledHero ?? bundledIcon ?? icon)}/>
@@ -465,7 +470,8 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
         </div>
       </div>
     </header>
-    {account ? <Journey key={accountIndex + ':' + account.records.length} account={account}/> : <div className="wrap blank" role="status">
+    {account ? <Journey key={JSON.stringify([accountIndex, account.game, account.server, account.uid_masked, account.records.length])}
+      account={account}/> : <div className="wrap blank" role="status">
       <h2>아직 {gameNames[activeGame]} 기록이 없습니다.</h2>
       <p>위의 ‘수집 대상 등록’에서 서버와 UID를 등록하면 게임을 실행할 때 기록을 자동으로 모읍니다.</p>
       {activeGame === 'gfl2' && <p>EXILIUM에 저장한 발주 기록이 있다면 오른쪽 위의 ↓ 버튼으로 가져올 수 있습니다.</p>}
@@ -517,10 +523,10 @@ function BannerStats({ stats, game, scope }: {
                 <LuckBadge luck={pickupLuck}/>
               </> : <strong className="no-contest">해당 없음</strong>}
             </div>
-            {competing && <dl>
+            {competing && (game === 'gfl2' && !attempts ? <small>반천 판정 자료 없음</small> : <dl>
               <div><dt>성공</dt><dd>{count(wins)} / {count(attempts)}회</dd></div>
               <div><dt>기대</dt><dd>{pickupLuck ? (100 * pickupLuck.expected / pickupLuck.n).toFixed(1) + '%' : '—'}</dd></div>
-            </dl>}
+            </dl>)}
           </div>
         </div>
       )}
@@ -529,13 +535,12 @@ function BannerStats({ stats, game, scope }: {
         <div className="stat-main">
           <span>누적 원화 환산</span>
           <strong>{won === null ? '—' : count(won) + '원'}</strong>
-          {won !== null && <small>무료 재화 포함</small>}
-          {!currencyName && <small>환산 기준 미확인</small>}
+          {won !== null && <small>{game === 'gfl2' ? '추정액 · ' : ''}무료 재화 포함</small>}
         </div>
-        {currencyName && <dl>
+        <dl>
           <div><dt>환산</dt><dd>{count(pricedPulls)}회</dd></div>
           <div><dt>{currencyName}</dt><dd>{count(currency)}개</dd></div>
-        </dl>}
+        </dl>
       </div>
     </div>
   </section>;
@@ -543,9 +548,13 @@ function BannerStats({ stats, game, scope }: {
 
 function Journey({ account }: { account: GachaAccount }) {
   const [catalog, setCatalog] = React.useState(account.catalog);
-  React.useEffect(() => watchCatalog(account, items => {
-    setCatalog(previous => ({ ...previous, ...items }));
-  }), [account]);
+  React.useEffect(() => {
+    // 동기화 후 이력 건수가 같아도 품목 표나 등록 그림이 바뀔 수 있다.
+    setCatalog(account.catalog);
+    return watchCatalog(account, items => {
+      setCatalog(previous => ({ ...previous, ...items }));
+    });
+  }, [account]);
   const { rows, groups, banners, ranks, milestones } = React.useMemo(
     () => buildHistory(withItemNames({ ...account, catalog })), [account, catalog]);
   const visible = banners.filter((b): b is BannerCard => b.latest !== null);

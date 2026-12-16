@@ -218,6 +218,56 @@ def test_same_records_match_earlier_backup_in_either_direction(dashboard, active
         assert [r["pull_number"] for r in before] == list(range(1, 11))
 
 
+@pytest.mark.parametrize("backup_first", [True, False])
+def test_unranked_overlap_preserves_source_and_appends_new_record(dashboard, active, site, backup_first):
+    # 게임은 등급을 제공하지 않는다. 양쪽에 같은 열 건이 있고 나중에 합치는 쪽에만 새 발주가 있다.
+    archive = [row(item, pull_number=i) for i, item in enumerate(ITEMS, 1)]
+    direct = [pull(item, order=i, rarity=None) for i, item in enumerate(reversed(ITEMS))]
+    extra = row(1066, type_id=6, pool_id=24001, wonStatus="win")
+    site.data = backup(*archive)
+    if backup_first:
+        assert sync(dashboard)["changed"] == 10
+    else:
+        submit(dashboard, active, result(*direct), 10)
+    before = records(dashboard, OWNER)
+    assert [int(r["item_id"]) for r in before] == ITEMS
+    assert before[-1]["rank"] == ("5" if backup_first else None)
+    if backup_first:
+        submit(dashboard, active, result(*direct, pull(1066, poolType=6, poolId=24001, rarity=None)), 1)
+    else:
+        site.data = backup(*archive, extra)
+        update = sync(dashboard)
+        assert (update["matched"], update["changed"]) == (10, 1)
+    after = records(dashboard, OWNER)
+    assert [r for r in after if r["banner_type"] == "3"] == before
+    assert [r["item_id"] for r in after if r["banner_type"] == "6"] == ["1066"]
+    assert records(dashboard, OTHER) == []
+    assert sync(dashboard)["changed"] == 0
+    assert records(dashboard, OWNER) == after
+
+
+def test_backup_projects_only_explicit_compatible_top_results_on_personal_banners(dashboard, site):
+    site.data = backup(
+        row(1066, type_id=1, wonStatus="win"),
+        row(1066, type_id=6, wonStatus="lose", isFirstGuarantee=False),
+        row(10002, type_id=7, rarity=5, wonStatus="guarantee", isFirstGuarantee=True),
+        row(1066, type_id=3, wonStatus="lose"),
+        row(10002, type_id=4, rarity=5, wonStatus="win"),
+        row(1038, type_id=6, rarity=4, wonStatus="win", time=STAMP + 1),
+        row(1067, type_id=6, rarity=5, wonStatus="win", isFirstGuarantee=True, time=STAMP + 2),
+        row(1068, type_id=6, rarity=5, wonStatus="lose", isFirstGuarantee=True, time=STAMP + 3),
+        row(1069, type_id=6, rarity=5, isFirstGuarantee=False, time=STAMP + 4),
+    )
+    assert sync(dashboard, first=True)["changed"] == 9
+    before = records(dashboard, OWNER)
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    shown = sorted((r["banner_type"], r["item_id"], r["wonStatus"])
+                   for r in account["records"] if "wonStatus" in r)
+    assert shown == [("1", "1066", "win"), ("6", "1066", "lose"), ("7", "10002", "guarantee")]
+    assert all("isFirstGuarantee" not in r for r in account["records"])
+    assert records(dashboard, OWNER) == before
+
+
 def test_unknown_round_and_rarity_are_not_invented_for_export(dashboard, active, site):
     site.data = backup(FIRST)
     unknown = pull(1066, poolType=6, rarity=None)
@@ -229,9 +279,9 @@ def test_unknown_round_and_rarity_are_not_invented_for_export(dashboard, active,
     assert not site.writes
 
 
-@pytest.mark.parametrize("conflict", ["order", "size", "round", "rank"])
+@pytest.mark.parametrize("conflict", ["order", "size", "round", "item", "rank"])
 def test_conflicting_batch_blocks_other_new_types(client, active, conflict):
-    batch = [pull(101), pull(102, order=1)]
+    batch = [pull(101, rarity=3 if conflict == "rank" else None), pull(102, order=1)]
     submit(client, active, result(*batch), 2)
     before = records(client, OWNER)
     if conflict == "order":
@@ -240,6 +290,8 @@ def test_conflicting_batch_blocks_other_new_types(client, active, conflict):
         batch.pop()
     elif conflict == "round":
         batch[0]["poolId"] += 1
+    elif conflict == "item":
+        batch[0]["itemId"] = "103"
     else:
         batch[0]["rarity"] = 4
     data = result(pull(poolType=4), *batch)

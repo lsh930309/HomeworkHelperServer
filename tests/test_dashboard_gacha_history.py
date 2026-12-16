@@ -14,9 +14,12 @@ DASHBOARD = "/api/dashboard/gacha-history"
 
 
 @pytest.fixture
-def dashboard(client):
+def dashboard(client, monkeypatch):
+    from src.api import gacha_history_routes
     from src.api.dashboard import router
 
+    # 이력 화면의 격리 검사는 인증서 파일과 OS 신뢰 저장소에 접근하지 않는다.
+    monkeypatch.setattr(gacha_history_routes, "gfl2_capture_trusted", lambda: False)
     client.app.include_router(router)
     return client
 

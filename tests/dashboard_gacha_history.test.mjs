@@ -432,6 +432,7 @@ test('최고 등급 획득 간격 색은 게임별 확률 상승과 후반 경�
   for (const [game, banner_type, cap, orange, red] of [
     ['wuwa', '1', 80, 66, 71], ['wuwa', '2', 80, 66, 71],
     ['zzz', '2', 90, 74, 79], ['zzz', '3', 80, 65, 70],
+    ['gfl2', '1', 80, 59, 64], ['gfl2', '3', 80, 59, 64], ['gfl2', '4', 70, 51, 56],
     ['hsr', '11', 90, 74, 79], ['hsr', '12', 80, 66, 71],
   ]) {
     const top = game === 'zzz' ? '4' : '5';
@@ -575,6 +576,9 @@ test('40회 만에 획득한 실제 2.5%와 게임별 일반·최초 50회 보�
     ['hsr', '11', 62.5, 0.9],
     ['zzz', '3', 50, 0.5],
     ['zzz', '5', 50, 0.5],
+    ['gfl2', '1', 52.91005291, 0.61],
+    ['gfl2', '3', 52.91005291, 0.61],
+    ['gfl2', '4', 45.87155963, 0.32],
     ['hsr', '12', 53.47593583, 0.63],
     ['wuwa', '5', 41.34466923, 0.08130850],
     ['zzz', '1', 43.30848206, 0.19098349],
@@ -694,14 +698,62 @@ test('소녀전선2는 확정된 규칙 표로 명조·젠존제와 같은 스�
   assert.ok(card('game:6:61'));
   assert.equal(card('game:6').total, 1);
   assert.equal(card('game:6').cap, 80);
-  // 확률 상승 시작(80회는 58회)으로 색을 정한다.
-  assert.equal(data.milestones.find(m => m.row.pool === 'game:3').row.pity.tone, 'early');
-  // 천장 평균은 집계하되 이론 기대값과 원화 환산은 확인된 기준이 없어 비교하지 않는다.
-  const stats = statsFor(data, 'gfl2');
-  assert.ok(stats.models.length > 0);
-  assert.ok(stats.models.every(model => model.stackLuck === null));
-  assert.equal(stats.won, null);
-  assert.equal(stats.pricedPulls, 0);
+  // 선택형 인형은 실측 평균에만 들어가고 지정 발주의 이론 비교에 섞이지 않는다.
+  const [characters] = statsFor(data, 'gfl2', 'character').models;
+  assert.deepEqual([characters.intervals, characters.stackLuck.n, characters.stackLuck.observed], [4, 3, 4]);
+  close(characters.stackLuck.expected, 158.73015873);
+  assert.deepEqual([characters.attempts, characters.wins], [2, 1]);
+  for (const type of ['5', '6', '7']) {
+    const model = singleModel(history(initial(10, type, '1066'), 'gfl2'), 'gfl2');
+    assert.equal(model.average, 10);
+    assert.equal(model.stackLuck, null);
+  }
+});
+
+test('소녀전선2는 인형만 배너를 넘어서 획득 차수를 세며 동시각의 서로 다른 유형은 순서를 확정하지 않는다', () => {
+  const doll = { item_id: '1066', catalogItem: { kind: 'character', rank: '5' } };
+  const copies = rows => history(rows, 'gfl2').rows.map(r => r.copy);
+  const entries = Array.from({ length: 8 }, (_, i) =>
+    pull('2026-06-0' + (8 - i), '5', { ...doll, banner_type: i % 2 ? '1' : '3' }));
+  assert.deepEqual(copies(entries), ['잉여 파편', '6돌', '5돌', '4돌', '3돌', '2돌', '1돌', '명함']);
+  assert.deepEqual(copies([entries[0]]), ['명함']);
+  const tied = { ...entries[2], order_known: true };
+  assert.deepEqual(copies([entries[0], tied, tied]), ['2돌', '1돌', '명함']);
+  assert.deepEqual(copies([entries[0], tied, { ...tied, banner_type: '1' }]), ['2돌', null, null]);
+  assert.deepEqual(copies([tied, { ...tied, order_known: undefined }]), [null, null]);
+  assert.deepEqual(copies([
+    pull('2026-06-02', '5', { item_id: '10002', catalogItem: { kind: 'weapon', rank: '5' } }),
+    pull('2026-06-01', '5', { item_id: '1066' }),
+    pull('2026-05-01', '4', { item_id: '1038', catalogItem: { kind: 'character', rank: '4' } }),
+  ]), [null, null, '명함']);
+});
+
+test('소녀전선2는 150개, 초보자만 120개로 계산하며 선택한 발주만 한국 일반 충전 가치로 환산한다', () => {
+  const types = ['1', '3', '4', '6', '7', ...Array(10).fill('5'), '8', '9', '10', '999'];
+  const data = history(types.map(banner_type => pull('2026-01-01', '3', { banner_type, banner_id: '42' })), 'gfl2');
+  for (const [key, count, units, won] of [
+    ['', 15, 1950, 31374], ['character', 2, 300, 4827], ['game:7:42', 1, 150, 2413],
+    ['game:5', 10, 1200, 19307], ['other', 0, 0, null],
+  ]) {
+    const stats = statsFor(data, 'gfl2', key);
+    assert.deepEqual([stats.pricedPulls, stats.currency, stats.won], [count, units, won], key);
+  }
+});
+
+test('소녀전선2 개인 선택형은 원본의 승패만 세고 확정 획득과 미상은 반천 분모에서 뺀다', () => {
+  for (const banner_type of ['1', '6', '7']) {
+    const data = (...results) => history(results.map((wonStatus, i) =>
+      pull('2026-02-0' + (8 - i), '5', { banner_type, banner_id: '61', wonStatus })), 'gfl2');
+    const saved = data('guarantee', 'lose', 'win', undefined);
+    assert.deepEqual(saved.rows.map(r => r.pity.result), ['guaranteed', 'loss', 'win', 'unknown']);
+    const model = singleModel(saved, 'gfl2');
+    assert.deepEqual([model.attempts, model.wins, model.winRate], [2, 1, 50]);
+    assert.equal(model.pickupLuck.deltaPp, banner_type === '7' ? -25 : 0);
+    assert.match(data('lose').banners[0].next, /확천/);
+    assert.equal(data('win', 'lose').rows[0].pity.result, 'unknown');
+    assert.equal(data('lose', 'lose').rows[0].pity.result, 'unknown');
+    assert.equal(data(undefined, 'lose').rows[0].pity.result, 'unknown');
+  }
 });
 
 test('소녀전선2 초보자 발주는 첫 5성 뒤에도 총 50회까지 열려 있다', () => {

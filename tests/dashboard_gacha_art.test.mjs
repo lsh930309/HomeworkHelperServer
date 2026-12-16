@@ -855,6 +855,65 @@ function catalogTab(t, respond) {
   };
 }
 
+test('소녀전선2는 인형·무기의 그림이 없어도 이름과 5성 스택을 표시하고 그림만 나중에 보완한다', async t => {
+  const source = {
+    ...account('gfl2', [
+      pull('1080', { banner_type: '3', rank: null, featured: true }),
+      pull('10002', { banner_type: '4', rank: null, featured: false }),
+    ]),
+    catalog: {
+      1080: { name: '새 인형', kind: 'character', rank: '5', hero: false, icon: false },
+      10002: { name: '새 장비', kind: 'weapon', rank: '5', hero: false, icon: false },
+    },
+  };
+  const snapshot = structuredClone(source);
+  const before = render([source]);
+  const cards = cardsIn(before);
+  assert.equal(cards.length, 2);
+  assert.match(textIn(cards[0]), /새 인형.*명함.*1회/);
+  assert.match(textIn(cards[1]), /새 장비.*1회/);
+  assert.doesNotMatch(cards[1], /class="copy"/);
+  assert.doesNotMatch(before, /gacha-art\/gfl2\//);
+  const stats = textIn(statsIn(before));
+  assert.match(stats, /평균 스택 1\.0회 획득률 \+98\.11%p.*기대 52\.9회/);
+  assert.match(stats, /2,413원 추정액 · 무료 재화 포함.*환산 1회 붕괴결정 샤드 150개/);
+  const { rows } = buildHistory(withItemNames(source));
+  assert.deepEqual(rows.map(r => [r.rankLabel, r.pity.count]), [['5성', 1], ['5성', 1]]);
+  assert.equal(filterHistory(rows, { period: 'all', pool: '', rank: '5성', search: '새 장비' }).length, 1);
+
+  const tab = catalogTab(t, url => url.endsWith('/1080')
+    ? { name: '새 인형', kind: 'character', rank: '5', hero: true }
+    : { name: '새 장비', kind: 'weapon', rank: '5', hero: false });
+  const updated = {};
+  const stop = watchCatalog(source, patch => Object.assign(updated, patch));
+  await tab.next();
+  assert.equal(tab.timers.size, 0);
+  stop();
+  const after = render([{ ...source, catalog: updated }]);
+  assert.match(after, /gacha-art\/gfl2\/1080\/hero/);
+  assert.match(after, /gacha-art\/gfl2\/10002\/icon/);
+  assert.equal(statsIn(after), statsIn(before));
+  assert.deepEqual(source, snapshot);
+});
+
+test('소녀전선2 일반 발주는 명시된 반천 승리의 왕관과 인형 이름 강조를 구분한다', () => {
+  const display = (kind, wonStatus) => render([{
+    ...account('gfl2', [pull('1066', { banner_type: '1', rank: '5', wonStatus })]),
+    catalog: { 1066: { name: '선택 대상', kind, rank: '5', hero: false, icon: false } },
+  }]);
+  for (const kind of ['character', 'weapon']) {
+    const html = display(kind, 'win');
+    const [card] = cardsIn(html);
+    assert.match(card, /aria-label="반천장 성공"/);
+    assert.equal(card.includes('character-win'), kind === 'character');
+    assert.match(textIn(statsIn(html)), /성공 1 \/ 1회/);
+  }
+  const unknown = display('character');
+  assert.doesNotMatch(cardsIn(unknown)[0], /character-win|aria-label="반천장 성공"/);
+  assert.match(textIn(statsIn(unknown)), /반천 판정 자료 없음/);
+  assert.doesNotMatch(textIn(statsIn(unknown)), /성공 0 \/ 0회/);
+});
+
 test('열린 기록에서 빠진 도감만 한 번씩 읽고 일시 장애에서 회복하면 조회를 끝낸다', async t => {
   const item = { name: '새 공명자', kind: 'character', rank: '5', hero: true };
   const source = account('wuwa', [

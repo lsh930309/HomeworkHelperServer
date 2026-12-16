@@ -44,15 +44,18 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
   for (const { item_id: id, rank } of records) {
     if (!id || Object.prototype.hasOwnProperty.call(labels, id) || !catalogPath(game, id)) continue;
     const item = catalog?.[id];
-    if (item && (item.kind !== 'character' || item.hero)) continue;
+    if (item && item.icon !== false && (item.kind !== 'character' || item.hero)) continue;
     if (!ranks.has(id)) ranks.set(id, new Set());
     if (rank !== null) ranks.get(id)!.add(rank);
+    if (item) ranks.get(id)!.add(item.rank);
   }
   const slow = 15 * 60_000;
   const now = Date.now();
   const pending = [...ranks].filter(([, seen]) => seen.size <= 1).map(([id, seen]) => {
-    const delay = catalog?.[id] ? slow : 2_000;
-    return { id, seen, delay, due: now + delay, heroOnly: !!catalog?.[id] };
+    const item = catalog?.[id];
+    const heroOnly = !!item && item.icon !== false;
+    const delay = heroOnly ? slow : 2_000;
+    return { id, seen, delay, due: now + delay, heroOnly };
   });
   if (!pending.length) return () => {};
 
@@ -122,7 +125,7 @@ export function withItemNames(account: GachaAccount): GachaAccount {
     const id = record.item_id;
     if (typeof id !== 'string') return record;
     const entry = catalog?.[id];
-    if (entry && catalogArt(game, id) && (record.rank === null || record.rank === entry.rank)) {
+    if (entry && catalogPath(game, id) && (record.rank === null || record.rank === entry.rank)) {
       const rank = record.rank ?? (game === 'gfl2' ? entry.rank : null);
       return { ...record, rank, name: entry.name, originalName: record.name, catalogItem: entry };
     }

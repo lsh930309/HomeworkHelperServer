@@ -468,7 +468,7 @@ def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, c
 def test_gfl2_collected_rows_without_rank_attach_catalog_rank_but_keep_source_rank(dashboard, monkeypatch):
     """게임 기록 API에는 등급·이름이 없다. 응답은 원본의 빈 등급을 그대로 두고 도감 등급을 함께 연결해
     화면이 표시·통계 직전에 채우게 한다. 도감에 없는 품목은 연결하지 않는다."""
-    from src.core import gacha_catalog_sources
+    from src.core import gacha_catalog_sources, gfl2_table
     from src.data import database, models
 
     with database.SessionLocal.begin() as db:
@@ -495,3 +495,24 @@ def test_gfl2_collected_rows_without_rank_attach_catalog_rank_but_keep_source_ra
     assert account["catalog"] == {"1066": {"name": "보이마스티나", "kind": "character", "rank": "5", "hero": True}}
     assert {(r["item_id"], r["rank"], r["name"]) for r in account["records"]} == {
         ("1066", None, None), ("1080", None, None)}
+
+    # 표가 생기고 그림은 여전히 없을 때, 조회가 자료를 등록하거나 DB 원본을 보완해서는 안 된다.
+    table = {"1066": ("다른 표기", "character", "5", None), "1080": ("새 인형", "character", "5", None)}
+    monkeypatch.setattr(gfl2_table, "read_items", lambda: table)
+    before = records(dashboard, dict(game="gfl2", server="asia", uid="001"))
+    sync()
+    waiting, = dashboard.get(DASHBOARD).json()["accounts"]
+    assert waiting["records"] == account["records"]
+    assert waiting["catalog"]["1066"] == account["catalog"]["1066"]
+    assert waiting["catalog"]["1080"] == dict(name="새 인형", kind="character", rank="5", hero=False, icon=False)
+    assert dashboard.get(f"{ART}/gfl2/1080/icon").status_code == 404
+
+    # 별도 이력 추가 없이 그림이 복구되면 기존 ZIP 등록과 재조회 경로를 탄다.
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item",
+                        lambda *args, **opts: dict(art("새 인형", "5"), kind="character", hero=png("yellow")))
+    sync()
+    table.clear()
+    ready, = dashboard.get(DASHBOARD).json()["accounts"]
+    assert ready["catalog"]["1080"] == dict(name="새 인형", kind="character", rank="5", hero=True)
+    assert dashboard.get(f"{ART}/gfl2/1080/icon").content == png("green")
+    assert records(dashboard, dict(game="gfl2", server="asia", uid="001")) == before

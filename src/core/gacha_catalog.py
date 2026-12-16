@@ -11,6 +11,7 @@ from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
 from PIL import Image
 
+from src.core import gacha_gfl2_sources
 from src.utils.app_paths import get_gacha_catalog_dir
 from src.utils.common import get_bundle_resource_path
 
@@ -196,6 +197,7 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
 def attach_catalog(accounts: list[dict]) -> None:
     """현재 응답 안에서만 고유 품목을 한 번씩 읽고 계정별 이력과 일치하는 정보만 연결한다."""
     items = {}
+    catalogs = {}
     for account in accounts:
         game = account["game"]
         ranks = {}
@@ -206,7 +208,15 @@ def attach_catalog(accounts: list[dict]) -> None:
         for item_id, observed in ranks.items():
             key = game, item_id
             if key not in items:
-                items[key] = read_catalog_item(game, item_id)
+                item = read_catalog_item(game, item_id)
+                if item is None and game == "gfl2" and _supported(game, item_id):
+                    # 그림이 준비되지 않아도 한국판 품목 표로 이름과 등급을 표시한다.
+                    # 이 정보는 응답에만 넣고 그림 보완은 미등록 품목으로 계속 진행한다.
+                    client = gacha_gfl2_sources.client_item(item_id, catalogs)
+                    if client is not None:
+                        name, kind, rank, _ = client
+                        item = {"name": name, "kind": kind, "rank": rank, "hero": False, "icon": False}
+                items[key] = item
             item = items[key]
             if item and observed <= {None, item["rank"]}:
                 catalog[item_id] = item
