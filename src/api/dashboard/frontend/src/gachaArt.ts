@@ -113,7 +113,7 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
   };
 }
 
-// 도감은 표시·검색에만 사용한다. 이력에 없는 등급은 도감으로 채우지 않는다.
+// 도감은 표시·검색에 사용한다. 원본이 등급을 주지 않는 소녀전선2만 빈 등급을 도감 등급으로 채운다.
 export function withItemNames(account: GachaAccount): GachaAccount {
   const { game, catalog } = account;
   if (game === 'hsr') return account;
@@ -123,7 +123,8 @@ export function withItemNames(account: GachaAccount): GachaAccount {
     if (typeof id !== 'string') return record;
     const entry = catalog?.[id];
     if (entry && catalogArt(game, id) && (record.rank === null || record.rank === entry.rank)) {
-      return { ...record, name: entry.name, originalName: record.name, catalogItem: entry };
+      const rank = record.rank ?? (game === 'gfl2' ? entry.rank : null);
+      return { ...record, rank, name: entry.name, originalName: record.name, catalogItem: entry };
     }
     if (!Object.prototype.hasOwnProperty.call(labels, id)) return record;
     const name = labels[id];

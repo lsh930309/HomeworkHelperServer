@@ -57,6 +57,17 @@ const pull = (id, fields = {}) => ({
 const cardsIn = html => [...html.matchAll(/<button [^>]*class="pool-card [^>]+>.*?<\/button>/gs)].map(m => m[0]);
 const statsIn = html => html.match(/<section class="account-stats".*?<\/section>/s)[0];
 const textIn = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+// 헤더의 대화상자 버튼을 영역별로 센다. 계정 영역(owner)에는 수집 대상 버튼, 기록 영역(record-actions)에는
+// 가져오기·내보내기와 사이트 선택 버튼만 있다.
+const dialogButtons = (html, area) => html.match(area === 'owner'
+  ? /<div class="owner">.*?<div class="record-actions">/s : /<div class="record-actions">.*?<\/header>/s)[0]
+  .match(/<button [^>]*aria-haspopup="dialog"[^>]*>.*?<\/button>/gs) ?? [];
+const assertTargetButton = html => {
+  const [target, ...rest] = dialogButtons(html, 'owner');
+  assert.equal(rest.length, 0);
+  assert.match(target, /class="transfer-target"/);
+  assert.match(textIn(target), /수집 대상/);
+};
 
 test('명조 계정과 새로고침 뒤에 두 대화상자 버튼을 표시하고 고정 주소는 각 창에서만 연다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
@@ -65,8 +76,9 @@ test('명조 계정과 새로고침 뒤에 두 대화상자 버튼을 표시하�
   const header = html.match(/<header\b.*?<\/header>/s)[0];
   assert.match(header, /계정.*<select.*••••1234.*새로고침<\/button>.*aria-haspopup="dialog"/s);
   assert.doesNotMatch(html, /<dialog|wuwatracker\.com/);
-  const buttons = header.match(/<button [^>]*aria-haspopup="dialog"[^>]*>.*?<\/button>/gs);
-  assert.equal(buttons?.length, 2);
+  const buttons = dialogButtons(header, 'record-actions');
+  assert.equal(buttons.length, 2);
+  assertTargetButton(header);
   const settings = 'https://wuwatracker.com/ko/settings?category=data';
   for (const [button, direction, action, urls] of [
     [buttons[0], 'export', /복원/, ['https://wuwatracker.com/ko/import', settings]],
@@ -108,7 +120,10 @@ test('명조 계정에 기록이 없어도 버튼을 제공하고 다른 게임�
     assert.doesNotMatch(html, /wuwatracker\.com|WuWa Tracker/);
   }
   assert.doesNotMatch(render(accounts, 'hsr'), /aria-haspopup="dialog"/);
-  assert.equal(render(accounts, 'wuwa').match(/aria-haspopup="dialog"/g)?.length, 2);
+  const wuwa = render(accounts, 'wuwa');
+  assert.equal(wuwa.match(/aria-haspopup="dialog"/g)?.length, 3);
+  assert.equal(dialogButtons(wuwa, 'record-actions').length, 2);
+  assertTargetButton(wuwa);
 });
 
 test('젠존제는 두 방향 모두 rng.moe를 기본으로 열고 명조에는 사이트 선택이 없다', t => {
@@ -116,8 +131,11 @@ test('젠존제는 두 방향 모두 rng.moe를 기본으로 열고 명조에는
   const zzz = account('zzz', [pull('1191')]);
   const accounts = [account('wuwa', []), zzz];
   const header = render(accounts, 'zzz').match(/<header\b.*?<\/header>/s)[0];
-  assert.equal(header.match(/aria-haspopup="dialog"/g)?.length, 3);
-  assert.match(header, /transfer-target.*rng\.moe.*transfer-open.*transfer-open/s);
+  assert.equal(header.match(/aria-haspopup="dialog"/g)?.length, 4);
+  const actions = dialogButtons(header, 'record-actions');
+  assert.equal(actions.length, 3);
+  assert.match(actions.join(''), /transfer-target.*rng\.moe.*transfer-open.*transfer-open/s);
+  assertTargetButton(header);
   assert.doesNotMatch(header, /stardb\.gg|zzz\.rng\.moe|<dialog/);
   for (const direction of ['import', 'export']) {
     const initial = dialog(zzz, direction);
@@ -142,12 +160,13 @@ test('소녀전선2는 첫 기록이 없어도 가져올 수 있고 등록 후 �
   const another = account('wuwa', [pull('1404')]);
   const source = { ...account('gfl2', [pull('1066', { banner_type: '3', rank: '5' })]),
     server: 'haoplay-kr', uid_masked: '••••3456' };
-  const buttons = html => html.match(/<button [^>]*aria-haspopup="dialog"[^>]*>.*?<\/button>/gs);
+  const buttons = html => dialogButtons(html, 'record-actions');
   for (const html of [render([]), render([another], 'gfl2')]) {
     assert.match(textIn(html), /소녀전선\s*2/);
     assert.match(textIn(html), /등록된 계정 없음/);
     assert.match(textIn(html), /새로고침/);
-    assert.equal(buttons(html)?.length, 2);
+    assert.equal(buttons(html).length, 2);
+    assertTargetButton(html);
     const [up, down] = buttons(html);
     assert.match(up, /disabled/);
     assert.doesNotMatch(down, /disabled/);
@@ -157,7 +176,9 @@ test('소녀전선2는 첫 기록이 없어도 가져올 수 있고 등록 후 �
   assert.match(textIn(registered), /haoplay-kr · ••••3456/);
   assert.match(textIn(registered), /자동 수집 꺼짐/);
   const enabled = { ...source, collection_enabled: true };
-  assert.match(textIn(render([enabled], 'gfl2')), /자동 수집 허용/);
+  // 수집을 허용했어도 호스트 CA 신뢰 전에는 '자동 수집 켜기' 버튼, 신뢰 뒤에는 켜짐 상태를 표시한다.
+  assert.match(textIn(render([enabled], 'gfl2')), /자동 수집 켜기/);
+  assert.match(textIn(render([{ ...enabled, capture_trusted: true }], 'gfl2')), /자동 수집 켜짐/);
   const waiting = render([{ ...enabled, records: [] }], 'gfl2');
   assert.match(textIn(waiting), /수집 대상/);
   assert.match(buttons(waiting)[0], /disabled/);
@@ -767,6 +788,34 @@ test('새 품목 도감이 등급이나 픽업 여부를 추정하지 않으며 
     assert.match(html, /원문/);
     assert.doesNotMatch(html, /새 공명자|gacha-art/);
   }
+});
+
+test('소녀전선2만 원본의 빈 등급을 도감 등급으로 채워 표시·최고 등급·통계에 쓰고 원본과 미등록 품목은 그대로 둔다', () => {
+  const entry = { name: '보이마스티나', kind: 'character', rank: '5', hero: false };
+  const source = account('gfl2', [
+    pull('1066', { banner_type: '3', rank: null }),
+    pull('1080', { banner_type: '3', rank: null }),
+    pull('1066', { banner_type: '3', rank: null }),
+  ]);
+  source.catalog = { 1066: entry };
+  const snapshot = structuredClone(source);
+  const { rows, banners, ranks, milestones } = buildHistory(withItemNames(source));
+  assert.deepEqual(rows.map(r => [r.item_id, r.rank, r.rankLabel, r.top]), [
+    ['1066', '5', '5성', true], ['1080', null, '미상', false], ['1066', '5', '5성', true],
+  ]);
+  assert.deepEqual(ranks, ['5성', '미상']);
+  assert.deepEqual(milestones.map(m => m.row.index), [0, 2]);
+  assert.equal(banners[0].latest, rows[0]);
+  assert.equal(banners[0].reason, '5성 획득 2건');
+  assert.deepEqual(source, snapshot);
+  // 도감이 없으면 같은 기록은 미상으로 남는다.
+  const bare = buildHistory(withItemNames({ ...source, catalog: undefined }));
+  assert.deepEqual(bare.rows.map(r => r.rankLabel), ['미상', '미상', '미상']);
+  assert.equal(bare.milestones.length, 0);
+  // 명조의 빈 등급은 도감 등급으로 채우지 않는다.
+  const wuwa = { ...account('wuwa', [pull('9998', { rank: null })]), catalog: { 9998: entry } };
+  const [row] = buildHistory(withItemNames(wuwa)).rows;
+  assert.deepEqual([row.name, row.rank, row.rankLabel, row.top], [entry.name, null, '미상', false]);
 });
 
 // 외부 통신이나 실제 대기 없이 열린 탭의 요청·타이머·취소 경계를 확인한다.

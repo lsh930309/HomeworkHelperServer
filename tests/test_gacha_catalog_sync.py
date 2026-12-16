@@ -462,8 +462,9 @@ def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, c
     assert dashboard.get(url + "/hero").content == png("yellow")
 
 
-def test_gfl2_collected_rows_without_rank_link_catalog_name_but_keep_unknown_rank(dashboard, monkeypatch):
-    """게임 기록 API에는 등급·이름이 없다. 도감은 이름·그림만 연결하고 원본의 빈 등급은 그대로 둔다."""
+def test_gfl2_collected_rows_without_rank_attach_catalog_rank_but_keep_source_rank(dashboard, monkeypatch):
+    """게임 기록 API에는 등급·이름이 없다. 응답은 원본의 빈 등급을 그대로 두고 도감 등급을 함께 연결해
+    화면이 표시·통계 직전에 채우게 한다. 도감에 없는 품목은 연결하지 않는다."""
     from src.core import gacha_catalog_sources
     from src.data import database, models
 
