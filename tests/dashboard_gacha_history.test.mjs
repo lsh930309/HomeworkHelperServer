@@ -498,14 +498,15 @@ test('젠존제 계정 전체와 개별 선택 모두 캐릭터 50%와 무기 75
   assert.deepEqual([character.intervals, character.average, character.wins, character.attempts], [4, 1.25, 2, 3]);
   close(character.winRate, 66.66666667);
   assert.deepEqual([character.stackLuck.n, character.stackLuck.observed, character.stackLuck.expected], [4, 5, 250]);
-  close(character.stackLuck.deltaPp, 78.4);
+  assert.equal(character.stackLuck.deltaPulls, -61.2);
   assert.equal(character.pickupLuck.expected, 1.5);
   close(character.pickupLuck.deltaPp, 16.66666667);
   assert.deepEqual([weapon.intervals, weapon.average, weapon.wins, weapon.attempts, weapon.winRate], [2, 2, 2, 2, 100]);
-  assert.deepEqual(weapon.stackLuck, { n: 2, observed: 4, expected: 100, deltaPp: 48 });
+  assert.deepEqual(weapon.stackLuck, { n: 2, observed: 4, expected: 100, deltaPulls: -48 });
   assert.deepEqual(weapon.pickupLuck, { n: 2, observed: 2, expected: 1.5, deltaPp: 25 });
   assert.deepEqual([standard.intervals, standard.average, standard.competing, standard.pickupLuck], [2, 1, false, null]);
   close(standard.stackLuck.expected, 105.80848206);
+  assert.equal(standard.stackLuck.deltaPulls, -51.9);
   for (const [pool, group, model, count] of [
     ['game:2', 'character', character, 5], ['game:3', 'weapon', weapon, 4],
   ]) {
@@ -568,40 +569,40 @@ function close(actual, expected, epsilon = 1e-6) {
     '기댓값 ' + expected + ', 실제 ' + actual);
 }
 
-test('40회 만에 획득한 실제 2.5%와 게임별 일반·최초 50회 보장 기대 획득률의 차이를 구한다', () => {
+test('40회에 획득한 구간은 게임별 일반·최초 보장 기댓값과 횟수로 비교한다', () => {
   // 최초 50회 기댓값은 매 회차에 처음 획득하는 확률로 가중 평균한 값이다.
-  for (const [game, type, mean, deltaPp] of [
-    ['wuwa', '1', 55.55555556, 0.7],
-    ['zzz', '2', 62.5, 0.9],
-    ['hsr', '11', 62.5, 0.9],
-    ['zzz', '3', 50, 0.5],
-    ['zzz', '5', 50, 0.5],
-    ['gfl2', '1', 52.91005291, 0.61],
-    ['gfl2', '3', 52.91005291, 0.61],
-    ['gfl2', '4', 45.87155963, 0.32],
-    ['hsr', '12', 53.47593583, 0.63],
-    ['wuwa', '5', 41.34466923, 0.08130850],
-    ['zzz', '1', 43.30848206, 0.19098349],
-    ['hsr', '2', 43.30848206, 0.19098349],
+  for (const [game, type, mean, deltaPulls] of [
+    ['wuwa', '1', 55.55555556, -15.6],
+    ['zzz', '2', 62.5, -22.5],
+    ['hsr', '11', 62.5, -22.5],
+    ['zzz', '3', 50, -10],
+    ['zzz', '5', 50, -10],
+    ['gfl2', '1', 52.91005291, -12.9],
+    ['gfl2', '3', 52.91005291, -12.9],
+    ['gfl2', '4', 45.87155963, -5.9],
+    ['hsr', '12', 53.47593583, -13.5],
+    ['wuwa', '5', 41.34466923, -1.3],
+    ['zzz', '1', 43.30848206, -3.3],
+    ['hsr', '2', 43.30848206, -3.3],
   ]) {
     const data = history(initial(40, type, '007', game === 'zzz' ? '4' : '5'), game);
     const { stackLuck, pickupLuck } = singleModel(data, game);
     assert.deepEqual([stackLuck.n, stackLuck.observed], [1, 40]);
     close(stackLuck.expected, mean);
-    close(stackLuck.deltaPp, deltaPp);
+    assert.equal(stackLuck.deltaPulls, deltaPulls);
     assert.equal(pickupLuck, null);
   }
 });
 
-test('적게 뽑거나 반천에 이기면 양수이고 기대와 같으면 0%p다', () => {
+test('평균 스택은 초과한 횟수, 반천 성공률은 초과한 퍼센트포인트로 각각 비교한다', () => {
   const slow = singleModel(history(initial(74, '1', '1404')));
   const fast = singleModel(history(initial(1, '1', '1104')));
-  close(slow.stackLuck.deltaPp, -0.44864865);
-  close(fast.stackLuck.deltaPp, 98.2);
+  assert.equal(slow.stackLuck.deltaPulls, 18.4);
+  assert.equal(fast.stackLuck.deltaPulls, -54.6);
   assert.equal(slow.pickupLuck.deltaPp, 50);
   assert.equal(fast.pickupLuck.deltaPp, -50);
   const weapon = singleModel(history(initial(50, '3', '14119', '4'), 'zzz'), 'zzz');
-  assert.equal(weapon.stackLuck.deltaPp, 0);
+  assert.equal(weapon.stackLuck.deltaPulls, 0);
   assert.equal(weapon.pickupLuck.deltaPp, 25);
   const guaranteed = singleModel(history(initial(40, '2', '21020015')));
   assert.equal(guaranteed.stackLuck.n, 1);
@@ -702,6 +703,7 @@ test('소녀전선2는 확정된 규칙 표로 명조·젠존제와 같은 스�
   const [characters] = statsFor(data, 'gfl2', 'character').models;
   assert.deepEqual([characters.intervals, characters.stackLuck.n, characters.stackLuck.observed], [4, 3, 4]);
   close(characters.stackLuck.expected, 158.73015873);
+  assert.equal(characters.stackLuck.deltaPulls, -51.6);
   assert.deepEqual([characters.attempts, characters.wins], [2, 1]);
   for (const type of ['5', '6', '7']) {
     const model = singleModel(history(initial(10, type, '1066'), 'gfl2'), 'gfl2');

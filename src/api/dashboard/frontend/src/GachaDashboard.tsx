@@ -479,13 +479,19 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   </main>;
 }
 
-function LuckBadge({ luck, stack }: { luck: Luck | null; stack?: boolean }) {
+function LuckBadge({ luck }: { luck: Luck | null }) {
   if (!luck) return null;
+  if ('deltaPulls' in luck) {
+    const diff = luck.deltaPulls;
+    if (!diff) return <span className="luck-delta neutral"><b>기대와 같음</b></span>;
+    return <span className={'luck-delta ' + (diff < 0 ? 'positive' : 'negative')}>
+      <span>기대보다</span> <b>{Math.abs(diff).toFixed(1)}회 {diff < 0 ? '적게 · 운 좋음' : '더 · 운 나쁨'}</b>
+    </span>;
+  }
   const magnitude = Math.abs(luck.deltaPp).toFixed(2);
   const [tone, sign, assessment] = magnitude === '0.00' ? ['neutral', '', '기대 수준']
     : luck.deltaPp > 0 ? ['positive', '+', '운 좋음'] : ['negative', '−', '운 나쁨'];
   return <span className={'luck-delta ' + tone}>
-    {stack && <span>획득률</span>}
     <b>{sign}{magnitude}%p · {assessment}</b>
   </span>;
 }
@@ -506,7 +512,7 @@ function BannerStats({ stats, game, scope }: {
             <div className="stat-main">
               <span>{paired ? label : '최고 등급'} 평균 스택</span>
               <strong>{average === null ? '—' : average.toFixed(1) + '회'}</strong>
-              <LuckBadge luck={stackLuck} stack/>
+              <LuckBadge luck={stackLuck}/>
             </div>
             <dl>
               <div><dt>완결 구간</dt><dd>{count(intervals)}개</dd></div>
@@ -547,6 +553,16 @@ function BannerStats({ stats, game, scope }: {
   </section>;
 }
 
+function segmentDescription({ previous, row, segment, reason }: Milestone, ranks: string[]) {
+  const start = previous ? stamp(previous.time) + ' 획득 직후부터 '
+    : segment && row.group !== 'ticket' ? '첫 저장 기록부터 ' : '';
+  const period = start + stamp(row.time);
+  if (!segment) return period + ' · 구간 확인 불가 · ' + reason;
+  const totals = summarize(segment);
+  return [period, '저장 ' + count(segment.length) + '건', ...ranks.filter(label => totals[label])
+    .map(label => label + ' ' + count(totals[label]) + '건')].join(' · ');
+}
+
 function Journey({ account }: { account: GachaAccount }) {
   const [catalog, setCatalog] = React.useState(account.catalog);
   React.useEffect(() => {
@@ -582,7 +598,6 @@ function Journey({ account }: { account: GachaAccount }) {
   const stats = React.useMemo(() => selectionStats(account.game, banners, milestones, filters.pool),
     [account.game, banners, milestones, filters.pool]);
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
-  const segmentCounts = !grid && selected?.segment ? summarize(selected.segment) : {};
   const theme = (key: string) => {
     const index = visible.findIndex(b => b.key === key);
     return 'c' + ((index < 0 ? banners.findIndex(b => b.key === key) : index) % 3);
@@ -647,15 +662,18 @@ function Journey({ account }: { account: GachaAccount }) {
     setSelected(null);
   };
   React.useLayoutEffect(() => {
-    if (!grid || !selected) return;
-    const target = trail.current?.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]');
+    const row = trail.current;
     const panel = floatingPanel.current;
-    if (!target || !panel) return;
+    if (!row || !panel || !selected) return;
+    const target = row.querySelector<HTMLButtonElement>('.stop[aria-pressed=true]');
+    if (!target) return;
     const place = () => {
       const card = target.getBoundingClientRect();
       const { clientWidth, clientHeight } = document.documentElement;
-      const heading = trail.current?.previousElementSibling;
-      panel.hidden = card.bottom <= Math.max(0, heading?.getBoundingClientRect().bottom ?? 0) || card.top >= clientHeight;
+      const bounds = row.getBoundingClientRect();
+      const heading = row.previousElementSibling;
+      panel.hidden = card.bottom <= Math.max(0, heading?.getBoundingClientRect().bottom ?? 0)
+        || card.top >= clientHeight || card.right <= bounds.left || card.left >= bounds.right;
       if (panel.hidden) return;
 
       // 같은 줄의 다른 초상화는 가리지 않고, 아래 공간이 부족하면 위쪽을 쓴다.
@@ -669,9 +687,12 @@ function Journey({ account }: { account: GachaAccount }) {
       panel.style.top = (upward ? card.top - panel.offsetHeight - gap : card.bottom + gap) + 'px';
     };
     place();
+    // 라인의 부드러운 중앙 이동과 수동 가로 스크롤에도 선택한 초상화를 따라간다.
+    row.addEventListener('scroll', place, { passive: true });
     window.addEventListener('scroll', place, { passive: true });
     window.addEventListener('resize', place);
     return () => {
+      row.removeEventListener('scroll', place);
       window.removeEventListener('scroll', place);
       window.removeEventListener('resize', place);
     };
@@ -699,43 +720,31 @@ function Journey({ account }: { account: GachaAccount }) {
     <p>선택한 계정의 첫 기록이 저장되면 새로고침으로 확인할 수 있습니다.</p>
   </div>;
 
+  const summary = selected ? segmentDescription(selected, ranks) : undefined;
   const jumpLabel = '전체 기간에서 획득 위치 보기';
-  const detail = selected && <div key={grid ? 'grid' : 'line'} ref={grid ? floatingPanel : null}
-    className={grid ? 'detail floating' : 'detail'} role="region" aria-label="선택한 획득 구간">
-    {grid ? <BannerArt game={account.game} row={selected.row} index={visible.length}/>
-      : <Portrait game={account.game} row={selected.row}/>}
+  const detail = selected && <div ref={floatingPanel} className="detail floating"
+    role="region" aria-label="선택한 획득 구간">
+    <BannerArt game={account.game} row={selected.row} index={visible.length}/>
     <div role="status">
-      {grid ? <>
-        <ItemName row={selected.row} showCopy={false}/>
-        <div className="detail-hit"><PullCount row={selected.row} detail/></div>
-        <div className="detail-meta">
-          <span>{selected.row.poolLabel}</span>
-          <time dateTime={selected.row.time}>{stamp(selected.row.time)}</time>
-        </div>
-      </> : <>
-        <div className="detail-hit">
-          <ItemName row={selected.row}/><PullCount row={selected.row} detail/>
-        </div>
-        <p>{selected.previous ? stamp(selected.previous.time) + ' 획득 직후부터 '
-          : selected.segment && selected.row.group !== 'ticket' && '첫 저장 기록부터 '}{stamp(selected.row.time)}</p>
-        <p>{selected.row.poolLabel} · {selected.segment
-          ? '저장 ' + count(selected.segment.length) + '건' + ranks.filter(label => segmentCounts[label])
-            .map(label => ' · ' + label + ' ' + count(segmentCounts[label]) + '건').join('')
-          : '구간 확인 불가 · ' + selected.reason}</p>
-      </>}
+      <ItemName row={selected.row} showCopy={false}/>
+      <div className="detail-hit"><PullCount row={selected.row} detail/></div>
+      <div className="detail-meta">
+        <span>{selected.row.poolLabel}</span>
+        <time dateTime={selected.row.time}>{stamp(selected.row.time)}</time>
+      </div>
     </div>
-    <button className="jump" onClick={() => jump(selected)} title={grid ? jumpLabel : undefined}
-      aria-label={grid ? jumpLabel : undefined}>
-      {grid ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+    <button className="jump" onClick={() => jump(selected)} aria-label={jumpLabel}
+      title={jumpLabel + '\n' + summary} aria-description={summary}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
         stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
         <path d="M8 2v9m-4-4 4 4 4-4M2 14h12"/>
-      </svg> : jumpLabel + ' ↓'}
+      </svg>
     </button>
-    {grid && <button className="detail-close" aria-label="선택 해제" onClick={closeDetail}>
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
+    <button className="detail-close" aria-label="선택 해제" onClick={closeDetail}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
         <path d="M3 3l10 10M13 3L3 13"/>
       </svg>
-    </button>}
+    </button>
   </div>;
 
   return <div className="wrap journey">
@@ -790,7 +799,7 @@ function Journey({ account }: { account: GachaAccount }) {
         <span><WinIcon/> {outcomes.win}</span>
       </div>}
       <div className="milestones" onKeyDown={event => {
-        if (grid && selected && event.key === 'Escape') closeDetail();
+        if (selected && event.key === 'Escape') closeDetail();
       }}>
         <div className="sectiontitle trail-heading">
           <h3>최고 등급 획득<span><span aria-hidden="true"> · </span>{banner?.label ?? group?.label ?? '전체 배너'}</span></h3>

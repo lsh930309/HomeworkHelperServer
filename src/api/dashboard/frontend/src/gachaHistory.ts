@@ -278,8 +278,6 @@ const charges = {
 };
 export const currencyNames = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥', gfl2: '붕괴결정 샤드' };
 
-export type Luck = { n: number; observed: number; expected: number; deltaPp: number };
-
 // 일반 구간은 종합 확률의 역수, 첫 50회 보장은 기본 확률로 50회까지 누적한 기대 횟수다.
 function firstFifty(base: number) {
   return { soft: null, mean: (1 - (1 - base) ** 50) / base };
@@ -300,12 +298,19 @@ function stackLimit(game: GachaAccount['game'], group: string, cap: number | nul
   return !first && group === 'beginner' ? null : cap;
 }
 
-function luck(kind: 'stack' | 'pickup', n: number, observed: number, expected: number): Luck | null {
+function stackLuck(n: number, observed: number, expected: number) {
   if (!n) return null;
-  // 뽑기 횟수는 획득률의 분모, 반천 성공 수는 성공률의 분자다.
-  const deltaPp = kind === 'stack' ? 100 * (n / observed - n / expected) : 100 * (observed - expected) / n;
-  return { n, observed, expected, deltaPp };
+  // 화면에 표시하는 두 평균을 0.1회 단위로 빼야 표시값과 차이가 일치한다.
+  const tenths = (total: number) => Number((total / n).toFixed(1)) * 10;
+  return { n, observed, expected, deltaPulls: (tenths(observed) - tenths(expected)) / 10 };
 }
+
+function pickupLuck(n: number, observed: number, expected: number) {
+  if (!n) return null;
+  return { n, observed, expected, deltaPp: 100 * (observed - expected) / n };
+}
+
+export type Luck = NonNullable<ReturnType<typeof stackLuck> | ReturnType<typeof pickupLuck>>;
 
 function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup: BannerType[3]) {
   let intervals = 0, total = 0, wins = 0, attempts = 0;
@@ -331,8 +336,8 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
   return {
     intervals, average: intervals ? total / intervals : null,
     competing, wins, attempts, winRate: attempts ? wins * 100 / attempts : null,
-    stackLuck: luck('stack', stackCount, stackTotal, stackExpected),
-    pickupLuck: competing ? luck('pickup', attempts, wins, attempts * pickup / 100) : null,
+    stackLuck: stackLuck(stackCount, stackTotal, stackExpected),
+    pickupLuck: competing ? pickupLuck(attempts, wins, attempts * pickup / 100) : null,
   };
 }
 

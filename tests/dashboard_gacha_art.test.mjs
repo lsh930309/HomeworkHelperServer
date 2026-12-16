@@ -877,7 +877,7 @@ test('소녀전선2는 인형·무기의 그림이 없어도 이름과 5성 스�
   assert.doesNotMatch(cards[1], /class="copy"/);
   assert.doesNotMatch(before, /gacha-art\/gfl2\//);
   const stats = textIn(statsIn(before));
-  assert.match(stats, /평균 스택 1\.0회 획득률 \+98\.11%p.*기대 52\.9회/);
+  assert.match(stats, /평균 스택 1\.0회 기대보다 51\.9회 적게.*기대 52\.9회/);
   assert.match(stats, /2,413원 추정액 · 무료 재화 포함.*환산 1회 붕괴결정 샤드 150개/);
   const { rows } = buildHistory(withItemNames(source));
   assert.deepEqual(rows.map(r => [r.rankLabel, r.pity.count]), [['5성', 1], ['5성', 1]]);
@@ -1251,7 +1251,7 @@ test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용
   assert.match(combined, /상시 공명자 평균 스택 1\.0회.*상시 무기 평균 스택 2\.0회.*누적 원화 환산.*환산 3회/);
 });
 
-test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫으면 스크롤 없이 복귀한다', t => {
+test('라인과 그리드가 선택한 획득 정보와 원본 안내를 공유하고 닫으면 스크롤 없이 복귀한다', t => {
   // 최신순. 직전 S급부터 센 뽑기 횟수는 엘렌 3회, 미야비 2회, 상시 에이전트 1회다.
   const records = ['1191', '12001', '12001', '1091', '12001', '1211'].map((id, index) => pull(id, {
     rank: id === '12001' ? '2' : '4', banner_type: '2', time: `2026-01-0${6 - index}T12:34:56Z`,
@@ -1272,15 +1272,19 @@ test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫�
     const detail = renderToStaticMarkup(labels.get('선택한 획득 구간'));
     assert.ok(expected && detail.includes(expected));
     assert.equal(textIn(detail), `${name} ${pulls}회 · 비틱 ${result} 한정 캐릭터 배너 2026.01.${day} 12:34:56`);
-    assert.ok(labels.has('전체 기간에서 획득 위치 보기'));
+    const jump = labels.get('전체 기간에서 획득 위치 보기').props;
+    assert.match(jump['aria-description'], new RegExp('저장 ' + pulls + '건.*S급 1건'));
+    assert.ok(jump.title.includes(jump['aria-description']));
+    if (selected === 0) assert.match(jump.title, /2026\.01\.03 12:34:56 획득 직후부터.*B급 2건/);
     assert.deepEqual(stops.map(stop => stop.key), keys);
     assert.deepEqual(stops.map(stop => stop.props['aria-pressed']), keys.map((_, i) => selected === i));
   }
-  view().labels.get('획득 보기').props.children[0].props.onClick();
-  const line = renderToStaticMarkup(view().labels.get('선택한 획득 구간'));
-  assert.match(textIn(line), /명함.*첫 저장 기록부터.*저장 1건.*S급 1건.*획득 위치 보기/);
-  view().labels.get('획득 보기').props.children[1].props.onClick();
+  const grid = view().labels;
+  grid.get('획득 보기').props.children[0].props.onClick();
   const { labels, trail } = view();
+  assert.equal(textIn(renderToStaticMarkup(labels.get('선택한 획득 구간'))),
+    textIn(renderToStaticMarkup(grid.get('선택한 획득 구간'))));
+  assert.match(labels.get('전체 기간에서 획득 위치 보기').props.title, /첫 저장 기록부터.*저장 1건.*S급 1건/);
   const focus = t.mock.fn();
   trail.ref.current = { querySelector: () => ({ focus }) };
   labels.get('선택 해제').props.onClick();
@@ -1330,7 +1334,19 @@ test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 �
   assert.match(textIn(statsIn(html)), /평균 스택 74\.0회.*완결 구간 1개.*반천 성공률 100\.0%.*성공 1 \/ 1회/);
 });
 
-test('획득률과 반천 성공률의 기대 대비 차이를 각각 부호와 평가 문구로 표시한다', () => {
+test('표시된 평균 52.3회와 기대 55.6회의 차이를 3.3회로 표시한다', () => {
+  const records = Array.from({ length: 157 }, (_, i) => {
+    const hit = [0, 52, 104].includes(i);
+    return pull(hit ? '1404' : '21050076', {
+      rank: hit ? '5' : '3', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+    });
+  });
+  const stats = statsIn(render([account('wuwa', records)]));
+  assert.match(textIn(stats), /평균 스택 52\.3회 기대보다 3\.3회 적게.*완결 구간 3개 기대 55\.6회/);
+  assert.doesNotMatch(stats, /획득률/);
+});
+
+test('평균 스택은 횟수로, 반천 성공률은 퍼센트포인트로 표시한다', () => {
   const html = render([account('wuwa', Array.from({ length: 74 }, (_, i) =>
     pull(i ? '21050076' : '1404', {
       rank: i ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
@@ -1338,7 +1354,7 @@ test('획득률과 반천 성공률의 기대 대비 차이를 각각 부호와 
   const stats = statsIn(html);
   const [stack, pickup, cost] = stats.split('<div class="stat-panel ').slice(1);
   assert.match(stack, /class="stat-main".*luck-delta negative.*<dl>/s);
-  assert.match(textIn(stack), /최고 등급 평균 스택 74\.0회 획득률 −0\.45%p · 운 나쁨 완결 구간 1개 기대 55\.6회/);
+  assert.match(textIn(stack), /최고 등급 평균 스택 74\.0회 기대보다 18\.4회 더.*완결 구간 1개 기대 55\.6회/);
   assert.match(pickup, /class="stat-main".*luck-delta positive.*<dl>/s);
   assert.match(textIn(pickup), /반천 성공률 100\.0% \+50\.00%p · 운 좋음 성공 1 \/ 1회 기대 50\.0%/);
   assert.doesNotMatch(cost, /luck-delta/);
@@ -1357,8 +1373,8 @@ test('젠존제 무기만 획득했다면 캐릭터 기록이 있어도 무기 7
   assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
 });
 
-test('소수 둘째 자리에서 0이 되는 차이는 부호를 생략하고 비경쟁 무기에는 반천 평가를 생략한다', () => {
-  // 278회 중 5회 획득은 1.79856%로 기대 1.8%에 아주 조금 못 미친다.
+test('표시된 평균과 기대가 같으면 차이 방향을 생략하고 비경쟁 무기에는 반천 평가를 생략한다', () => {
+  // 278회 중 5회 획득하면 평균과 기대 모두 55.6회로 표시된다.
   const records = Array.from({ length: 278 }, (_, i) => {
     const hit = [0, 55, 110, 166, 222].includes(i);
     return pull(hit ? '21020015' : '21050076', {
@@ -1367,9 +1383,9 @@ test('소수 둘째 자리에서 0이 되는 차이는 부호를 생략하고 �
   });
   const html = render([account('wuwa', records)]);
   assert.equal(statsIn(html).match(/class="luck-delta /g).length, 1);
-  assert.match(html, /luck-delta neutral.*획득률.*>0\.00%p · 기대 수준/s);
+  assert.match(html, /luck-delta neutral.*기대와 같음/s);
   assert.match(textIn(statsIn(html)), /반천 성공률 해당 없음/);
-  assert.doesNotMatch(html, /NaN|Infinity|[+−-]0\.00%p/);
+  assert.doesNotMatch(html, /NaN|Infinity|기대보다|획득률|%p/);
 });
 
 test('새 품목의 도감과 픽업 근거를 구분해 카드·왕관과 반천 분모를 함께 갱신한다', () => {
