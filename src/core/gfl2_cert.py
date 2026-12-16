@@ -1,7 +1,10 @@
 """소녀전선2 기록 요청을 가로챌 때 쓰는 호스트 전용 루트 CA와 leaf 인증서를 만든다.
 
-CA에는 critical NameConstraints로 허용 호스트 DNSName만 넣는다. 그래서 이 CA가 시스템 신뢰 저장소에
-등록되더라도 다른 도메인 인증서를 이 CA로 유효하게 만들 수 없다. 개인 키 내용은 로그·예외에 넣지 않는다.
+CA에는 NameConstraints로 허용 호스트 DNSName만 넣는다. 이 확장은 RFC 5280(4.2.1.10)이 critical로 두라고
+정하지만 의도적으로 non-critical로 둔다. 실호스트에서 게임(Unity)의 TLS 구현이 critical NameConstraints를
+처리하지 못해 `SSLV3_ALERT_BAD_CERTIFICATE`로 연결을 끊었기 때문이다. Windows CryptoAPI와 Chrome 검증기는
+non-critical이어도 이름 제약을 적용하므로, 시스템 신뢰 저장소에 등록된 이 CA로 다른 도메인 인증서를 유효하게
+만들 수 없다는 보호는 그 검증기들에서 유지된다. 개인 키 내용은 로그·예외에 넣지 않는다.
 """
 from __future__ import annotations
 
@@ -17,8 +20,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
-CA_CERT_FILE = "gfl2-ca.pem"
-CA_KEY_FILE = "gfl2-ca-key.pem"
+# NameConstraints critical 여부가 바뀐 v2. 이전 v1 CA는 신뢰 등록 해제 뒤 지우도록 이름을 남긴다.
+CA_CERT_FILE = "gfl2-ca-v2.pem"
+CA_KEY_FILE = "gfl2-ca-v2-key.pem"
+LEGACY_CA_CERT_FILE = "gfl2-ca.pem"
+LEGACY_CA_KEY_FILE = "gfl2-ca-key.pem"
 _CA_NAME = "HomeworkHelper GFL2 Record Capture CA"
 _CA_DAYS = 3 * 365
 # 매 프록시 시작마다 새로 발급하므로 짧게 둔다. macOS는 TLS 서버 인증서 825일 초과를 거부한다.
@@ -100,7 +106,8 @@ def load_or_create_ca(ca_dir: Path, hosts: Iterable[str]) -> CertificateAuthorit
         .add_extension(
             x509.NameConstraints(
                 permitted_subtrees=[x509.DNSName(host) for host in sorted(wanted)], excluded_subtrees=None),
-            critical=True)
+            # 모듈 설명의 Unity 실증 때문에 RFC 5280 권고와 달리 non-critical로 둔다.
+            critical=False)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
         .sign(key, hashes.SHA256())
     )
@@ -122,14 +129,31 @@ def ca_certificate_der(ca_dir: Path) -> bytes:
     return x509.load_pem_x509_certificate(pem).public_bytes(serialization.Encoding.DER)
 
 
+def legacy_ca_der(ca_dir: Path) -> bytes | None:
+    """이전 v1 CA 인증서가 남아 있으면 그 DER을, 없으면 None을 돌려준다. 키 파일은 읽지 않는다."""
+    path = Path(ca_dir) / LEGACY_CA_CERT_FILE
+    if not path.exists():
+        return None
+    return x509.load_pem_x509_certificate(path.read_bytes()).public_bytes(serialization.Encoding.DER)
+
+
+def remove_legacy_ca_files(ca_dir: Path) -> None:
+    """이전 v1 CA 인증서와 개인 키 파일을 지운다. 없으면 아무것도 하지 않는다."""
+    for name in (LEGACY_CA_CERT_FILE, LEGACY_CA_KEY_FILE):
+        (Path(ca_dir) / name).unlink(missing_ok=True)
+
+
 def permitted_hosts(cert: x509.Certificate) -> frozenset[str]:
-    """CA의 NameConstraints 허용 DNSName 집합. 제약이 없거나 DNSName 밖의 항목이 있으면 빈 집합이다."""
+    """CA의 NameConstraints 허용 DNSName 집합.
+
+    제약이 없거나, critical이거나(v1 형식), 제외 목록이 있거나, DNSName 밖의 항목이 있으면 빈 집합이다.
+    """
     try:
         constraints = cert.extensions.get_extension_for_class(x509.NameConstraints)
     except x509.ExtensionNotFound:
         return frozenset()
     subtrees = constraints.value.permitted_subtrees or []
-    if (not constraints.critical or constraints.value.excluded_subtrees
+    if (constraints.critical or constraints.value.excluded_subtrees
             or not all(isinstance(name, x509.DNSName) for name in subtrees)):
         return frozenset()
     return frozenset(name.value for name in subtrees)

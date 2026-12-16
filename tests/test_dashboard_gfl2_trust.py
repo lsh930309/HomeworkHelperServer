@@ -4,6 +4,8 @@
 프로세스와 무관하며, 여기서는 가짜 백엔드를 주입해 호출 경계만 확인한다.
 """
 
+import hashlib
+
 import pytest
 
 from src.api import gacha_history_routes as routes
@@ -19,17 +21,20 @@ TRUST = "/api/gacha-history/gfl2/trust-capture"
 class FakeStore:
     """WinSysBackend 중 인증서 조회·등록만 흉내 내고 호출 횟수를 기록한다."""
 
-    def __init__(self, *, trusted=False, accept=True, unsupported=False):
+    def __init__(self, *, trusted=False, accept=True, unsupported=False, delete_ok=True):
         self._trusted = trusted
         self._accept = accept
         self._unsupported = unsupported
+        self._delete_ok = delete_ok
         self.added = 0
         self.queried = 0
+        self.calls = []
 
     def cert_add(self, cert_der):
         if self._unsupported:
             raise WinSysUnsupportedError("not windows")
         self.added += 1
+        self.calls.append(("add", cert_der))
         return self._accept
 
     def cert_contains(self, sha1):
@@ -38,8 +43,15 @@ class FakeStore:
         self.queried += 1
         return self._trusted
 
-    def cert_delete(self, sha1):  # 미사용
-        return True
+    def cert_delete(self, sha1):
+        self.calls.append(("delete", sha1))
+        return self._delete_ok
+
+
+@pytest.fixture(autouse=True)
+def isolated_ca_dir(tmp_path, monkeypatch):
+    # 라우트가 공용 테스트 appdata에 남은 이전 CA 파일을 읽지 않도록 CA 디렉터리를 테스트마다 분리한다.
+    monkeypatch.setattr(routes, "_gfl2_ca_dir", lambda: tmp_path)
 
 
 @pytest.fixture
@@ -142,3 +154,67 @@ def test_post_hides_der_failure_as_trusted_false(client, monkeypatch):
     assert response.json() == {"trusted": False, "supported": True}
     # 경로·원인은 응답에 새지 않는다.
     assert "secret" not in response.text
+
+
+# ---- 이전 v1 CA 교체 ------------------------------------------------------------
+
+@pytest.fixture
+def legacy_dir(tmp_path, monkeypatch):
+    """v1 CA 파일과 v2 DER을 준비하고, 라우트가 이 디렉터리를 쓰게 한다."""
+    from test_gfl2_cert import HOSTS, _write_v1_ca
+    v1 = _write_v1_ca(tmp_path, HOSTS)
+    monkeypatch.setattr(routes, "_gfl2_ca_dir", lambda: tmp_path)
+    monkeypatch.setattr(routes, "_gfl2_ca_der", lambda: b"v2-der")
+    return tmp_path, gfl2_cert.legacy_ca_der(tmp_path)
+
+
+def test_post_uninstalls_legacy_before_installing_v2(client, monkeypatch, legacy_dir):
+    ca_dir, legacy = legacy_dir
+    store = FakeStore(trusted=True)  # v1이 신뢰 저장소에 있다.
+    monkeypatch.setattr(gfl2_winsys, "_default_backend", lambda backend: store)
+    response = client.post(TRUST)
+    assert response.json() == {"trusted": True, "supported": True}
+    assert store.calls == [("delete", hashlib.sha1(legacy).digest()), ("add", b"v2-der")]
+    assert gfl2_cert.legacy_ca_der(ca_dir) is None
+    assert not (ca_dir / gfl2_cert.LEGACY_CA_KEY_FILE).exists()
+
+
+def test_post_continues_when_legacy_uninstall_declined(client, monkeypatch, legacy_dir):
+    ca_dir, legacy = legacy_dir
+    store = FakeStore(trusted=True, delete_ok=False)
+    monkeypatch.setattr(gfl2_winsys, "_default_backend", lambda backend: store)
+    response = client.post(TRUST)
+    assert response.json() == {"trusted": True, "supported": True}
+    assert [c[0] for c in store.calls] == ["delete", "add"]
+    # 해제하지 못한 v1은 다음 확정 때 다시 해제하도록 파일을 남긴다.
+    assert gfl2_cert.legacy_ca_der(ca_dir) == legacy
+
+
+def test_post_continues_when_legacy_uninstall_raises(client, monkeypatch, legacy_dir):
+    ca_dir, _legacy = legacy_dir
+
+    class Boom(FakeStore):
+        def cert_delete(self, sha1):
+            raise OSError(str(ca_dir))
+
+    store = Boom(trusted=True)
+    monkeypatch.setattr(gfl2_winsys, "_default_backend", lambda backend: store)
+    response = client.post(TRUST)
+    assert response.json() == {"trusted": True, "supported": True}
+    assert store.added == 1
+    assert str(ca_dir) not in response.text
+
+
+def test_post_keeps_legacy_files_when_v2_install_declined(client, monkeypatch, legacy_dir):
+    ca_dir, legacy = legacy_dir
+    store = FakeStore(trusted=True, accept=False)
+    monkeypatch.setattr(gfl2_winsys, "_default_backend", lambda backend: store)
+    assert client.post(TRUST).json() == {"trusted": False, "supported": True}
+    assert gfl2_cert.legacy_ca_der(ca_dir) == legacy
+
+
+def test_post_with_legacy_reports_unsupported_off_windows(client, monkeypatch, legacy_dir):
+    ca_dir, legacy = legacy_dir
+    monkeypatch.setattr(gfl2_winsys, "_default_backend", lambda backend: FakeStore(unsupported=True))
+    assert client.post(TRUST).json() == {"trusted": False, "supported": False}
+    assert gfl2_cert.legacy_ca_der(ca_dir) == legacy

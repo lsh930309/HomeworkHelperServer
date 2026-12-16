@@ -70,9 +70,28 @@ def _rngmoe_config():
         raise HTTPException(502, "rng.moe 공개 배너 설정을 가져오지 못했습니다.") from None
 
 
+def _gfl2_ca_dir() -> Path:
+    return Path(get_app_data_dir()) / "gfl2"
+
+
 def _gfl2_ca_der() -> bytes:
     """소녀전선2 기록 캡처용 호스트 전용 CA 인증서(DER). 신뢰 조회·등록의 단일 소유점을 통한다."""
-    return gfl2_cert.ca_certificate_der(Path(get_app_data_dir()) / "gfl2")
+    return gfl2_cert.ca_certificate_der(_gfl2_ca_dir())
+
+
+def _uninstall_legacy_gfl2_ca(ca_dir: Path) -> bool:
+    """이전 v1 CA가 있으면 신뢰 저장소에서 해제를 시도한다. 해제 결과와 무관하게 등록은 계속한다.
+
+    v1 파일을 지워도 되는지(없었거나 해제 성공)를 돌려준다. 실패 원인에 경로가 들어갈 수 있어 남기지 않는다.
+    """
+    try:
+        legacy = gfl2_cert.legacy_ca_der(ca_dir)
+        return legacy is None or bool(gfl2_winsys.uninstall_ca(legacy))
+    except WinSysUnsupportedError:
+        raise
+    except Exception:
+        logging.getLogger(__name__).warning("이전 소녀전선2 CA 신뢰 해제에 실패했습니다.")
+        return False
 
 
 def gfl2_capture_trusted() -> bool:
@@ -422,8 +441,18 @@ def create_gacha_history_router(get_db) -> APIRouter:
         except Exception:
             # 인증서 준비 실패. 원인에 경로가 포함될 수 있어 응답에는 담지 않는다.
             return JSONResponse({"trusted": False, "supported": True}, headers=private)
+        ca_dir = _gfl2_ca_dir()
         try:
-            return JSONResponse({"trusted": bool(gfl2_winsys.install_ca(der)), "supported": True}, headers=private)
+            # critical NameConstraints를 쓰던 이전 CA를 먼저 해제한다(Windows 확인창이 뜰 수 있다).
+            legacy_cleared = _uninstall_legacy_gfl2_ca(ca_dir)
+            trusted = bool(gfl2_winsys.install_ca(der))
+            if trusted and legacy_cleared:
+                # 해제하지 못한 이전 CA는 다음 확정 때 다시 해제할 수 있도록 파일을 남긴다.
+                try:
+                    gfl2_cert.remove_legacy_ca_files(ca_dir)
+                except OSError:
+                    logging.getLogger(__name__).warning("이전 소녀전선2 CA 파일을 지우지 못했습니다.")
+            return JSONResponse({"trusted": trusted, "supported": True}, headers=private)
         except WinSysUnsupportedError:
             return JSONResponse({"trusted": False, "supported": False}, headers=private)
         except Exception:
