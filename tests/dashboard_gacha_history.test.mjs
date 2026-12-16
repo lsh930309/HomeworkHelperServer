@@ -10,7 +10,9 @@ const ts = createRequire(source)('typescript');
 const { outputText } = ts.transpileModule(readFileSync(source, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
-const { autoCollectStatus, buildHistory, filterHistory, periodRange, selectionStats, summarize } = await import(
+const {
+  autoCollectStatus, buildHistory, filterHistory, gachaTargetPayload, periodRange, selectionStats, summarize,
+} = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
 
@@ -645,4 +647,19 @@ test('픽뚫 직후만 보장하며 명조 무기와 상시에는 반천장 승�
       pull(day, '5', { item_id: '21050076', banner_type })));
     assert.ok(rows.every(r => r.pity.result !== 'win'));
   }
+});
+
+test('수집 대상 등록 본문은 게임별 서버 코드와 숫자 UID일 때만 만든다', () => {
+  assert.deepEqual(gachaTargetPayload('gfl2', ' haoplay-kr ', ' 0123 '), { game: 'gfl2', server: 'haoplay-kr', uid: '0123' });
+  assert.deepEqual(gachaTargetPayload('wuwa', 'sea', '700000001'), { game: 'wuwa', server: 'sea', uid: '700000001' });
+  assert.deepEqual(gachaTargetPayload('zzz', 'prod_gf_jp', '1300000001'),
+    { game: 'zzz', server: 'prod_gf_jp', uid: '1300000001' });
+  // 프리셋 게임은 목록 밖 서버를 받지 않고, 소녀전선2는 호스트와 같은 문자 규칙만 허용한다.
+  assert.equal(gachaTargetPayload('wuwa', 'america', '700000001'), null);
+  assert.equal(gachaTargetPayload('zzz', 'asia', '1300000001'), null);
+  assert.equal(gachaTargetPayload('gfl2', 'haoplay kr', '1'), null);
+  assert.equal(gachaTargetPayload('gfl2', '', '1'), null);
+  // UID는 숫자만, 모두 0인 값은 거부한다. 지원하지 않는 게임도 거부한다.
+  for (const uid of ['', '000', '12a', '-1', '1.5']) assert.equal(gachaTargetPayload('gfl2', 'haoplay-kr', uid), null);
+  assert.equal(gachaTargetPayload('hsr', 'prod_official_asia', '800000001'), null);
 });

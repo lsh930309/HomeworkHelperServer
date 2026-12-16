@@ -147,8 +147,23 @@ def create_gacha_history_router(get_db) -> APIRouter:
         except SQLAlchemyError:
             raise HTTPException(500, "실행 중인 가챠 수집 대상을 조회하지 못했습니다.") from None
 
+    private = {"Cache-Control": "no-store"}
+
+    def require_dashboard_origin(request: Request) -> None:
+        # 전용 브라우저·호스트 보안 설정 변경은 호스트 대시보드와 같은 출처에서만 허용한다.
+        local = {"127.0.0.1", "::1", "localhost"}
+        client = request.client.host if request.client else None
+        if (client not in local | {"testclient"}
+                or not (request.url.hostname in local or (client == "testclient" and request.url.hostname == "testserver"))
+                or any(origin != f"{request.url.scheme}://{request.url.netloc}"
+                       for origin in request.headers.getlist("origin"))
+                or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+            raise HTTPException(403, "호스트 대시보드에서만 실행할 수 있습니다.", headers=private)
+
     @router.post("/target")
-    def set_target(payload: Any = Body(...), db=Depends(get_db)):
+    def set_target(request: Request, payload: Any = Body(...), db=Depends(get_db)):
+        # 대시보드는 같은 출처에서, 로컬 CLI는 Origin 없이 루프백에서 호출한다.
+        require_dashboard_origin(request)
         if not isinstance(payload, dict) or payload.keys() not in ({"game"}, {"game", "server", "uid"}):
             raise HTTPException(422, "등록할 게임과 서버·계정 또는 해제할 게임을 지정하세요.")
         try:
@@ -339,19 +354,6 @@ def create_gacha_history_router(get_db) -> APIRouter:
     @router.post("/zzz/export")
     def export_zzz(request: Request, payload: Any = Body(None), db=Depends(get_db)):
         return dashboard_transfer(request, db, payload, "zzz", "export")
-
-    private = {"Cache-Control": "no-store"}
-
-    def require_dashboard_origin(request: Request) -> None:
-        # 전용 브라우저·호스트 보안 설정 변경은 호스트 대시보드와 같은 출처에서만 허용한다.
-        local = {"127.0.0.1", "::1", "localhost"}
-        client = request.client.host if request.client else None
-        if (client not in local | {"testclient"}
-                or not (request.url.hostname in local or (client == "testclient" and request.url.hostname == "testserver"))
-                or any(origin != f"{request.url.scheme}://{request.url.netloc}"
-                       for origin in request.headers.getlist("origin"))
-                or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
-            raise HTTPException(403, "호스트 대시보드에서만 실행할 수 있습니다.", headers=private)
 
     async def browser_request(request: Request):
         require_dashboard_origin(request)

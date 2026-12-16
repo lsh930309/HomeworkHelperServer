@@ -192,6 +192,15 @@
 }
 .gacha .trust-enable:hover, .gacha .trust-enable:focus-visible { background: #ffebc1; }
 .gacha .trust-enable svg { color: inherit; }
+/* 수집 대상 등록 대화상자. 입력 칸은 계정 select와 같은 표면을 쓴다. */
+.gacha .target-form { display: grid; gap: 12px; }
+.gacha .target-form label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.gacha .target-form input {
+  min-height: 40px; padding: 8px 12px; font-size: 14px; color: var(--text);
+  border: 1px solid #b8c5d233; background: #0f1621;
+}
+.gacha .target-form input:hover { border-color: #f8d79699; }
+.gacha .transfer-actions .target-off { margin-right: auto; color: #ffad9d; }
 
 .gacha .journey { padding-top: clamp(15px,1.8vw,24px); }
 .gacha .account-stats { margin-bottom: clamp(18px,2vw,28px); color: var(--muted); font-size: 13px; }

@@ -460,3 +460,34 @@ def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, c
     doll["avatar_half"] = full
     sync()
     assert dashboard.get(url + "/hero").content == png("yellow")
+
+
+def test_gfl2_collected_rows_without_rank_link_catalog_name_but_keep_unknown_rank(dashboard, monkeypatch):
+    """게임 기록 API에는 등급·이름이 없다. 도감은 이름·그림만 연결하고 원본의 빈 등급은 그대로 둔다."""
+    from src.core import gacha_catalog_sources
+    from src.data import database, models
+
+    with database.SessionLocal.begin() as db:
+        for position, item_id in enumerate(("1066", "1080")):
+            record = {"banner_type": "1", "banner_id": None, "record_id": None, "item_id": item_id,
+                      "name": None, "rank": None, "count": None, "time": f"2026-12-0{position + 1}T00:00:00+00:00",
+                      "offset_minutes": 0, "group": 1, "is_sorted": True}
+            db.add(models.GachaHistory(game="gfl2", server="asia", uid="001", source_key=str(position + 1),
+                                       position=position, record=record))
+
+    def fetch(game, item_id, **options):
+        if item_id == "1080":
+            raise LookupError  # 공개 도감에 아직 없는 품목
+        return dict(art("보이마스티나", "5"), kind="character", hero=png("yellow"))
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    deferred = set()
+    sync(deferred=deferred)
+    assert deferred == {("gfl2", "1080")}
+
+    response = dashboard.get(DASHBOARD)
+    assert response.status_code == 200, response.text
+    account, = (a for a in response.json()["accounts"] if a["game"] == "gfl2")
+    assert account["catalog"] == {"1066": {"name": "보이마스티나", "kind": "character", "rank": "5", "hero": True}}
+    assert {(r["item_id"], r["rank"], r["name"]) for r in account["records"]} == {
+        ("1066", None, None), ("1080", None, None)}

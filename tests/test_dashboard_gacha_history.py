@@ -163,3 +163,19 @@ def test_database_error_hides_private_details(dashboard, monkeypatch):
     assert response.status_code == 500
     assert "no-store" in response.headers["cache-control"]
     assert "synthetic-private-error" not in response.text
+
+
+def test_cross_origin_page_cannot_change_collection_target(dashboard):
+    for headers in ({"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        response = dashboard.post(PATH + "/target", json=ZZZ, headers=headers)
+        assert response.status_code == 403
+        assert dashboard.get(DASHBOARD).json() == {"accounts": []}
+
+
+def test_dashboard_and_local_cli_can_change_collection_target(dashboard):
+    # 대시보드는 같은 출처 Origin을 붙이고, 로컬 CLI(tools/gacha_history_probe.py)는 Origin 없이 호출한다.
+    assert dashboard.post(PATH + "/target", json=ZZZ, headers={"Origin": "http://testserver"}).status_code == 200
+    assert dashboard.post(PATH + "/target", json={"game": ZZZ["game"]}).status_code == 200
+    assert dashboard.post(PATH + "/target", json=ZZZ).status_code == 200
+    account, = dashboard.get(DASHBOARD).json()["accounts"]
+    assert account["collection_enabled"]

@@ -2,7 +2,8 @@ import React from 'react';
 import GachaTransfer, { ExiliumTransfer, ZzzTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
-  autoCollectStatus, buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
+  autoCollectStatus, buildHistory, filterHistory, gachaTargetPayload, gachaTargetServers, gameNames, isGachaTargetGame,
+  matchesPool, periodRange, selectionStats, summarize, type GachaTargetGame,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
@@ -251,9 +252,131 @@ function Gfl2TrustButton({ account, onTrusted }: { account: GachaAccount; onTrus
   </>;
 }
 
+type TargetStage = 'edit' | 'saving' | 'confirm-off' | 'error';
+
+function TargetIcon() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 11-7.4"/><path d="M19 15v6M16 18h6"/>
+  </svg>;
+}
+
+// 게임별 자동 수집 대상(서버·UID)을 호스트 설정에 등록·변경·해제한다. 호스트가 대상의 유일한 권위이며,
+// 화면은 저장이 끝난 뒤 다시 읽은 목록으로만 결과를 보여 준다.
+function GachaTargetButton({ game, current, onChanged }: {
+  game: GachaTargetGame;
+  current: GachaAccount | undefined;
+  onChanged: (server: string | null, signal: AbortSignal) => Promise<void>;
+}) {
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const pending = React.useRef<AbortController | null>(null);
+  const choices = gachaTargetServers[game];
+  const initialServer = current?.server ?? choices?.[0][0] ?? 'haoplay-kr';
+  const [stage, setStage] = React.useState<TargetStage | null>(null);
+  const [server, setServer] = React.useState(initialServer);
+  const [uid, setUid] = React.useState('');
+  const [error, setError] = React.useState('');
+  const open = stage !== null;
+  const busy = stage === 'saving';
+  const payload = gachaTargetPayload(game, server, uid);
+
+  React.useEffect(() => () => pending.current?.abort(), []);
+  React.useLayoutEffect(() => {
+    const modal = dialog.current;
+    if (!modal) return;
+    modal.showModal();
+    return () => modal.close();
+  }, [open]);
+
+  function start() {
+    setServer(initialServer);
+    setUid('');
+    setError('');
+    setStage('edit');
+  }
+
+  // 등록은 {game, server, uid}, 해제는 {game}만 보낸다. 응답의 enabled가 요청과 같아야 성공이다.
+  async function save(body: { game: string; server?: string; uid?: string }, back: TargetStage) {
+    if (pending.current) return;
+    const operation = pending.current = new AbortController();
+    setStage('saving');
+    try {
+      const response = await fetch('/api/gacha-history/target', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), cache: 'no-store', redirect: 'error', signal: operation.signal,
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(response.status === 422 && typeof result?.detail === 'string'
+          ? result.detail : '호스트 연결을 확인한 뒤 다시 시도해 주세요.');
+      }
+      if (result?.enabled !== (body.uid !== undefined)) throw new Error('호스트가 변경을 확인하지 않았습니다.');
+      await onChanged(body.server ?? null, operation.signal);
+      if (!operation.signal.aborted) setStage(null);
+    } catch (e) {
+      if (operation.signal.aborted) return;
+      setError(e instanceof Error && e.message ? e.message : '호스트 연결을 확인한 뒤 다시 시도해 주세요.');
+      setStage(back === 'confirm-off' ? 'error' : 'edit');
+    } finally {
+      if (pending.current === operation) pending.current = null;
+    }
+  }
+
+  const dismiss = () => { if (!busy) setStage(null); };
+  const heading = stage === 'confirm-off' || stage === 'error' ? '자동 수집을 해제할까요'
+    : current ? '수집 대상 변경' : '수집 대상 등록';
+
+  return <>
+    <button className="transfer-target" aria-haspopup="dialog" onClick={start}>
+      <TargetIcon/>{current ? '수집 대상' : '수집 대상 등록'}
+    </button>
+    {stage && <dialog className="gacha-transfer" ref={dialog} aria-labelledby="target-title"
+      onCancel={event => { event.preventDefault(); dismiss(); }}>
+      <div className="transfer-heading">
+        <small>{gameNames[game]}{current && <> · 현재 {current.server} · {current.uid_masked}</>}</small>
+        <h2 id="target-title">{heading}</h2>
+      </div>
+      {stage === 'edit' && <form id="target-form" className="target-form"
+        onSubmit={event => { event.preventDefault(); if (payload) void save(payload, 'edit'); }}>
+        <label>서버
+          {choices
+            ? <select value={server} disabled={busy} onChange={e => setServer(e.target.value)}>
+                {choices.map(([code, label]) => <option key={code} value={code}>{label} ({code})</option>)}
+              </select>
+            : <input value={server} disabled={busy} required pattern="[A-Za-z0-9_\-]+" autoComplete="off"
+                spellCheck={false} placeholder="haoplay-kr" onChange={e => setServer(e.target.value)}/>}
+        </label>
+        <label>UID
+          <input value={uid} disabled={busy} required inputMode="numeric" pattern="[0-9]*" autoComplete="off"
+            placeholder="게임 안에 표시된 숫자 UID" onChange={e => setUid(e.target.value)}/>
+        </label>
+      </form>}
+      <div className="transfer-feedback" role="status">
+        {stage === 'edit' && <p>게임을 실행하면 호스트가 이 계정의 기록을 자동으로 모읍니다.
+          {current && ' 새로 등록하면 기존 대상을 대신합니다.'}</p>}
+        {stage === 'saving' && <p>호스트에 저장하고 있습니다.</p>}
+        {stage === 'confirm-off' && <p>이 게임의 자동 수집을 멈춥니다. 지금까지 모은 기록은 그대로 보존됩니다.</p>}
+        {error && stage !== 'saving' && stage !== 'confirm-off' && <p className="transfer-warning">{error}</p>}
+      </div>
+      {!busy && <div className="transfer-actions">
+        {stage === 'edit' && current && <button className="target-off" onClick={() => { setError(''); setStage('confirm-off'); }}>
+          수집 해제</button>}
+        <button onClick={stage === 'error' ? () => { setError(''); setStage('edit'); } : dismiss}>
+          {stage === 'error' ? '돌아가기' : '취소'}</button>
+        {stage === 'edit' && <button className="primary" type="submit" form="target-form" disabled={!payload}>
+          {current ? '변경' : '등록'}</button>}
+        {(stage === 'confirm-off' || stage === 'error') &&
+          <button className="primary" onClick={() => void save({ game }, 'confirm-off')}>
+            {stage === 'error' ? '다시 시도' : '해제'}</button>}
+      </div>}
+    </dialog>}
+  </>;
+}
+
 export default function GachaDashboard({ accounts, initialAccount, refresh, reload }: DashboardProps) {
+  // 자동 수집을 등록할 수 있는 게임은 기록이 없어도 탭을 보여 첫 등록을 시작할 수 있게 한다.
   const games = (Object.keys(gameNames) as GachaAccount['game'][])
-    .filter(game => game === 'gfl2' || accounts.some(a => a.game === game));
+    .filter(game => isGachaTargetGame(game) || accounts.some(a => a.game === game));
   const preferred = (game: string) => {
     const choices = accounts.filter(a => a.game === game);
     return choices.find(a => a.collection_enabled && a.records.length)
@@ -262,9 +385,9 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   const [selection, select] = React.useState<GachaSelection>(initialAccount);
   const { game, server, uid_masked } = selection;
   const first = games.find(key => accounts.some(a => a.game === key && a.records.length));
-  const account = accounts.find(a => a.game === game && a.server === server && a.uid_masked === uid_masked)
-    ?? preferred(game && games.includes(game) ? game : first ?? games[0]);
-  const activeGame = account?.game ?? 'gfl2';
+  const activeGame = game && games.includes(game) ? game : first ?? accounts[0]?.game ?? 'gfl2';
+  const account = accounts.find(a => a.game === activeGame && a.server === server && a.uid_masked === uid_masked)
+    ?? preferred(activeGame);
   const accountIndex = account ? accounts.indexOf(account) : -1;
   const onSynced: React.ComponentProps<typeof ExiliumTransfer>['onSynced'] = async (receipt, signal) => {
     try {
@@ -280,7 +403,17 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
       throw new Error('저장 결과를 다시 확인하지 못했어요. 새로고침으로 호스트 기록을 먼저 확인하세요.');
     }
   };
-  const refreshButton = <button className="reload" onClick={() => refresh(account ?? { game: 'gfl2' })} title="호스트에 저장된 기록 다시 읽기">
+  // 등록이면 다시 읽은 목록에서 새 대상을 선택하고, 해제면 보던 계정을 유지한다.
+  const onTargetChanged = (target: string | null, signal: AbortSignal) => reload(signal, updated => {
+    const stored = updated.find(a => a.game === activeGame && a.collection_enabled);
+    if (target === null) {
+      if (stored) throw new Error('해제 결과를 다시 확인하지 못했어요. 새로고침으로 확인하세요.');
+      return;
+    }
+    if (stored?.server !== target) throw new Error('등록 결과를 다시 확인하지 못했어요. 새로고침으로 확인하세요.');
+    select({ game: activeGame, server: stored.server, uid_masked: stored.uid_masked });
+  });
+  const refreshButton = <button className="reload" onClick={() => refresh(account ?? { game: activeGame })} title="호스트에 저장된 기록 다시 읽기">
     <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
       <path d="M3 3V8H8 M3 8A7 7 0 1 1 4 14"/>
     </svg>새로고침
@@ -313,6 +446,8 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
             {accounts.map((a, i) => a.game === activeGame &&
               <option key={i} value={i}>{a.server} · {a.uid_masked}</option>)}
           </select></label>
+          {isGachaTargetGame(activeGame) && <GachaTargetButton key={activeGame} game={activeGame}
+            current={accounts.find(a => a.game === activeGame && a.collection_enabled)} onChanged={onTargetChanged}/>}
           {account && (autoCollectStatus(account) === 'enable'
             ? <Gfl2TrustButton account={account} onTrusted={() => refresh(account)}/>
             : <span className={account.collection_enabled ? 'status live' : 'status'}>
@@ -330,9 +465,9 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
       </div>
     </header>
     {account ? <Journey key={accountIndex + ':' + account.records.length} account={account}/> : <div className="wrap blank" role="status">
-      <h2>아직 소녀전선2 발주 기록이 없습니다.</h2>
-      <p>호스트에 수집 대상을 등록하면 이곳에서 계정을 선택할 수 있습니다.</p>
-      <p>EXILIUM에 저장한 발주 기록이 있다면 오른쪽 위의 ↓ 버튼으로 가져올 수 있습니다.</p>
+      <h2>아직 {gameNames[activeGame]} 기록이 없습니다.</h2>
+      <p>위의 ‘수집 대상 등록’에서 서버와 UID를 등록하면 게임을 실행할 때 기록을 자동으로 모읍니다.</p>
+      {activeGame === 'gfl2' && <p>EXILIUM에 저장한 발주 기록이 있다면 오른쪽 위의 ↓ 버튼으로 가져올 수 있습니다.</p>}
     </div>}
   </main>;
 }

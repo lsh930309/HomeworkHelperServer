@@ -32,6 +32,27 @@ export function autoCollectStatus(account: GachaAccount): 'off' | 'enable' | 'on
   return 'on';
 }
 export type GachaHistory = { accounts: GachaAccount[] };
+
+// 대시보드에서 등록할 수 있는 자동 수집 대상. 호스트 crud.set_gacha_history_target과 수집기가 받는 서버 코드다.
+// 명조는 wuwa_history._SERVERS, 젠존제는 HoYoLAB이 UID로 판별하는 해외 서버, 소녀전선2는 자유 입력이다.
+export type GachaTargetGame = 'wuwa' | 'zzz' | 'gfl2';
+export const gachaTargetServers: Record<GachaTargetGame, [code: string, label: string][] | null> = {
+  wuwa: [['asia', '아시아'], ['sea', '동남아시아'], ['hmt', '홍콩·마카오·대만']],
+  zzz: [['prod_gf_jp', '아시아'], ['prod_gf_us', '미주'], ['prod_gf_eu', '유럽'], ['prod_gf_sg', '홍콩·마카오·대만']],
+  gfl2: null,
+};
+export const isGachaTargetGame = (game: string): game is GachaTargetGame => game in gachaTargetServers;
+
+// 입력이 호스트 계약에 맞을 때만 등록 본문을 만든다. 맞지 않으면 null이다.
+export function gachaTargetPayload(game: string, server: string, uid: string) {
+  if (!isGachaTargetGame(game)) return null;
+  const choices = gachaTargetServers[game];
+  server = server.trim();
+  uid = uid.trim();
+  const serverOk = choices ? choices.some(([code]) => code === server) : /^[A-Za-z0-9_-]+$/.test(server);
+  if (!serverOk || !/^[0-9]+$/.test(uid) || !/[1-9]/.test(uid)) return null;
+  return { game, server, uid };
+}
 export type GachaPeriod = '7d' | '30d' | 'month' | 'all';
 export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; search: string };
 
