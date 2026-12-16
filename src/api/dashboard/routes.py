@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy import func
 from contextlib import contextmanager
 
+from src.api.gacha_history_routes import attach_gfl2_capture_trusted
 from src.core.gacha_banner_history import read_banner_windows
 from src.core.gacha_catalog import attach_catalog, attach_featured, read_catalog_item
 from src.data import crud, models
@@ -505,6 +506,7 @@ def get_dashboard_gacha_history():
         with _dashboard_db_session() as db:
             data = crud.get_dashboard_gacha_history(db)
         attach_catalog(data["accounts"])
+        attach_gfl2_capture_trusted(data["accounts"])
         games = {account["game"] for account in data["accounts"]}
         attach_featured(data["accounts"], {game: read_banner_windows(game) for game in games})
         return JSONResponse(data, headers=headers)

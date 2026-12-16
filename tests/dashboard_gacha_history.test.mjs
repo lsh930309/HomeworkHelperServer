@@ -10,7 +10,7 @@ const ts = createRequire(source)('typescript');
 const { outputText } = ts.transpileModule(readFileSync(source, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
-const { buildHistory, filterHistory, periodRange, selectionStats, summarize } = await import(
+const { autoCollectStatus, buildHistory, filterHistory, periodRange, selectionStats, summarize } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
 
@@ -29,6 +29,21 @@ function singleModel(data, game) {
   assert.equal(models.length, 1);
   return models[0];
 }
+
+test('자동 수집 상태 칩은 소녀전선2만 CA 신뢰 여부로 켜기 버튼과 켜짐을 가른다', () => {
+  const account = (fields) => ({ game: 'gfl2', server: 'asia', uid_masked: '••••',
+    collection_enabled: true, records: [], ...fields });
+  // 수집 꺼짐: 게임과 무관하게 꺼짐.
+  assert.equal(autoCollectStatus(account({ collection_enabled: false })), 'off');
+  // 소전2 수집 켜짐 + CA 미신뢰(필드 없음/false): 켜기 버튼.
+  assert.equal(autoCollectStatus(account({})), 'enable');
+  assert.equal(autoCollectStatus(account({ capture_trusted: false })), 'enable');
+  // 소전2 수집 켜짐 + CA 신뢰: 켜짐.
+  assert.equal(autoCollectStatus(account({ capture_trusted: true })), 'on');
+  // 다른 게임은 CA 신뢰와 무관하게 수집 켜짐이면 켜짐, hsr은 백업 보관.
+  assert.equal(autoCollectStatus(account({ game: 'wuwa' })), 'on');
+  assert.equal(autoCollectStatus(account({ game: 'hsr', collection_enabled: false })), 'backup');
+});
 
 test('배너별 최근 최고 등급과 두 획득 사이의 건수는 같은 유형에서만 센다', () => {
   const { rows, banners, milestones } = history([

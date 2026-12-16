@@ -110,6 +110,18 @@ def load_or_create_ca(ca_dir: Path, hosts: Iterable[str]) -> CertificateAuthorit
     return CertificateAuthority(key, cert, wanted)
 
 
+def ca_certificate_der(ca_dir: Path) -> bytes:
+    """기록 캡처용 호스트 전용 CA 인증서를 DER로 돌려준다.
+
+    신뢰 조회(`is_trusted`)·등록(`install_ca`)과 런타임이 모두 쓰는 단일 소유점이다. 허용 호스트는
+    기록 조회 서버 목록(`RECORD_HOSTS`)과 같아야 하므로 여기서 함께 결정한다.
+    """
+    from src.core.gfl2_history import RECORD_HOSTS
+
+    pem = load_or_create_ca(Path(ca_dir), RECORD_HOSTS).cert_pem()
+    return x509.load_pem_x509_certificate(pem).public_bytes(serialization.Encoding.DER)
+
+
 def permitted_hosts(cert: x509.Certificate) -> frozenset[str]:
     """CA의 NameConstraints 허용 DNSName 집합. 제약이 없거나 DNSName 밖의 항목이 있으면 빈 집합이다."""
     try:

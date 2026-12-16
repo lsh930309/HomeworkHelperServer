@@ -19,7 +19,7 @@ import threading
 
 from src.core import gfl2_cert, gfl2_winsys
 from src.core.gfl2_capture import Gfl2Capture
-from src.core.gfl2_history import RECORD_HOSTS, read_gfl2_history
+from src.core.gfl2_history import read_gfl2_history
 from src.core.gfl2_winsys import ProxyBusyError, WinSysUnsupportedError
 from src.utils.app_paths import get_app_data_dir
 
@@ -194,8 +194,4 @@ class Gfl2Runtime:
         return gfl2_winsys.uninstall_ca(self._ca_der(), self._backend)
 
     def _ca_der(self) -> bytes:
-        from cryptography import x509
-        from cryptography.hazmat.primitives.serialization import Encoding
-
-        pem = gfl2_cert.load_or_create_ca(self._ca_dir, RECORD_HOSTS).cert_pem()
-        return x509.load_pem_x509_certificate(pem).public_bytes(Encoding.DER)
+        return gfl2_cert.ca_certificate_der(self._ca_dir)

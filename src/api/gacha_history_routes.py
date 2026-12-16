@@ -3,14 +3,17 @@
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.core import gacha_catalog_sources
+from src.core import gacha_catalog_sources, gfl2_cert, gfl2_winsys
 from src.core.gacha_catalog import register_catalog_item
+from src.core.gfl2_winsys import WinSysUnsupportedError
+from src.utils.app_paths import get_app_data_dir
 from src.core.gacha_exilium_sync import sync_exilium
 from src.core.gacha_history import MAX_BACKUP_BYTES, parse_backup_json
 from src.core.gacha_rngmoe import prepare_rngmoe
@@ -65,6 +68,32 @@ def _rngmoe_config():
         return gacha_catalog_sources.rngmoe_config()
     except (OSError, ValueError, RecursionError, OverflowError):
         raise HTTPException(502, "rng.moe 공개 배너 설정을 가져오지 못했습니다.") from None
+
+
+def _gfl2_ca_der() -> bytes:
+    """소녀전선2 기록 캡처용 호스트 전용 CA 인증서(DER). 신뢰 조회·등록의 단일 소유점을 통한다."""
+    return gfl2_cert.ca_certificate_der(Path(get_app_data_dir()) / "gfl2")
+
+
+def gfl2_capture_trusted() -> bool:
+    """호스트 전용 CA가 현재 사용자 신뢰 저장소에 등록돼 있는지. 비 Windows·조회 실패 시 False.
+
+    gfl2_winsys.is_trusted는 crypt32 직접 조회라 프로세스와 무관하며, 정본 상태를 바꾸지 않는다.
+    """
+    try:
+        return gfl2_winsys.is_trusted(_gfl2_ca_der())
+    except Exception:
+        return False
+
+
+def attach_gfl2_capture_trusted(accounts: list[dict]) -> None:
+    """소녀전선2 계정 응답에만 CA 신뢰 상태(capture_trusted)를 붙인다. OS 조회는 1회로 묶는다."""
+    if not any(account.get("game") == "gfl2" for account in accounts):
+        return
+    trusted = gfl2_capture_trusted()
+    for account in accounts:
+        if account.get("game") == "gfl2":
+            account["capture_trusted"] = trusted
 
 
 def create_gacha_history_router(get_db) -> APIRouter:
@@ -294,8 +323,8 @@ def create_gacha_history_router(get_db) -> APIRouter:
 
     private = {"Cache-Control": "no-store"}
 
-    async def browser_request(request: Request):
-        # 전용 브라우저는 호스트 대시보드와 같은 출처에서만 조작한다.
+    def require_dashboard_origin(request: Request) -> None:
+        # 전용 브라우저·호스트 보안 설정 변경은 호스트 대시보드와 같은 출처에서만 허용한다.
         local = {"127.0.0.1", "::1", "localhost"}
         client = request.client.host if request.client else None
         if (client not in local | {"testclient"}
@@ -304,6 +333,9 @@ def create_gacha_history_router(get_db) -> APIRouter:
                        for origin in request.headers.getlist("origin"))
                 or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
             raise HTTPException(403, "호스트 대시보드에서만 실행할 수 있습니다.", headers=private)
+
+    async def browser_request(request: Request):
+        require_dashboard_origin(request)
         try:
             if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
                 raise ValueError
@@ -376,6 +408,26 @@ def create_gacha_history_router(get_db) -> APIRouter:
     @router.post("/exilium/sync")
     def sync_exilium_history(request: Request, payload=Depends(browser_request), db=Depends(get_db)):
         return run_browser(request, payload, game="gfl2", setup=False, db=db)
+
+    @router.post("/gfl2/trust-capture")
+    def trust_gfl2_capture(request: Request):
+        """사용자가 대시보드에서 확정했을 때만 호스트 전용 CA를 신뢰 등록한다(Windows 확인창).
+
+        자동 경로(스케줄러·시작)에서는 호출하지 않는다. 게임사 조회는 시작하지 않는다.
+        토큰·키·경로는 응답·로그에 넣지 않는다. 비 Windows는 supported=False로만 알린다.
+        """
+        require_dashboard_origin(request)
+        try:
+            der = _gfl2_ca_der()
+        except Exception:
+            # 인증서 준비 실패. 원인에 경로가 포함될 수 있어 응답에는 담지 않는다.
+            return JSONResponse({"trusted": False, "supported": True}, headers=private)
+        try:
+            return JSONResponse({"trusted": bool(gfl2_winsys.install_ca(der)), "supported": True}, headers=private)
+        except WinSysUnsupportedError:
+            return JSONResponse({"trusted": False, "supported": False}, headers=private)
+        except Exception:
+            return JSONResponse({"trusted": False, "supported": True}, headers=private)
 
     @router.post("/collect")
     def collect_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):

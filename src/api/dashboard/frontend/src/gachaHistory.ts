@@ -16,9 +16,21 @@ export type GachaAccount = {
   server: string;
   uid_masked: string;
   collection_enabled: boolean;
+  // 소녀전선2 발주 기록 자동 수집에 필요한 호스트 전용 CA가 신뢰 등록돼 있는지. 호스트가 확인한다.
+  // 응답에 없으면(구버전 호스트·비 Windows) 미신뢰로 다룬다.
+  capture_trusted?: boolean;
   records: GachaRecord[];
   catalog?: Record<string, CatalogItem>;
 };
+
+// 계정 선택 칩이 표시할 자동 수집 상태. 소녀전선2만 CA 신뢰 여부로 '켜기' 버튼과 '켜짐'을 가른다.
+// off=꺼짐, enable=켜기 버튼, on=켜짐, backup=붕괴 스타레일 백업 보관.
+export function autoCollectStatus(account: GachaAccount): 'off' | 'enable' | 'on' | 'backup' {
+  if (account.game === 'hsr') return 'backup';
+  if (!account.collection_enabled) return 'off';
+  if (account.game === 'gfl2' && !account.capture_trusted) return 'enable';
+  return 'on';
+}
 export type GachaHistory = { accounts: GachaAccount[] };
 export type GachaPeriod = '7d' | '30d' | 'month' | 'all';
 export type GachaFilters = { period: GachaPeriod; pool: string; rank: string; search: string };

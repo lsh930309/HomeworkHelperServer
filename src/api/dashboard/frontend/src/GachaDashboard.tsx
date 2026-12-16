@@ -2,7 +2,7 @@ import React from 'react';
 import GachaTransfer, { ExiliumTransfer, ZzzTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
-  buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
+  autoCollectStatus, buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
 } from './gachaHistory';
 import './gacha.css';
@@ -160,6 +160,97 @@ type DashboardProps = {
   reload: (signal: AbortSignal, accept: (updated: GachaAccount[]) => void) => Promise<void>;
 };
 
+// 소녀전선2 자동 수집은 호스트에 전용 CA를 신뢰 등록해야 동작한다. 사용자가 버튼을 눌러 확인 대화상자에서
+// 확정할 때만 호스트가 ensure_trusted를 실행한다. 자동 경로(스케줄러·시작)에서는 호출하지 않는다.
+type TrustStage = 'confirm' | 'working' | 'declined' | 'unsupported' | 'error';
+
+function ShieldCheckIcon() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 3 5 6v5c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>
+  </svg>;
+}
+
+function Gfl2TrustButton({ account, onTrusted }: { account: GachaAccount; onTrusted: () => void }) {
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const pending = React.useRef<AbortController | null>(null);
+  const [stage, setStage] = React.useState<TrustStage | null>(null);
+  const open = stage !== null;
+  const busy = stage === 'working';
+
+  React.useEffect(() => () => pending.current?.abort(), []);
+  // 계정을 바꾸면 열린 대화상자를 정리한다.
+  React.useEffect(() => () => { pending.current?.abort(); pending.current = null; setStage(null); },
+    [account.server, account.uid_masked]);
+  React.useLayoutEffect(() => {
+    const modal = dialog.current;
+    if (!modal) return;
+    modal.showModal();
+    return () => modal.close();
+  }, [open]);
+
+  // 외부 쓰기(CA 신뢰 등록)는 사용자가 '등록하고 켜기'를 눌렀을 때만 한 번 시작한다.
+  async function confirm() {
+    if (pending.current) return;
+    const operation = pending.current = new AbortController();
+    setStage('working');
+    try {
+      const response = await fetch('/api/gacha-history/gfl2/trust-capture', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: '{}', cache: 'no-store', redirect: 'error', signal: operation.signal,
+      });
+      if (!response.ok) throw new Error();
+      const body = await response.json();
+      if (operation.signal.aborted) return;
+      if (body.trusted) {
+        setStage(null);
+        onTrusted();
+      } else {
+        setStage(body.supported === false ? 'unsupported' : 'declined');
+      }
+    } catch {
+      if (!operation.signal.aborted) setStage('error');
+    } finally {
+      if (pending.current === operation) pending.current = null;
+    }
+  }
+
+  const dismiss = () => { if (!busy) setStage(null); };
+  const heading = stage === 'confirm' ? '보안 인증서를 등록할까요'
+    : stage === 'working' ? '인증서를 등록하고 있습니다'
+    : stage === 'unsupported' ? '이 호스트에서는 사용할 수 없습니다'
+    : stage === 'declined' ? '등록을 완료하지 못했습니다'
+    : '등록 요청을 보내지 못했습니다';
+
+  return <>
+    <button className="trust-enable" aria-haspopup="dialog" onClick={() => setStage('confirm')}>
+      <ShieldCheckIcon/>자동 수집 켜기
+    </button>
+    {stage && <dialog className="gacha-transfer" ref={dialog} aria-labelledby="trust-title"
+      onCancel={event => { event.preventDefault(); dismiss(); }}>
+      <div className="transfer-heading">
+        <small>소녀전선2 · {account.server} · {account.uid_masked}</small>
+        <h2 id="trust-title">{heading}</h2>
+      </div>
+      <div className="transfer-feedback" role="status">
+        {stage === 'confirm' && <p>소녀전선2 발주 기록을 읽으려면 이 PC에 전용 인증서를 등록해야 합니다.
+          {' '}등록하면 Windows 확인창이 한 번 뜹니다.</p>}
+        {stage === 'working' && <p>Windows 확인창에서 인증서 등록을 허용해 주세요.</p>}
+        {stage === 'unsupported' && <p className="transfer-warning">전용 인증서 등록은 Windows 호스트에서만 사용할 수 있습니다.</p>}
+        {stage === 'declined' && <p className="transfer-warning">Windows 확인창에서 등록을 취소했거나 완료하지 못했습니다.
+          {' '}다시 등록할 수 있습니다.</p>}
+        {stage === 'error' && <p className="transfer-warning">호스트 연결을 확인한 뒤 다시 시도해 주세요.</p>}
+      </div>
+      {!busy && <div className="transfer-actions">
+        <button onClick={dismiss}>{stage === 'confirm' ? '취소' : '닫기'}</button>
+        {stage === 'confirm' && <button className="primary" onClick={() => void confirm()}>등록하고 켜기</button>}
+        {(stage === 'declined' || stage === 'error') &&
+          <button className="primary" onClick={() => void confirm()}>다시 시도</button>}
+      </div>}
+    </dialog>}
+  </>;
+}
+
 export default function GachaDashboard({ accounts, initialAccount, refresh, reload }: DashboardProps) {
   const games = (Object.keys(gameNames) as GachaAccount['game'][])
     .filter(game => game === 'gfl2' || accounts.some(a => a.game === game));
@@ -222,10 +313,12 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
             {accounts.map((a, i) => a.game === activeGame &&
               <option key={i} value={i}>{a.server} · {a.uid_masked}</option>)}
           </select></label>
-          {account && <span className={account.collection_enabled ? 'status live' : 'status'}>
-            {activeGame === 'hsr' ? '백업 보관' : !account.collection_enabled ? '자동 수집 꺼짐'
-              : activeGame === 'gfl2' ? '자동 수집 허용' : '자동 수집 켜짐'}
-          </span>}
+          {account && (autoCollectStatus(account) === 'enable'
+            ? <Gfl2TrustButton account={account} onTrusted={() => refresh(account)}/>
+            : <span className={account.collection_enabled ? 'status live' : 'status'}>
+                {autoCollectStatus(account) === 'off' ? '자동 수집 꺼짐'
+                  : autoCollectStatus(account) === 'backup' ? '백업 보관' : '자동 수집 켜짐'}
+              </span>)}
         </div>
         <div className="record-actions">
           {refreshButton}
