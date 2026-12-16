@@ -73,8 +73,8 @@
 .gacha .owner { font-size: 13px; color: var(--muted); min-width: 0; flex-wrap: wrap; }
 .gacha .owner label { display: flex; align-items: center; }
 .gacha .reload, .app .empty .reload { display: inline-flex; gap: 6px; align-items: center; color: #cfdae8; font-size: 13px; min-height: 36px; }
-.gacha .record-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.gacha .transfer-open {
+.gacha .record-actions { display: flex; align-items: center; gap: 6px; flex: none; max-width: 100%; flex-wrap: wrap; }
+.gacha :is(.transfer-open,.transfer-target) {
   display: grid;
   place-items: center;
   width: 36px;
@@ -84,8 +84,9 @@
   border-radius: 7px;
   background: #0f1621;
 }
-.gacha .transfer-open:enabled:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
-.gacha .transfer-open:disabled { opacity: .52; }
+.gacha .transfer-target { display: inline-flex; align-items: center; gap: 6px; width: auto; padding-inline: 9px; font-size: 13px; }
+.gacha :is(.transfer-open,.transfer-target):enabled:is(:hover,:focus-visible) { color: var(--gold); border-color: #f8d79666; background: #f8d79616; }
+.gacha :is(.transfer-open,.transfer-target):disabled { opacity: .52; }
 .gacha .gacha-transfer {
   width: min(32rem,94vw);
   max-height: 92dvh;
@@ -158,6 +159,8 @@
 }
 .gacha .transfer-notice strong { color: var(--gold); }
 .gacha .transfer-notice p { margin-top: 4px; }
+.gacha .transfer-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.gacha .transfer-tools button { flex: auto; }
 .gacha .transfer-actions {
   display: flex;
   justify-content: flex-end;

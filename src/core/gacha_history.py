@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 from pathlib import Path
 
@@ -38,6 +39,18 @@ def parse_backup_json(text: str) -> dict:
     if not isinstance(data, dict):
         raise ValueError
     return data
+
+
+def backup_snapshot(text: str) -> dict:
+    """키 순서와 3 / 3.0 표기 차이만 무시한다. true와 1, 큰 정수, 배열 순서는 구별한다."""
+    def number(token):
+        value = Decimal(token)
+        if not value.is_finite():
+            raise ValueError
+        return (value,)
+
+    return json.loads(text, object_pairs_hook=_unique_fields, parse_int=number,
+                      parse_float=number, parse_constant=number)
 
 
 def read_backup_file(path: Path, *, srs_profile: str | None = None, uid: str | None = None) -> dict:

@@ -16,6 +16,7 @@ from src.core.gacha_history import MAX_BACKUP_BYTES, parse_backup_json
 from src.core.gacha_rngmoe import prepare_rngmoe
 from src.core.gacha_stardb import prepare_stardb, stardb_submission
 from src.core.gacha_wuwatracker import check_wuwatracker, prepare_wuwatracker
+from src.core.gacha_zzz_sync import sync_zzz
 from src.data import crud
 
 
@@ -293,7 +294,7 @@ def create_gacha_history_router(get_db) -> APIRouter:
 
     private = {"Cache-Control": "no-store"}
 
-    async def exilium_request(request: Request):
+    async def browser_request(request: Request):
         # 전용 브라우저는 호스트 대시보드와 같은 출처에서만 조작한다.
         local = {"127.0.0.1", "::1", "localhost"}
         client = request.client.host if request.client else None
@@ -308,48 +309,73 @@ def create_gacha_history_router(get_db) -> APIRouter:
                 raise ValueError
             return parse_backup_json((await request.body()).decode("utf-8"))
         except (ValueError, RecursionError):
-            raise HTTPException(422, "EXILIUM 요청 형식을 확인하세요.", headers=private) from None
+            raise HTTPException(422, "연결 또는 동기화 요청 형식을 확인하세요.", headers=private) from None
 
-    def run_exilium(request, payload, *, setup, db=None):
+    def run_browser(request, payload, *, game, setup, db=None):
         from src.services import gacha_firefox
 
         try:
-            if setup:
-                if payload:
+            fields = set() if setup else {"direction", "server", "uid_masked"}
+            if game == "zzz":
+                fields.add("site")
+                if payload.get("site") not in ("stardb", "rngmoe"):
                     raise ValueError
-                with gacha_firefox.exilium_browser(setup=True):
-                    pass
-                return JSONResponse({"connected": True}, headers=private)
-            direction = payload.get("direction")
-            if (direction not in ("import", "export")
-                    or not (payload.keys() == {"direction", "server", "uid_masked"}
-                            or direction == "import" and payload.keys() == {"direction"})
-                    or not all(isinstance(value, str) and value.strip() for value in payload.values())):
+                if not setup and "confirm_server" in payload:
+                    if type(payload["confirm_server"]) is not bool:
+                        raise ValueError
+                    fields.add("confirm_server")
+            elif not setup and payload == {"direction": "import"}:
+                fields = {"direction"}  # EXILIUM의 첫 가져오기는 계정을 생략할 수 있다.
+            if (payload.keys() != fields
+                    or not setup and payload["direction"] not in ("import", "export")
+                    or not all(isinstance(payload[k], str) and payload[k].strip() for k in fields - {"confirm_server"})):
                 raise ValueError
-            with gacha_firefox.exilium_browser() as browser:
-                result = sync_exilium(db, browser, **payload)
-                if direction == "import" and result["changed"]:
-                    wake_catalog_sync(request)
+            session = (gacha_firefox.zzz_browser(payload["site"], setup=setup) if game == "zzz"
+                       else gacha_firefox.exilium_browser(setup=setup))
+            with session as browser:
+                if setup:
+                    result = {"connected": True}
+                else:
+                    if game == "zzz":
+                        result = sync_zzz(db, browser, **payload, load_config=_rngmoe_config)
+                    else:
+                        result = sync_exilium(db, browser, **payload)
+                    if payload["direction"] == "import" and result["changed"]:
+                        wake_catalog_sync(request)
             return JSONResponse(result, headers=private)
+        except HTTPException as exc:
+            exc.headers = private
+            raise
         except BlockingIOError:
-            raise HTTPException(409, "EXILIUM 연결이나 동기화가 진행 중입니다.", headers=private) from None
+            raise HTTPException(409, "전용 Firefox에서 연결이나 동기화가 진행 중입니다.", headers=private) from None
         except crud.GachaHistoryConflict:
-            raise HTTPException(409, "기록이 바뀌었거나 발주 순서를 확인할 수 없습니다.", headers=private) from None
+            detail = ("서버 확인이 필요하거나 기록이 바뀌어 동기화하지 않았습니다." if game == "zzz"
+                      else "기록이 바뀌었거나 발주 순서를 확인할 수 없습니다.")
+            raise HTTPException(409, detail, headers=private) from None
         except (ValueError, ArithmeticError, RecursionError):
-            raise HTTPException(422, "EXILIUM 계정과 발주 기록을 확인하세요.", headers=private) from None
+            detail = "선택한 사이트와 젠존제 계정·기록을 확인하세요." if game == "zzz" else "EXILIUM 계정과 발주 기록을 확인하세요."
+            raise HTTPException(422, detail, headers=private) from None
         except (FileNotFoundError, SQLAlchemyError):
-            raise HTTPException(503, "호스트의 Firefox 또는 기록 저장소를 사용할 수 없습니다.", headers=private) from None
+            raise HTTPException(503, "호스트의 전용 Firefox 연결과 기록 저장소를 확인하세요.", headers=private) from None
         except (LookupError, OSError):
-            raise HTTPException(502, "처리 결과를 확인할 수 없습니다. 다시 시도하기 전에 EXILIUM과 호스트 기록을 확인하세요.",
+            raise HTTPException(502, "처리 결과를 확인할 수 없습니다. 다시 시도하기 전에 사이트 연결과 양쪽 기록을 확인하세요.",
                                 headers=private) from None
 
+    @router.post("/zzz/connect")
+    def connect_zzz(request: Request, payload=Depends(browser_request)):
+        return run_browser(request, payload, game="zzz", setup=True)
+
+    @router.post("/zzz/sync")
+    def sync_zzz_history(request: Request, payload=Depends(browser_request), db=Depends(get_db)):
+        return run_browser(request, payload, game="zzz", setup=False, db=db)
+
     @router.post("/exilium/connect")
-    def connect_exilium(request: Request, payload=Depends(exilium_request)):
-        return run_exilium(request, payload, setup=True)
+    def connect_exilium(request: Request, payload=Depends(browser_request)):
+        return run_browser(request, payload, game="gfl2", setup=True)
 
     @router.post("/exilium/sync")
-    def sync_exilium_history(request: Request, payload=Depends(exilium_request), db=Depends(get_db)):
-        return run_exilium(request, payload, setup=False, db=db)
+    def sync_exilium_history(request: Request, payload=Depends(browser_request), db=Depends(get_db)):
+        return run_browser(request, payload, game="gfl2", setup=False, db=db)
 
     @router.post("/collect")
     def collect_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):

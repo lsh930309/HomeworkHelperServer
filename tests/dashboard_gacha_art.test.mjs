@@ -27,13 +27,14 @@ const { output } = await build({
         import { createElement } from 'react';
         import { renderToStaticMarkup } from 'react-dom/server';
         import Dashboard from './src/GachaDashboard';
+        export { default as App } from './src/App';
         import { TransferDialog } from './src/GachaTransfer';
-        export { ExiliumTransfer, TransferDialog, postTransfer } from './src/GachaTransfer';
+        export { ExiliumTransfer, ZzzTransfer, TransferDialog, postTransfer } from './src/GachaTransfer';
         export { default as React } from 'react';
         export const render = (accounts, initialGame, initialAccount) =>
           renderToStaticMarkup(createElement(Dashboard, { accounts, initialAccount: { game: initialGame, ...initialAccount } }));
-        export const dialog = (account, direction) =>
-          renderToStaticMarkup(createElement(TransferDialog, { account, direction }));
+        export const dialog = (account, direction, initialSite) =>
+          renderToStaticMarkup(createElement(TransferDialog, { account, direction, initialSite }));
       `;
       if (normalizePath(id).endsWith('/zzz-labels.json')) {
         return JSON.stringify({ ...JSON.parse(readFileSync(id, 'utf8')), [missing]: '그림 없는 품목' });
@@ -45,7 +46,7 @@ const { output } = await build({
 // 스택 트레이스에는 번들 전체 대신 짧은 파일명을 남긴다.
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
 const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory,
-  render, dialog, postTransfer, React, TransferDialog, ExiliumTransfer } = await import(
+  render, dialog, postTransfer, React, App, TransferDialog, ExiliumTransfer, ZzzTransfer } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -110,15 +111,19 @@ test('명조 계정에 기록이 없어도 버튼을 제공하고 다른 게임�
   assert.equal(render(accounts, 'wuwa').match(/aria-haspopup="dialog"/g)?.length, 2);
 });
 
-test('젠존제는 두 방향 모두 StarDB를 기본으로 열고 명조에는 사이트 선택이 없다', t => {
+test('젠존제는 두 방향 모두 rng.moe를 기본으로 열고 명조에는 사이트 선택이 없다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
   const zzz = account('zzz', [pull('1191')]);
   const accounts = [account('wuwa', []), zzz];
   const header = render(accounts, 'zzz').match(/<header\b.*?<\/header>/s)[0];
-  assert.equal(header.match(/aria-haspopup="dialog"/g)?.length, 2);
+  assert.equal(header.match(/aria-haspopup="dialog"/g)?.length, 3);
+  assert.match(header, /transfer-target.*rng\.moe.*transfer-open.*transfer-open/s);
   assert.doesNotMatch(header, /stardb\.gg|zzz\.rng\.moe|<dialog/);
   for (const direction of ['import', 'export']) {
-    const html = dialog(zzz, direction);
+    const initial = dialog(zzz, direction);
+    assert.match(initial, /<button[^>]*aria-pressed="true"[^>]*>rng\.moe/);
+    assert.match(initial, /href="https:\/\/zzz\.rng\.moe\/en\/settings"/);
+    const html = dialog(zzz, direction, 'stardb');
     assert.match(html, /<dialog\b/);
     assert.match(html, /<button[^>]*aria-pressed="true"[^>]*>StarDB/);
     assert.match(html, /<button[^>]*aria-pressed="false"[^>]*>rng\.moe/);
@@ -259,10 +264,10 @@ function transferControls(t, direction, game = 'wuwa') {
   return { controls, calls, tick, choose };
 }
 
-function exiliumControls(t, owner, onSynced = () => assert.fail('예상하지 않은 재조회')) {
+function syncControls(t, owner, onSynced = () => assert.fail('예상하지 않은 재조회')) {
   const refs = [], state = [], requests = [];
   let index, unmount;
-  t.mock.method(React, 'useEffect', fn => { unmount = fn(); });
+  t.mock.method(React, 'useEffect', fn => { unmount = fn() ?? unmount; });
   t.mock.method(React, 'useLayoutEffect', () => {});
   t.mock.method(React, 'useRef', initial => refs[index++] ??= { current: initial });
   t.mock.method(React, 'useState', initial => {
@@ -276,11 +281,17 @@ function exiliumControls(t, owner, onSynced = () => assert.fail('예상하지 �
   })));
   function view() {
     index = 0;
-    const tree = ExiliumTransfer({ account: owner, onSynced });
+    const Component = owner?.game === 'zzz' ? ZzzTransfer : ExiliumTransfer;
+    const tree = Component({ account: owner, onSynced });
     const buttons = [], text = [];
+    let file;
     function inspect(node) {
       if (!React.isValidElement(node)) {
-        if (typeof node === 'string') text.push(node);
+        if (typeof node === 'string' || typeof node === 'number') text.push(node);
+        return;
+      }
+      if (node.type === TransferDialog) {
+        file = node.props;
         return;
       }
       if (typeof node.type === 'function') return inspect(node.type(node.props));
@@ -289,16 +300,194 @@ function exiliumControls(t, owner, onSynced = () => assert.fail('예상하지 �
       React.Children.forEach(node.props.children, inspect);
     }
     inspect(tree);
-    return { buttons, text: text.join(' ') };
+    return { buttons, text: text.join(' '), file };
   }
-  return { view, requests, unmount: () => unmount(), tick: () => new Promise(resolve => setImmediate(resolve)) };
+  function click(label) {
+    const button = view().buttons.find(b => b.children === label);
+    assert.ok(button && !button.disabled, label);
+    return button.onClick();
+  }
+  return { view, requests, click, unmount: () => unmount(), tick: () => new Promise(resolve => setImmediate(resolve)) };
 }
+
+const zzzId = { server: 'prod_gf_jp', uid_masked: '••••6789 (2)' };
+const zzzOwner = { ...account('zzz', [pull('1191')]), ...zzzId };
+const zzzReceipt = { ...zzzId, changed: 1, matched: 1, held: 0 };
+
+test('첫 ↑↓는 각각 rng.moe로 한 번만 보내고 ↓는 목록 갱신이 끝난 후에만 저장 결과를 표시한다', async t => {
+  const loaded = [];
+  const { view, requests, click, tick } = syncControls(t, zzzOwner,
+    (receipt, signal) => new Promise(resolve => loaded.push({ receipt, signal, resolve })));
+  const [target, up, down] = view().buttons;
+  assert.match(target['aria-label'], /rng\.moe/);
+  assert.match(up['aria-label'], /rng\.moe/);
+  assert.match(down['aria-label'], /rng\.moe/);
+  const sending = up.onClick();
+  up.onClick();
+  down.onClick();
+  assert.equal(requests.length, 1);
+  assert.ok(view().buttons.every(b => b.disabled));
+  assert.equal(view().file, undefined);
+  const [{ url, body, options, reply }] = requests;
+  assert.equal(url, '/api/gacha-history/zzz/sync');
+  assert.deepEqual(body, { ...zzzId, direction: 'export', site: 'rngmoe' });
+  assert.equal(options.method, 'POST');
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.cache, 'no-store');
+  reply(zzzReceipt);
+  await sending;
+  assert.equal(loaded.length, 0);
+  assert.match(view().text, /전용 Firefox.*rng\.moe.*반영/);
+  click('닫기');
+  const receiving = view().buttons[2].onClick();
+  assert.deepEqual(requests[1].body, { ...zzzId, direction: 'import', site: 'rngmoe' });
+  requests[1].reply(zzzReceipt);
+  await tick();
+  assert.equal(loaded.length, 1);
+  assert.deepEqual(loaded[0].receipt, zzzReceipt);
+  assert.doesNotMatch(view().text, /저장했어요/);
+  assert.ok(view().buttons.every(b => b.disabled));
+  loaded[0].resolve();
+  await receiving;
+  assert.match(view().text, /호스트에 저장했어요/);
+  assert.equal(requests.length, 2);
+});
+
+test('StarDB는 계정과 서버를 확인해 선택한 뒤에만 보내고 보류 건수를 구분한다', async t => {
+  const { view, click, requests } = syncControls(t, zzzOwner);
+  view().buttons[0].onClick();
+  click('StarDB');
+  assert.ok(view().text.includes(zzzId.uid_masked));
+  assert.ok(view().text.includes(zzzId.server));
+  assert.match(view().text, /공개/);
+  click('취소');
+  assert.match(view().buttons[0]['aria-label'], /rng\.moe/);
+  view().buttons[0].onClick();
+  click('StarDB');
+  click('이 사이트 사용');
+  assert.equal(requests.length, 0);
+  assert.match(view().buttons[0]['aria-label'], /StarDB/);
+  const sending = view().buttons[1].onClick();
+  assert.deepEqual(requests[0].body, { ...zzzId, direction: 'export', site: 'stardb', confirm_server: true });
+  requests[0].reply({ ...zzzReceipt, held: 3 });
+  await sending;
+  assert.match(view().text, /보류\s*3\s*건/);
+  assert.match(view().text, /StarDB 반영/);
+  assert.equal(requests.length, 1);
+});
+
+test('rng.moe 연결이 없으면 연결 창만 열고 StarDB 전환이나 자동 재시도를 하지 않는다', async t => {
+  const { view, requests, click } = syncControls(t, zzzOwner);
+  const pending = view().buttons[2].onClick();
+  requests[0].reply({ detail: '전용 Firefox 연결을 확인하세요.' }, 503);
+  await pending;
+  assert.match(view().text, /Firefox 연결/);
+  const connecting = click('Firefox 연결');
+  assert.equal(requests[1].url, '/api/gacha-history/zzz/connect');
+  assert.deepEqual(requests[1].body, { site: 'rngmoe' });
+  requests[1].reply({ connected: true });
+  await connecting;
+  assert.doesNotMatch(view().text, /저장했어요|반영됐어요/);
+  assert.equal(requests.length, 2);
+});
+
+test('젠존제는 다른 계정의 응답과 불완전한 결과를 거절하고 떠난 뒤 도착한 응답은 표시하지 않는다', async t => {
+  const loaded = [];
+  const { view, requests, click, unmount } = syncControls(t, zzzOwner, receipt => loaded.push(receipt));
+  for (const reply of [{ ...zzzReceipt, uid_masked: '••••6789' }, { ...zzzReceipt, held: -1 }]) {
+    const pending = view().buttons[2].onClick();
+    requests.at(-1).reply(reply);
+    await pending;
+    assert.match(view().text, /확인/);
+    assert.doesNotMatch(view().text, /저장했어요/);
+    click('닫기');
+  }
+  const pending = view().buttons[2].onClick();
+  unmount();
+  requests.at(-1).reply(zzzReceipt);
+  await pending;
+  assert.doesNotMatch(view().text, /저장했어요/);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(loaded, []);
+});
+
+test('사이트 설정에서 파일 작업을 선택하면 해당 대화상자만 열고 자동 전송 대상은 유지한다', t => {
+  const { view, click, requests } = syncControls(t, zzzOwner);
+  for (const [button, direction] of [['↑ 파일 만들기', 'export'], ['↓ 파일 가져오기', 'import']]) {
+    view().buttons[0].onClick();
+    click('StarDB');
+    click(button);
+    const { file } = view();
+    assert.equal(file.account, zzzOwner);
+    assert.equal(file.direction, direction);
+    assert.equal(file.initialSite, 'stardb');
+    file.onDismiss();
+    assert.match(view().buttons[0]['aria-label'], /rng\.moe/);
+  }
+  assert.equal(requests.length, 0);
+});
+
+test('젠존제 재조회에서 계정이 사라지거나 기록이 부족하면 기존 목록과 선택을 유지한다', async t => {
+  // App의 가챠 탭과 대시보드를 이어서 호출해 화면 목록이 교체되는 시점까지 검사한다.
+  const state = [];
+  let index = 0, load, stop;
+  t.mock.method(React, 'useState', initial => {
+    const slot = index++;
+    if (!(slot in state)) state[slot] = initial;
+    return [state[slot], next => { state[slot] = next; }];
+  });
+  t.mock.method(React, 'useEffect', fn => { load = fn; });
+  globalThis.window = { setTimeout() {}, clearTimeout() {} };
+  t.after(() => { stop?.(); delete globalThis.window; });
+  const other = { ...zzzOwner, uid_masked: '••••6789' };
+  let updated = [zzzOwner];
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/api/dashboard/gacha-history');
+    return Response.json({ accounts: updated });
+  });
+  function panel() {
+    index = 0;
+    const [, history] = React.Children.toArray(App().props.children);
+    return history.type(history.props);
+  }
+  function transfer(accounts) {
+    const dashboard = panel();
+    const tree = dashboard.type({ ...dashboard.props, accounts: accounts ?? dashboard.props.accounts });
+    let found;
+    function visit(node) {
+      if (!React.isValidElement(node)) return;
+      if (node.type === ZzzTransfer) found = node;
+      else React.Children.forEach(node.props.children, visit);
+    }
+    visit(tree);
+    return found;
+  }
+  const [nav] = React.Children.toArray(App().props.children);
+  React.Children.toArray(nav.props.children).find(b => b.props.children === '가챠 기록').props.onClick();
+  panel();
+  stop = load();
+  await new Promise(resolve => setImmediate(resolve));
+  const current = transfer();
+  assert.notEqual(current.key, transfer([other]).key);
+  assert.notEqual(current.key, transfer([{ ...zzzOwner, server: 'prod_gf_us' }]).key);
+  const { signal } = new AbortController();
+  const records = [...zzzOwner.records, pull('1401')];
+  for (updated of [[], [{ ...other, records }], [{ ...zzzOwner, game: 'gfl2', records }], [zzzOwner]]) {
+    await assert.rejects(current.props.onSynced(zzzReceipt, signal), /다시 확인/);
+    assert.deepEqual(panel().props.accounts, [zzzOwner]);
+    assert.equal(transfer().key, current.key);
+  }
+  updated = [other, { ...zzzOwner, records }];
+  await current.props.onSynced(zzzReceipt, signal);
+  assert.deepEqual(panel().props.accounts, updated);
+  assert.deepEqual(transfer().props.account, updated[1]);
+});
 
 const synced = { server: 'haoplay-kr', uid_masked: '••••3456', changed: 2, matched: 0 };
 
 test('소전2 첫 ↓ 한 번으로 저장하고 대시보드 재조회까지 기다린다', async t => {
   const loaded = [];
-  const { view, requests, tick } = exiliumControls(t, undefined,
+  const { view, requests, tick } = syncControls(t, undefined,
     (receipt, signal) => new Promise(resolve => loaded.push({ receipt, signal, resolve })));
   const [up, down] = view().buttons;
   up.onClick();
@@ -326,7 +515,7 @@ test('소전2 첫 ↓ 한 번으로 저장하고 대시보드 재조회까지 �
 
 test('소전2 ↑는 선택한 서버·마스킹 번호만 보내며 미확인 오류는 재시도하지 않는다', async t => {
   const owner = { ...account('gfl2', [pull('1066')]), ...synced };
-  const { view, requests } = exiliumControls(t, owner);
+  const { view, requests } = syncControls(t, owner);
   const pending = view().buttons[0].onClick();
   assert.equal(requests[0].url, '/api/gacha-history/exilium/sync');
   assert.deepEqual(requests[0].body, { direction: 'export', server: synced.server, uid_masked: synced.uid_masked });
@@ -344,7 +533,7 @@ test('소전2 ↑는 선택한 서버·마스킹 번호만 보내며 미확인 �
 });
 
 test('소전2 ↑ 완료는 확인한 결과만 보여 주며 닫은 화면의 응답을 무시한다', async t => {
-  const { view, requests, unmount } = exiliumControls(t, { ...account('gfl2', []), ...synced });
+  const { view, requests, unmount } = syncControls(t, { ...account('gfl2', []), ...synced });
   const start = () => view().buttons[0].onClick();
   const first = start();
   requests[0].reply(synced);
@@ -417,6 +606,7 @@ test('젠존제는 StarDB 보류분을 제외한 제출 파일과 rng.moe 전체
   const { controls, calls, tick, choose } = transferControls(t, 'export', 'zzz');
   const { clicks, text } = captureDownload(t);
   const summary = { total: 2, matched: 0, ready: 1, held: 1, reasons: ['unknown_item'] };
+  controls().site('StarDB').onClick();
   await choose('{"nap":[]}');
   assert.equal(calls[0].url, '/api/gacha-history/zzz/export');
   assert.equal(calls[0].body.site, 'stardb');
@@ -445,6 +635,7 @@ test('젠존제는 StarDB 보류분을 제외한 제출 파일과 rng.moe 전체
 
 test('사이트 변경 시 이전 서버 확인과 늦은 응답을 폐기하고 저장 중에는 전환하지 않는다', async t => {
   const { controls, calls, tick, choose } = transferControls(t, 'import', 'zzz');
+  controls().site('StarDB').onClick();
   await choose('{"previous":true}');
   calls[0].reply({ held: 1, reasons: ['server_unconfirmed'] });
   await tick();
@@ -793,7 +984,8 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
     pull('1091', { banner_type: '2', rank: '4', time: '2020-01-01T00:00:00Z' }),
     pull(missing, { banner_scheme: 'rng.moe', banner_type: '12001', rank: '4', name: '미등록', time: '2019-12-31T00:00:00Z' }),
   ]), account('zzz', [pull('1011', { name: '다른 계정' })])]);
-  assert.doesNotMatch(html, /pool-groups|rng\.moe/);
+  assert.doesNotMatch(html, /pool-groups/);
+  assert.doesNotMatch(html.split('</header>')[1], /rng\.moe/);
   assert.equal(html.match(/role="group" aria-label="배너 선택"/g).length, 1);
   assert.match(html, /class="pool-scope"[^>]*>캐릭터 전체 · 3건/);
   const stats = statsIn(html);
@@ -840,7 +1032,7 @@ test('최고 등급을 판정할 수 없는 계정은 카드 없이 미확인 �
   assert.equal(table.match(/<tr /g).length, 2);
   assert.ok(table.includes('리나') && table.includes(itemArt('zzz', '1211')));
   assert.match(html, /등급 4/);
-  assert.doesNotMatch(html, /rng\.moe/);
+  assert.doesNotMatch(html.split('</header>')[1], /rng\.moe/);
   assert.doesNotMatch(html, /<button class="stop /);
 });
 

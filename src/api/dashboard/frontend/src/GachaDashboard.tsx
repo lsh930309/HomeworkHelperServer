@@ -1,5 +1,5 @@
 import React from 'react';
-import GachaTransfer, { ExiliumTransfer } from './GachaTransfer';
+import GachaTransfer, { ExiliumTransfer, ZzzTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
@@ -157,7 +157,7 @@ type DashboardProps = {
   accounts: GachaAccount[];
   initialAccount: GachaSelection;
   refresh: (account?: GachaSelection) => void;
-  reload: (signal: AbortSignal) => Promise<GachaAccount[]>;
+  reload: (signal: AbortSignal, accept: (updated: GachaAccount[]) => void) => Promise<void>;
 };
 
 export default function GachaDashboard({ accounts, initialAccount, refresh, reload }: DashboardProps) {
@@ -177,12 +177,14 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   const accountIndex = account ? accounts.indexOf(account) : -1;
   const onSynced: React.ComponentProps<typeof ExiliumTransfer>['onSynced'] = async (receipt, signal) => {
     try {
-      const updated = await reload(signal);
-      signal.throwIfAborted();
-      const stored = updated.find(a => a.game === 'gfl2' && a.server === receipt.server
-        && a.uid_masked === receipt.uid_masked);
-      if (!stored || stored.records.length < receipt.changed + receipt.matched) throw new Error();
-      select({ game: 'gfl2', server: stored.server, uid_masked: stored.uid_masked });
+      await reload(signal, updated => {
+        const stored = updated.find(a => a.game === activeGame && a.server === receipt.server
+          && a.uid_masked === receipt.uid_masked);
+        // 젠존제 중복 건수에는 같은 입력의 반복 행도 포함된다.
+        const existing = account?.game === 'zzz' ? account.records.length : receipt.matched;
+        if (!stored || stored.records.length < receipt.changed + existing) throw new Error();
+        select({ game: activeGame, server: stored.server, uid_masked: stored.uid_masked });
+      });
     } catch {
       throw new Error('저장 결과를 다시 확인하지 못했어요. 새로고침으로 호스트 기록을 먼저 확인하세요.');
     }
@@ -227,6 +229,8 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
         <div className="record-actions">
           {refreshButton}
           {activeGame === 'gfl2' ? <ExiliumTransfer account={account} onSynced={onSynced}/>
+            : account?.game === 'zzz' ? <ZzzTransfer key={JSON.stringify([account.server, account.uid_masked])}
+              account={account} onSynced={onSynced} onImported={() => refresh(account)}/>
             : account && <GachaTransfer key={accountIndex} account={account} onImported={() => refresh(account)}/>}
         </div>
       </div>

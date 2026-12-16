@@ -76,11 +76,12 @@ function HistoryPanel() {
     setError(null);
     setRequest({ game: account.game, server: account.server, uid_masked: account.uid_masked });
   };
-  const readHistory = async (signal: AbortSignal) => {
+  const readHistory = async (signal: AbortSignal, accept?: (updated: GachaHistory['accounts']) => void) => {
     const body: GachaHistory = await fetchJson('/api/dashboard/gacha-history', signal);
     signal.throwIfAborted();
+    // 가져온 계정을 확인하지 못하면 이전 목록과 결과 창을 유지한다.
+    accept?.(body.accounts);
     setData(body);
-    return body.accounts;
   };
   React.useEffect(() => {
     const controller = new AbortController();
@@ -93,7 +94,7 @@ function HistoryPanel() {
   }, [request]);
 
   if (data) return <GachaDashboard accounts={data.accounts} initialAccount={request} refresh={refresh}
-    reload={signal => readHistory(AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]))}/>;
+    reload={(signal, accept) => readHistory(AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]), accept)}/>;
   return <main className="app">
     {error ? <div className="error" role="alert">
       가챠 기록을 불러오지 못했습니다. {error} <button onClick={() => refresh()}>다시 시도</button>

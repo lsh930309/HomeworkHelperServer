@@ -47,7 +47,8 @@ Python 3.14로 생성하고, 해당 환경에서 `requirements.txt`를 설치·�
 가상환경 삭제·재생성을 정상 빌드의 선행 단계로 실행하지 않는다. 기존 환경의 Python 버전이
 다르거나 손상됐으면 실제 오류를 먼저 확인하고 수동 환경 정비와 정상 빌드를 구분한다.
 
-소녀전선2 EXILIUM 연동에는 Playwright가 관리하는 Firefox를 사용한다.
+[젠존제 StarDB·rng.moe](operations-guide.md#젠존제-사이트-선택과-처음-연결)와
+[소녀전선2 EXILIUM](operations-guide.md#소녀전선2-exilium-처음-연결)의 동기화에는 같은 Playwright 관리 Firefox를 사용한다.
 [Playwright의 공식 Windows 지원 환경](https://playwright.dev/python/docs/intro#system-requirements)은
 Windows 11 이상 또는 Windows Server 2019 이상이다.
 소스에서 이 기능을 직접 실행할 때는 의존성을 설치한 뒤 해당 가상환경에서

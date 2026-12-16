@@ -2,6 +2,7 @@
 import base64
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from types import SimpleNamespace
 import gzip
 from io import BytesIO
@@ -344,8 +345,13 @@ def test_never_retry_site_apply_only_recheck_the_result(dashboard, site, problem
     assert len(records(dashboard, OWNER)) == 2
 
 
-def test_exilium_setup_waits_for_the_designated_window_and_reuses_only_it(
-    resource_test_isolation, monkeypatch, tmp_path,
+@pytest.mark.parametrize("site,url", [
+    (None, "https://exilium.xyz/ko/settings"),
+    ("stardb", "https://stardb.gg/ko/account"),
+    ("rngmoe", "https://zzz.rng.moe/en/settings"),
+])
+def test_gacha_setup_waits_for_the_designated_window_and_reuses_only_it(
+    resource_test_isolation, monkeypatch, tmp_path, site, url,
 ):
     from src.services import gacha_firefox as service
 
@@ -364,17 +370,18 @@ def test_exilium_setup_waits_for_the_designated_window_and_reuses_only_it(
     monkeypatch.setattr(service, "os", SimpleNamespace(name="nt", environ={"LOCALAPPDATA": str(tmp_path)}))
     monkeypatch.setattr(service, "is_testbench_mode", lambda: False)
     expected = tmp_path / service.DEFAULT_APP_NAME / "exilium-firefox"
-    with pytest.raises(FileNotFoundError), service.exilium_browser():
+    open_browser = service.exilium_browser if site is None else partial(service.zzz_browser, site)
+    with pytest.raises(FileNotFoundError), open_browser():
         pytest.fail("최초 연결 전 다른 프로필을 사용했습니다.")
     fx.launch_persistent_context.assert_not_called()
-    with service.exilium_browser(setup=True):
+    with open_browser(setup=True):
         assert page.wait_for_event.call_args.args == ("close",)
-        assert page.goto.call_args.args == ("https://exilium.xyz/ko/settings",)
+        assert page.goto.call_args.args == (url,)
         context.new_page.assert_not_called()
         with pytest.raises(BlockingIOError), service.exilium_browser(setup=True):
             pytest.fail("전용 프로필 동시 진입")
     expected.mkdir(parents=True, exist_ok=True)
-    with service.exilium_browser():
+    with open_browser():
         pass
     first, second = fx.launch_persistent_context.call_args_list
     assert first.args == second.args == (expected,)
