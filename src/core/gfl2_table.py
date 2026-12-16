@@ -1,4 +1,4 @@
-"""설치된 소녀전선2 한국판 클라이언트의 품목 표에서 이름·종류·등급을 읽는다.
+"""설치된 소녀전선2 한국판 클라이언트의 품목·발주 표에서 이름·종류·등급과 발주 회차를 읽는다.
 
 게임 파일은 읽기만 한다. Player.log에서는 데이터 폴더 경로 줄만 찾고 다른 줄은 보존하지 않는다.
 표를 찾거나 해석하지 못하면 출처 없음(None)으로 처리해 공개 도감만 쓴다.
@@ -12,6 +12,10 @@ from pathlib import Path
 _SUBSYSTEMS = re.compile(r"\[Subsystems\] Discovering subsystems at path (.+)/UnitySubsystems\s*")
 _KINDS = {10: "character", 20: "weapon"}
 _cache = None  # ((ItemData mtime, Lang mtime, 표 폴더), 품목 표)
+_banner_cache = None  # ((GachaData mtime, 표 폴더), 발주 회차)
+# 한정 인형(3)·무기(4) 발주의 픽업 필드와 상시 발주(1001)의 전체 후보 필드.
+_PICKUPS = {3: 27, 4: 29}
+_STANDARD_POOL = 1001
 
 
 def _data_dir():
@@ -104,6 +108,61 @@ def _parse(table):
         if name and len(name) <= 128:
             items[item_id] = name, row[1], str(row[2])
     return items
+
+
+def _top_ids(raw):
+    """'5:1080:1081,4:1022' 형식에서 5성 ID만 고른다. 형식이 다르면 표 전체를 버린다."""
+    top = set()
+    for group in bytes(raw).decode("ascii").split(","):
+        rank, *ids = group.split(":")
+        if not ids or not all(part.isdecimal() and part[0] != "0" for part in (rank, *ids)):
+            raise ValueError("발주 후보 형식이 바뀌었습니다.")
+        if rank == "5":
+            top.update(ids)
+    return top
+
+
+def _parse_banners(table):
+    windows, standard = [], None
+    for record in _records(table / "kr" / "GachaData.bytes"):
+        fields = {}
+        for number, wire, value in _fields(record):
+            fields.setdefault(number, (wire, value))
+        pool, kind = fields.get(1, (0, 0))[1], fields.get(4, (0, 0))[1]
+        if pool == _STANDARD_POOL:
+            if standard is not None:
+                raise ValueError("상시 발주가 두 번 나옵니다.")
+            standard = _top_ids(fields[22][1]) | _top_ids(fields[23][1])
+        elif kind in _PICKUPS:
+            start, end = fields[7], fields[8]
+            if start[0] != 0 or end[0] != 0 or not 0 < start[1] < end[1]:
+                raise ValueError("발주 기간 형식이 바뀌었습니다.")
+            items = _top_ids(fields[_PICKUPS[kind]][1])
+            if items:
+                windows.append({"type": str(kind), "start": start[1], "end": end[1], "items": sorted(items)})
+    if not standard or not windows:
+        raise ValueError("상시·한정 발주를 찾지 못했습니다.")
+    # 상시 발주는 기간이 없다. 기간 없는 항목은 상시 후보 목록만 뜻한다.
+    return [{"type": "1", "items": sorted(standard)}, *windows]
+
+
+def read_banners():
+    """[상시 {'type':'1','items'}, 한정 {'type':'3'|'4','start','end','items'}...]. 5성 ID만 담는다.
+
+    시각은 한국판 표의 Unix 초이며 종료 초를 포함한다. 표가 없거나 형식이 다르면 None.
+    """
+    global _banner_cache
+    try:
+        data = _data_dir()
+        if data is None:
+            return None
+        table = data / "LocalCache" / "Data" / "Table"
+        key = (table / "kr" / "GachaData.bytes").stat().st_mtime_ns, table
+        if _banner_cache is None or _banner_cache[0] != key:
+            _banner_cache = key, _parse_banners(table)
+        return _banner_cache[1]
+    except (OSError, ValueError, KeyError, TypeError, IndexError, UnicodeDecodeError):
+        return None
 
 
 def read_items():

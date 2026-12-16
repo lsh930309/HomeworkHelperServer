@@ -226,6 +226,10 @@ def attach_featured(accounts: list[dict], schedules: dict[str, list[dict]]) -> N
         windows = schedules.get(game)
         if not windows:
             continue
+        if game == "gfl2":
+            if server == "haoplay-kr":
+                _attach_gfl2_featured(account["records"], windows)
+            continue
         if game == "wuwa" and server in ("asia", "sea", "hmt"):
             rank, margin = "5", 0
         elif game == "zzz" and server in ("asia", "prod_gf_jp"):
@@ -262,3 +266,29 @@ def attach_featured(accounts: list[dict], schedules: dict[str, list[dict]]) -> N
             }
             if len(matches) == 1:
                 row["featured"] = True
+
+
+def _attach_gfl2_featured(records: list[dict], windows: list[dict]) -> None:
+    """한국판 발주 표로 한정 인형(3)·무기(4) 발주의 5성을 판정한다.
+
+    한 회차에 같은 유형의 배너가 여러 개 열리므로 획득 시각에 열린 같은 유형 배너의 픽업 5성 합집합에 있으면
+    `featured: true`, 그 밖에 상시 발주 5성이면 `featured: false`다. 둘 다 아니면 붙이지 않는다.
+    선택형(6·7) 등 다른 유형은 개인의 선택을 알 수 없어 판정하지 않는다.
+    """
+    standard = {item for window in windows if window["type"] == "1" for item in window["items"]}
+    for row in records:
+        kind = row.get("banner_type")
+        if kind not in ("3", "4") or row.get("banner_scheme") != "game" or row.get("rank") not in (None, "5"):
+            continue
+        try:
+            instant = datetime.fromisoformat(row.get("time"))
+        except (TypeError, ValueError):
+            continue
+        if instant.tzinfo is None:
+            continue
+        stamp = instant.timestamp()
+        item_id = row.get("item_id")
+        if any(w["type"] == kind and w["start"] <= stamp < w["end"] + 1 and item_id in w["items"] for w in windows):
+            row["featured"] = True
+        elif item_id in standard:
+            row["featured"] = False

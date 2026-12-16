@@ -35,7 +35,14 @@ def _load(game, path):
 
 
 def read_banner_windows(game: str) -> list[dict]:
-    """없는 파일과 손상된 파일 모두 화면에서는 공개 근거가 없는 것으로 처리한다."""
+    """없는 파일과 손상된 파일 모두 화면에서는 공개 근거가 없는 것으로 처리한다.
+
+    소녀전선2는 설치된 한국판 클라이언트의 발주 표가 과거 회차까지 담고 있어 파일에 누적하지 않고 직접 읽는다.
+    """
+    if game == "gfl2":
+        from src.core.gfl2_table import read_banners
+
+        return read_banners() or []
     if game not in _POOLS:
         return []
     try:
