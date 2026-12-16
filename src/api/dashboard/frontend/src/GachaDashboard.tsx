@@ -1,5 +1,5 @@
 import React from 'react';
-import GachaTransfer from './GachaTransfer';
+import GachaTransfer, { ExiliumTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
   buildHistory, filterHistory, gameNames, matchesPool, periodRange, selectionStats, summarize,
@@ -157,33 +157,41 @@ type DashboardProps = {
   accounts: GachaAccount[];
   initialAccount: GachaSelection;
   refresh: (account?: GachaSelection) => void;
+  reload: (signal: AbortSignal) => Promise<GachaAccount[]>;
 };
 
-export default function GachaDashboard({ accounts, initialAccount, refresh }: DashboardProps) {
-  const games = Object.keys(gameNames).filter(game => accounts.some(a => a.game === game));
+export default function GachaDashboard({ accounts, initialAccount, refresh, reload }: DashboardProps) {
+  const games = (Object.keys(gameNames) as GachaAccount['game'][])
+    .filter(game => game === 'gfl2' || accounts.some(a => a.game === game));
   const preferred = (game: string) => {
     const choices = accounts.filter(a => a.game === game);
     return choices.find(a => a.collection_enabled && a.records.length)
       ?? choices.find(a => a.records.length) ?? choices[0];
   };
-  const [account, select] = React.useState(() => {
-    const first = games.find(game => accounts.some(a => a.game === game && a.records.length));
-    const { game, server, uid_masked } = initialAccount;
-    return accounts.find(a => a.game === game && a.server === server && a.uid_masked === uid_masked)
-      ?? preferred(game ?? '') ?? preferred(first ?? games[0]);
-  });
-  const refreshButton = <button className="reload" onClick={() => refresh(account)} title="호스트에 저장된 기록 다시 읽기">
+  const [selection, select] = React.useState<GachaSelection>(initialAccount);
+  const { game, server, uid_masked } = selection;
+  const first = games.find(key => accounts.some(a => a.game === key && a.records.length));
+  const account = accounts.find(a => a.game === game && a.server === server && a.uid_masked === uid_masked)
+    ?? preferred(game && games.includes(game) ? game : first ?? games[0]);
+  const activeGame = account?.game ?? 'gfl2';
+  const accountIndex = account ? accounts.indexOf(account) : -1;
+  const onSynced: React.ComponentProps<typeof ExiliumTransfer>['onSynced'] = async (receipt, signal) => {
+    try {
+      const updated = await reload(signal);
+      signal.throwIfAborted();
+      const stored = updated.find(a => a.game === 'gfl2' && a.server === receipt.server
+        && a.uid_masked === receipt.uid_masked);
+      if (!stored || stored.records.length < receipt.changed + receipt.matched) throw new Error();
+      select({ game: 'gfl2', server: stored.server, uid_masked: stored.uid_masked });
+    } catch {
+      throw new Error('저장 결과를 다시 확인하지 못했어요. 새로고침으로 호스트 기록을 먼저 확인하세요.');
+    }
+  };
+  const refreshButton = <button className="reload" onClick={() => refresh(account ?? { game: 'gfl2' })} title="호스트에 저장된 기록 다시 읽기">
     <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
       <path d="M3 3V8H8 M3 8A7 7 0 1 1 4 14"/>
     </svg>새로고침
   </button>;
-
-  if (!account) return <main className="app">
-    <div className="empty"><h2>아직 가챠 기록이 없습니다.</h2>
-      <p>호스트에서 자동 수집 대상을 설정하거나 백업 기록을 가져오면 이곳에 표시됩니다.</p>
-      {refreshButton}
-    </div>
-  </main>;
 
   return <main className="gacha">
     <header className="top">
@@ -197,28 +205,37 @@ export default function GachaDashboard({ accounts, initialAccount, refresh }: Da
         <div className="games" role="group" aria-label="게임">
           {games.map(game => {
             const logo = gameLogo(game);
-            return <button key={game} aria-pressed={account.game === game}
-              onClick={() => { if (game !== account.game) select(preferred(game)); }}>
+            return <button key={game} aria-pressed={activeGame === game}
+              onClick={() => { if (game !== activeGame) select({ game }); }}>
               {logo && <img className={'game-logo ' + game} src={logo} alt=""/>}{gameNames[game]}
             </button>;
           })}
         </div>
         <div className="owner">
-          <label>계정 <select value={accounts.indexOf(account)} onChange={e => select(accounts[Number(e.target.value)])}>
-            {accounts.map((a, i) => a.game === account.game &&
+          <label>계정 <select disabled={!account} value={accountIndex} onChange={e => {
+            const { game, server, uid_masked } = accounts[Number(e.target.value)];
+            select({ game, server, uid_masked });
+          }}>
+            {!account && <option value={-1}>등록된 계정 없음</option>}
+            {accounts.map((a, i) => a.game === activeGame &&
               <option key={i} value={i}>{a.server} · {a.uid_masked}</option>)}
           </select></label>
-          <span className={account.collection_enabled ? 'status live' : 'status'}>
-            {account.game === 'hsr' ? '백업 보관' : account.collection_enabled ? '자동 수집 켜짐' : '자동 수집 꺼짐'}
-          </span>
+          {account && <span className={activeGame !== 'gfl2' && account.collection_enabled ? 'status live' : 'status'}>
+            {activeGame === 'hsr' || activeGame === 'gfl2' ? '백업 보관' : account.collection_enabled ? '자동 수집 켜짐' : '자동 수집 꺼짐'}
+          </span>}
         </div>
         <div className="record-actions">
           {refreshButton}
-          <GachaTransfer key={accounts.indexOf(account)} account={account} onImported={() => refresh(account)}/>
+          {activeGame === 'gfl2' ? <ExiliumTransfer account={account} onSynced={onSynced}/>
+            : account && <GachaTransfer key={accountIndex} account={account} onImported={() => refresh(account)}/>}
         </div>
       </div>
     </header>
-    <Journey key={accounts.indexOf(account)} account={account}/>
+    {account ? <Journey key={accountIndex + ':' + account.records.length} account={account}/> : <div className="wrap blank" role="status">
+      <h2>아직 소녀전선2 발주 기록이 없습니다.</h2>
+      <p>오른쪽 위의 ↓ 버튼을 누르면 EXILIUM에서 발주 기록을 가져옵니다.</p>
+      <p>처음 연결할 때는 안내에 따라 Windows 호스트의 Firefox에서 로그인하고 기존 기록을 동기화하세요.</p>
+    </div>}
   </main>;
 }
 
@@ -238,6 +255,7 @@ function LuckBadge({ luck, stack }: { luck: Luck | null; stack?: boolean }) {
 function BannerStats({ stats, game, scope }: {
   stats: ReturnType<typeof selectionStats>; game: GachaAccount['game']; scope: string;
 }) {
+  if (game === 'gfl2') return null;
   const { models, pricedPulls, currency, won } = stats;
   return <section className="account-stats" aria-label={scope + ' 통계'}>
     <h3>{scope} <span>· 전체 기간</span></h3>
@@ -455,7 +473,7 @@ function Journey({ account }: { account: GachaAccount }) {
           </button>;
         })}
       </div>}
-      {!!visible.length && <div className="pity-key">
+      {account.game !== 'gfl2' && !!visible.length && <div className="pity-key">
         <span className="early">{tones.early}</span>
         <span className="middle">{tones.middle}</span>
         <span className="late">{tones.late}</span>

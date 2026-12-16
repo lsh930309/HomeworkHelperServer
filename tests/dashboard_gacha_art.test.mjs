@@ -28,7 +28,7 @@ const { output } = await build({
         import { renderToStaticMarkup } from 'react-dom/server';
         import Dashboard from './src/GachaDashboard';
         import { TransferDialog } from './src/GachaTransfer';
-        export { TransferDialog, postTransfer } from './src/GachaTransfer';
+        export { ExiliumTransfer, TransferDialog, postTransfer } from './src/GachaTransfer';
         export { default as React } from 'react';
         export const render = (accounts, initialGame, initialAccount) =>
           renderToStaticMarkup(createElement(Dashboard, { accounts, initialAccount: { game: initialGame, ...initialAccount } }));
@@ -45,7 +45,7 @@ const { output } = await build({
 // 스택 트레이스에는 번들 전체 대신 짧은 파일명을 남긴다.
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
 const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory,
-  render, dialog, postTransfer, React, TransferDialog } = await import(
+  render, dialog, postTransfer, React, TransferDialog, ExiliumTransfer } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -132,6 +132,52 @@ test('젠존제는 두 방향 모두 StarDB를 기본으로 열고 명조에는 
   assert.equal(requests.mock.callCount(), 0);
 });
 
+test('소녀전선2는 첫 기록이 없어도 가져올 수 있고 등록 후 두 방향을 모두 연다', t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('첫 화면은 외부 요청을 하지 않는다'));
+  const another = account('wuwa', [pull('1404')]);
+  const source = { ...account('gfl2', [pull('1066', { banner_type: '3', rank: '5' })]),
+    server: 'haoplay-kr', uid_masked: '••••3456' };
+  const buttons = html => html.match(/<button [^>]*aria-haspopup="dialog"[^>]*>.*?<\/button>/gs);
+  for (const html of [render([]), render([another], 'gfl2')]) {
+    assert.match(textIn(html), /소녀전선\s*2/);
+    assert.match(textIn(html), /등록된 계정 없음/);
+    assert.match(textIn(html), /새로고침/);
+    assert.equal(buttons(html)?.length, 2);
+    const [up, down] = buttons(html);
+    assert.match(up, /disabled/);
+    assert.doesNotMatch(down, /disabled/);
+    assert.match(down, /가져오기/);
+  }
+  const registered = render([another, source], 'gfl2');
+  assert.match(textIn(registered), /haoplay-kr · ••••3456/);
+  assert.doesNotMatch(registered, /등록된 계정 없음|<dialog/);
+  assert.equal(buttons(registered)?.length, 2);
+  for (const button of buttons(registered)) assert.doesNotMatch(button, /disabled/);
+  assert.doesNotMatch(registered, /type="file"|exilium\.xyz|JSON 선택/);
+});
+
+test('소녀전선2의 발주 구분과 도감은 다른 게임의 재화나 확률을 표시하지 않는다', () => {
+  const source = {
+    ...account('gfl2', [
+      pull('1066', { banner_type: '3', rank: '5', banner_id: '142001' }),
+      pull('10002', { banner_type: '4', rank: '5', banner_id: '24001' }),
+      pull('1066', { banner_type: '1', rank: '5' }),
+    ]),
+    catalog: {
+      1066: { name: '보이마스티나', kind: 'character', rank: '5', hero: true },
+      10002: { name: '극비 문서', kind: 'weapon', rank: '5', hero: false },
+    },
+  };
+  const named = withItemNames(source);
+  assert.deepEqual(named.records.map(r => r.name), ['보이마스티나', '극비 문서', '보이마스티나']);
+  const html = render([source]);
+  assert.match(html, /지정 발주/);
+  assert.match(html, /군비 강화/);
+  assert.match(html, /일반 발주/);
+  assert.match(html, /gacha-art\/gfl2\/1066\//);
+  assert.doesNotMatch(html, /폴리크롬|성옥|별의 소리|상시 워프|상시 채널|50\/50|75\/25|₩/);
+});
+
 test('가져오기 후 갱신한 목록에서 선택한 서버와 마스킹 계정 번호를 모두 유지한다', () => {
   const first = { ...account('wuwa', [pull('1404')]), collection_enabled: true, uid_masked: '••••1234' };
   const chosen = { ...first, collection_enabled: false, uid_masked: '••••1234 (2)' };
@@ -212,6 +258,105 @@ function transferControls(t, direction, game = 'wuwa') {
   }
   return { controls, calls, tick, choose };
 }
+
+function exiliumControls(t, owner, onSynced = () => assert.fail('예상하지 않은 재조회')) {
+  const refs = [], state = [], requests = [];
+  let index, unmount;
+  t.mock.method(React, 'useEffect', fn => { unmount = fn(); });
+  t.mock.method(React, 'useLayoutEffect', () => {});
+  t.mock.method(React, 'useRef', initial => refs[index++] ??= { current: initial });
+  t.mock.method(React, 'useState', initial => {
+    const slot = index++;
+    if (!(slot in state)) state[slot] = initial;
+    return [state[slot], next => { state[slot] = next; }];
+  });
+  t.mock.method(globalThis, 'fetch', (url, options) => new Promise(resolve => requests.push({
+    url, body: JSON.parse(options.body), options,
+    reply: (body, status = 200) => resolve({ ok: status === 200, status, json: () => body }),
+  })));
+  function view() {
+    index = 0;
+    const tree = ExiliumTransfer({ account: owner, onSynced });
+    const buttons = [], text = [];
+    function inspect(node) {
+      if (!React.isValidElement(node)) {
+        if (typeof node === 'string') text.push(node);
+        return;
+      }
+      if (typeof node.type === 'function') return inspect(node.type(node.props));
+      assert.notEqual(node.type, 'input');
+      if (node.type === 'button') buttons.push(node.props);
+      React.Children.forEach(node.props.children, inspect);
+    }
+    inspect(tree);
+    return { buttons, text: text.join(' ') };
+  }
+  return { view, requests, unmount: () => unmount(), tick: () => new Promise(resolve => setImmediate(resolve)) };
+}
+
+const synced = { server: 'haoplay-kr', uid_masked: '••••3456', changed: 2, matched: 0 };
+
+test('소전2 첫 ↓ 한 번으로 저장하고 대시보드 재조회까지 기다린다', async t => {
+  const loaded = [];
+  const { view, requests, tick } = exiliumControls(t, undefined,
+    (receipt, signal) => new Promise(resolve => loaded.push({ receipt, signal, resolve })));
+  const [up, down] = view().buttons;
+  up.onClick();
+  assert.equal(requests.length, 0);
+  const pending = down.onClick();
+  down.onClick();
+  assert.equal(requests.length, 1);
+  assert.ok(view().buttons.every(btn => btn.disabled));
+  const [{ url, body, options, reply }] = requests;
+  assert.equal(url, '/api/gacha-history/exilium/sync');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.cache, 'no-store');
+  assert.equal(options.redirect, 'error');
+  assert.deepEqual(body, { direction: 'import' });
+  reply(synced);
+  await tick();
+  assert.equal(loaded.length, 1);
+  assert.deepEqual(loaded[0].receipt, synced);
+  assert.doesNotMatch(view().text, /저장했어요/);
+  loaded[0].resolve();
+  await pending;
+  assert.match(view().text, /호스트에 저장했어요/);
+  assert.equal(requests.length, 1);
+});
+
+test('소전2 ↑는 선택한 서버·마스킹 번호만 보내며 미확인 오류는 재시도하지 않는다', async t => {
+  const owner = { ...account('gfl2', [pull('1066')]), ...synced };
+  const { view, requests } = exiliumControls(t, owner);
+  const pending = view().buttons[0].onClick();
+  assert.equal(requests[0].url, '/api/gacha-history/exilium/sync');
+  assert.deepEqual(requests[0].body, { direction: 'export', server: synced.server, uid_masked: synced.uid_masked });
+  requests[0].reply({ detail: 'EXILIUM 처리 결과를 확인할 수 없습니다.' }, 502);
+  await pending;
+  assert.match(view().text, /확인할 수 없/);
+  assert.doesNotMatch(view().text, /반영을 확인했어요/);
+  const connection = view().buttons.find(b => b.children === 'Firefox 연결').onClick();
+  assert.equal(requests[1].url, '/api/gacha-history/exilium/connect');
+  assert.deepEqual(requests[1].body, {});
+  requests[1].reply({ connected: true });
+  await connection;
+  assert.doesNotMatch(view().text, /반영을 확인했어요/);
+  assert.equal(requests.length, 2);
+});
+
+test('소전2 ↑ 완료는 확인한 결과만 보여 주며 닫은 화면의 응답을 무시한다', async t => {
+  const { view, requests, unmount } = exiliumControls(t, { ...account('gfl2', []), ...synced });
+  const start = () => view().buttons[0].onClick();
+  const first = start();
+  requests[0].reply(synced);
+  await first;
+  assert.match(view().text, /EXILIUM 반영을 확인했어요/);
+  view().buttons.at(-1).onClick();
+  const second = start();
+  unmount();
+  requests[1].reply({ ...synced, changed: 0, matched: 2 });
+  await second;
+  assert.doesNotMatch(view().text, /최신 기록/);
+});
 
 test('늦은 파일 응답을 무시하고 새로 선택한 원본과 확인한 미리보기만 저장한다', async t => {
   const { controls, calls, tick, choose } = transferControls(t, 'import');

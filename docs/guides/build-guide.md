@@ -47,6 +47,18 @@ Python 3.14로 생성하고, 해당 환경에서 `requirements.txt`를 설치·�
 가상환경 삭제·재생성을 정상 빌드의 선행 단계로 실행하지 않는다. 기존 환경의 Python 버전이
 다르거나 손상됐으면 실제 오류를 먼저 확인하고 수동 환경 정비와 정상 빌드를 구분한다.
 
+소녀전선2 EXILIUM 연동에는 Playwright가 관리하는 Firefox를 사용한다.
+[Playwright의 공식 Windows 지원 환경](https://playwright.dev/python/docs/intro#system-requirements)은
+Windows 11 이상 또는 Windows Server 2019 이상이다.
+소스에서 이 기능을 직접 실행할 때는 의존성을 설치한 뒤 해당 가상환경에서
+`.\.venv\Scripts\python.exe -m playwright install firefox`를 실행한다.
+
+Windows 패키지는 [Playwright의 PyInstaller 절차](https://playwright.dev/python/docs/library#pyinstaller)에 따라
+`python build.py`에서 `homework_helper.spec`이 `PLAYWRIGHT_BROWSERS_PATH=0`으로 Firefox를 준비한다.
+최초 빌드와 Playwright 변경 시 브라우저 다운로드를 위한 네트워크가 필요하다.
+동기 API의 기본 훅으로 수집한 브라우저 중 현재 드라이버에 맞는 Firefox만 포함하고
+해당 실행 파일이 빠지면 빌드를 중단한다. 설치본과 포터블 사용자는 별도로 브라우저를 설치할 필요가 없다.
+
 ## 빌드 버전과 산출물
 
 맥의 Git 제외 파일 `version.ledger.json`은 호스트·클라이언트의 버전과 소스 커밋을 기록한다.

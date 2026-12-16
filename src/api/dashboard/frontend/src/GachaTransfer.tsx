@@ -1,9 +1,10 @@
 import React from 'react';
+import { connectExilium, syncExilium } from './exiliumSync';
 import type { GachaAccount } from './gachaHistory';
 
 const actions = [
-  { direction: 'export', wuwa: 'WuWa Tracker 복원 파일 만들기', zzz: '젠존제 제출·복원 파일 만들기', arrow: 'M12 15V3 M7 8l5-5 5 5' },
-  { direction: 'import', wuwa: 'WuWa Tracker 백업을 호스트에 가져오기', zzz: '젠존제 백업을 호스트에 가져오기', arrow: 'M12 3v12 M7 10l5 5 5-5' },
+  { direction: 'export', gfl2: '호스트 기록을 EXILIUM에 반영하기', wuwa: 'WuWa Tracker 복원 파일 만들기', zzz: '젠존제 제출·복원 파일 만들기', arrow: 'M12 15V3 M7 8l5-5 5 5' },
+  { direction: 'import', gfl2: 'EXILIUM 발주 기록을 호스트에 가져오기', wuwa: 'WuWa Tracker 백업을 호스트에 가져오기', zzz: '젠존제 백업을 호스트에 가져오기', arrow: 'M12 3v12 M7 10l5 5 5-5' },
 ] as const;
 const sites = [
   { id: 'stardb', label: 'StarDB' },
@@ -65,20 +66,130 @@ function downloadBackup(backup: string, site?: ZzzSite) {
   }
 }
 
-export default function GachaTransfer({ account, onImported }: Props) {
-  const [direction, setDirection] = React.useState<Direction | null>(null);
-  const game = account.game;
-  if (game !== 'wuwa' && game !== 'zzz') return null;
+function TransferButtons({ account, start, busy = false }: {
+  account?: GachaAccount; start: (direction: Direction) => void; busy?: boolean;
+}) {
+  const game = account?.game ?? 'gfl2';
+  if (game === 'hsr') return null;
   return <>
     {actions.map(({ direction, arrow, ...labels }) =>
       <button className="transfer-open" key={direction} title={labels[game]} aria-label={labels[game]}
-        aria-haspopup="dialog" onClick={() => setDirection(direction)}>
+        disabled={busy || (direction === 'export' && !account)}
+        aria-haspopup="dialog" onClick={() => start(direction)}>
         <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <path d={arrow}/><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>
         </svg>
       </button>
     )}
+  </>;
+}
+
+type Receipt = Awaited<ReturnType<typeof syncExilium>>;
+type SyncResult = { direction: Direction } & (
+  | { stage: 'syncing' | 'refreshing' | 'connecting' | 'connected' }
+  | { stage: 'done'; receipt: Receipt }
+  | { stage: 'error'; message: string }
+);
+
+export function ExiliumTransfer({ account, onSynced }: {
+  account?: GachaAccount;
+  onSynced: (receipt: Receipt, signal: AbortSignal) => Promise<void>;
+}) {
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const pending = React.useRef<AbortController | null>(null);
+  const [result, setResult] = React.useState<SyncResult | null>(null);
+  const open = !!result;
+  const busy = result?.stage === 'syncing' || result?.stage === 'refreshing' || result?.stage === 'connecting';
+  const importing = result?.direction === 'import';
+
+  React.useEffect(() => () => pending.current?.abort(), []);
+  React.useLayoutEffect(() => {
+    const modal = dialog.current;
+    if (!modal) return;
+    modal.showModal();
+    return () => modal.close();
+  }, [open]);
+
+  // 외부 쓰기는 클릭에서만 한 번 시작한다. 재렌더링과 재조회에서 다시 실행하지 않는다.
+  async function start(action: Direction | 'connect') {
+    if (pending.current || (action === 'connect' ? result?.stage !== 'error' : !!result)) return;
+    if (!account && action === 'export') return;
+    const direction = action === 'connect' ? result!.direction : action;
+    const target = account && { server: account.server, uid_masked: account.uid_masked };
+    const operation = pending.current = new AbortController();
+    try {
+      if (action === 'connect') {
+        setResult({ direction, stage: 'connecting' });
+        await connectExilium();
+        if (!operation.signal.aborted) setResult({ direction, stage: 'connected' });
+        return;
+      }
+      setResult({ direction, stage: 'syncing' });
+      const receipt = await syncExilium(direction, target);
+      if (operation.signal.aborted) return;
+      if (target && (receipt.server !== target.server || receipt.uid_masked !== target.uid_masked)) {
+        throw new Error('선택한 계정의 반영 결과를 확인하지 못했어요. 두 곳의 기록을 확인하세요.');
+      }
+      if (direction === 'import') {
+        setResult({ direction, stage: 'refreshing' });
+        await onSynced(receipt, operation.signal);
+        if (operation.signal.aborted) return;
+      }
+      setResult({ direction, stage: 'done', receipt });
+    } catch (error) {
+      if (!operation.signal.aborted) setResult({ direction, stage: 'error',
+        message: error instanceof Error ? error.message : '반영 결과를 확인하지 못했어요. 양쪽 기록을 확인하세요.' });
+    } finally {
+      pending.current = null;
+    }
+  }
+
+  return <>
+    <TransferButtons account={account} start={start} busy={busy}/>
+    {result && <dialog className="gacha-transfer" ref={dialog} aria-labelledby="sync-title"
+      onCancel={event => { event.preventDefault(); if (!busy) setResult(null); }}>
+      <div className="transfer-heading">
+        <small>소녀전선2 · {importing ? 'EXILIUM → 호스트' : '호스트 → EXILIUM'}</small>
+        <h2 id="sync-title">{result.stage === 'connecting' ? 'Windows 호스트에서 Firefox를 확인하세요'
+          : result.stage === 'connected' ? '연결 창을 닫았어요'
+          : result.stage === 'error' ? account ? '발주 기록을 확인해 주세요' : 'EXILIUM 연결을 확인해 주세요'
+          : result.stage !== 'done' ? '발주 기록 동기화 중'
+          : !result.receipt.changed ? '이미 최신 기록이에요'
+          : importing ? '호스트에 저장했어요' : 'EXILIUM 반영을 확인했어요'}</h2>
+      </div>
+      <div className="transfer-feedback" role="status">
+        {result.stage === 'syncing' && <p>EXILIUM과 호스트의 발주 기록을 대조하고 있어요.</p>}
+        {result.stage === 'refreshing' && <p>호스트에 저장된 기록을 다시 확인하고 있어요.</p>}
+        {result.stage === 'connecting' && <p>전용 Firefox 창에서 EXILIUM에 로그인하고 기존 기록을 동기화한 뒤 창을 닫으세요.</p>}
+        {result.stage === 'connected' && <p>창을 닫은 뒤 {importing ? '↓' : '↑'} 버튼을 눌러 발주 기록을 동기화하세요.</p>}
+        {result.stage === 'error' && <>
+          <p className={account ? 'transfer-warning' : undefined}>{result.message}</p>
+          <p>처음 연결하거나 로그인이 만료됐다면 ‘Firefox 연결’을 누르세요. Windows 호스트의 전용 창에서
+            EXILIUM에 로그인하고 기존 기록을 동기화한 뒤 창을 닫으세요.</p>
+        </>}
+        {result.stage === 'done' && <>
+          <p>{result.receipt.server} · {result.receipt.uid_masked}</p>
+          <dl className="sync-counts">
+            <div><dt>추가</dt><dd>{result.receipt.changed.toLocaleString('ko-KR')}건</dd></div>
+            <div><dt>이미 일치</dt><dd>{result.receipt.matched.toLocaleString('ko-KR')}건</dd></div>
+          </dl>
+        </>}
+      </div>
+      {!busy && <div className="transfer-actions">
+        {result.stage === 'error' && <button onClick={() => start('connect')}>Firefox 연결</button>}
+        <button className="primary" onClick={() => setResult(null)}>닫기</button>
+      </div>}
+    </dialog>}
+  </>;
+}
+
+export default function GachaTransfer({ account, onImported }: Props) {
+  const [direction, setDirection] = React.useState<Direction | null>(null);
+  const game = account.game;
+  if (game !== 'wuwa' && game !== 'zzz') return null;
+  return <>
+    <TransferButtons account={account} start={setDirection}/>
     {direction && <TransferDialog account={account} direction={direction}
       onDismiss={() => setDirection(null)} onImported={onImported}/>}
   </>;

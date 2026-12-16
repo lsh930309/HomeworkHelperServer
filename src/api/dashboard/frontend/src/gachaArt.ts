@@ -32,12 +32,14 @@ export function catalogArt(game: string, id: string | null, variant: 'icon' | 'h
   return path && `${path}/${variant}`;
 }
 
+const bundledLabels = { wuwa: wuwaLabels, zzz: zzzLabels, gfl2: {} };
+
 type Catalog = NonNullable<GachaAccount['catalog']>;
 
 // 열린 계정에서 누락된 품목만 로컬로 확인한다. 이력 전체를 다시 받지 않는다.
 export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (items: Catalog) => void) {
-  if (game !== 'wuwa' && game !== 'zzz') return () => {};
-  const labels = game === 'wuwa' ? wuwaLabels : zzzLabels;
+  if (game === 'hsr') return () => {};
+  const labels = bundledLabels[game];
   const ranks = new Map<string, Set<string>>();
   for (const { item_id: id, rank } of records) {
     if (!id || Object.prototype.hasOwnProperty.call(labels, id) || !catalogPath(game, id)) continue;
@@ -114,8 +116,8 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
 // 도감은 표시·검색에만 사용한다. 이력에 없는 등급은 도감으로 채우지 않는다.
 export function withItemNames(account: GachaAccount): GachaAccount {
   const { game, catalog } = account;
-  if (game !== 'wuwa' && game !== 'zzz') return account;
-  const labels: Record<string, string> = game === 'wuwa' ? wuwaLabels : zzzLabels;
+  if (game === 'hsr') return account;
+  const labels: Record<string, string> = bundledLabels[game];
   const records = account.records.map((record): NamedRecord => {
     const id = record.item_id;
     if (typeof id !== 'string') return record;

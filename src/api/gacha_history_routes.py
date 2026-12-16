@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.core import gacha_catalog_sources
 from src.core.gacha_catalog import register_catalog_item
+from src.core.gacha_exilium_sync import sync_exilium
 from src.core.gacha_history import MAX_BACKUP_BYTES, parse_backup_json
 from src.core.gacha_rngmoe import prepare_rngmoe
 from src.core.gacha_stardb import prepare_stardb, stardb_submission
@@ -289,6 +290,66 @@ def create_gacha_history_router(get_db) -> APIRouter:
     @router.post("/zzz/export")
     def export_zzz(request: Request, payload: Any = Body(None), db=Depends(get_db)):
         return dashboard_transfer(request, db, payload, "zzz", "export")
+
+    private = {"Cache-Control": "no-store"}
+
+    async def exilium_request(request: Request):
+        # 전용 브라우저는 호스트 대시보드와 같은 출처에서만 조작한다.
+        local = {"127.0.0.1", "::1", "localhost"}
+        client = request.client.host if request.client else None
+        if (client not in local | {"testclient"}
+                or not (request.url.hostname in local or (client == "testclient" and request.url.hostname == "testserver"))
+                or any(origin != f"{request.url.scheme}://{request.url.netloc}"
+                       for origin in request.headers.getlist("origin"))
+                or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+            raise HTTPException(403, "호스트 대시보드에서만 실행할 수 있습니다.", headers=private)
+        try:
+            if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+                raise ValueError
+            return parse_backup_json((await request.body()).decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise HTTPException(422, "EXILIUM 요청 형식을 확인하세요.", headers=private) from None
+
+    def run_exilium(request, payload, *, setup, db=None):
+        from src.services import gacha_firefox
+
+        try:
+            if setup:
+                if payload:
+                    raise ValueError
+                with gacha_firefox.exilium_browser(setup=True):
+                    pass
+                return JSONResponse({"connected": True}, headers=private)
+            direction = payload.get("direction")
+            if (direction not in ("import", "export")
+                    or not (payload.keys() == {"direction", "server", "uid_masked"}
+                            or direction == "import" and payload.keys() == {"direction"})
+                    or not all(isinstance(value, str) and value.strip() for value in payload.values())):
+                raise ValueError
+            with gacha_firefox.exilium_browser() as browser:
+                result = sync_exilium(db, browser, **payload)
+                if direction == "import" and result["changed"]:
+                    wake_catalog_sync(request)
+            return JSONResponse(result, headers=private)
+        except BlockingIOError:
+            raise HTTPException(409, "EXILIUM 연결이나 동기화가 진행 중입니다.", headers=private) from None
+        except crud.GachaHistoryConflict:
+            raise HTTPException(409, "기록이 바뀌었거나 발주 순서를 확인할 수 없습니다.", headers=private) from None
+        except (ValueError, ArithmeticError, RecursionError):
+            raise HTTPException(422, "EXILIUM 계정과 발주 기록을 확인하세요.", headers=private) from None
+        except (FileNotFoundError, SQLAlchemyError):
+            raise HTTPException(503, "호스트의 Firefox 또는 기록 저장소를 사용할 수 없습니다.", headers=private) from None
+        except (LookupError, OSError):
+            raise HTTPException(502, "처리 결과를 확인할 수 없습니다. 다시 시도하기 전에 EXILIUM과 호스트 기록을 확인하세요.",
+                                headers=private) from None
+
+    @router.post("/exilium/connect")
+    def connect_exilium(request: Request, payload=Depends(exilium_request)):
+        return run_exilium(request, payload, setup=True)
+
+    @router.post("/exilium/sync")
+    def sync_exilium_history(request: Request, payload=Depends(exilium_request), db=Depends(get_db)):
+        return run_exilium(request, payload, setup=False, db=db)
 
     @router.post("/collect")
     def collect_history(request: Request, payload: Any = Body(...), db=Depends(get_db)):

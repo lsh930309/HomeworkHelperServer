@@ -12,7 +12,7 @@ export type GachaRecord = {
 };
 type CatalogItem = { name: string; kind: 'character' | 'weapon'; rank: string; hero: boolean };
 export type GachaAccount = {
-  game: 'wuwa' | 'zzz' | 'hsr';
+  game: 'wuwa' | 'zzz' | 'hsr' | 'gfl2';
   server: string;
   uid_masked: string;
   collection_enabled: boolean;
@@ -62,7 +62,7 @@ export type Milestone = {
 };
 
 export const gameNames: Record<string, string> = {
-  wuwa: '명조', zzz: '젠레스 존 제로', hsr: '붕괴: 스타레일',
+  wuwa: '명조', zzz: '젠레스 존 제로', hsr: '붕괴: 스타레일', gfl2: '소녀전선2',
 };
 
 const groupNames = {
@@ -70,7 +70,7 @@ const groupNames = {
 };
 
 // 선언 순서가 카드와 선택 목록의 순서다. 같은 분류에서도 서로 다른 유형은 독립 스택이다.
-type BannerType = [group: keyof typeof groupNames, label: string, cap: number, pickup?: 50 | 75 | 100];
+type BannerType = [group: keyof typeof groupNames, label: string, cap: number | null, pickup?: 50 | 75 | 100];
 const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
   wuwa: {
     'game:1': ['character', '한정 캐릭터 배너', 80, 50],
@@ -94,6 +94,15 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
     'game:103': ['weapon', '복각 무기 배너', 80, 75],
     'game:1': ['standard', '상시 채널', 90],
     'game:5': ['bangboo', '방부 채널', 80, 100],
+  },
+  gfl2: {
+    'game:3': ['character', '지정 발주', null],
+    'game:4': ['weapon', '군비 강화', null],
+    'game:1': ['standard', '일반 발주', null],
+    'game:5': ['beginner', '초보자 발주', null],
+    'game:6': ['character', '선택 인형', null],
+    'game:7': ['weapon', '선택 무기', null],
+    'game:8': ['other', '미스터리 박스', null],
   },
   hsr: {
     'game:11': ['character', '한정 캐릭터 배너', 90, 50],
@@ -135,7 +144,7 @@ const eventCharacters = new Set(['1005', '1308', '1310']);
 
 function featured(game: GachaAccount['game'], row: Pull): boolean | null {
   const { item_id: id, banner_id: banner, group } = row;
-  if (!id) return null;
+  if (!id || game === 'gfl2') return null;
   if (game === 'hsr') {
     if (row.pool === 'game:11') return standardCharacters.has(id) ? false : eventCharacters.has(id) ? true : null;
     if (row.pool === 'game:12') return standardCones.has(id) ? false : id === '23001' ? true : null;
@@ -177,7 +186,7 @@ function resultFor(row: Pull, target: boolean | null, prior: boolean | null | un
 // 배너와 무관하게 품목 번호로 구분한다. 같은 상시 배너에도 캐릭터와 무기가 섞인다.
 const characterIds = { wuwa: /^1[1-6]\d{2}$/, zzz: /^1\d{2}1$/, hsr: /^1\d{3}$/ };
 
-function markCharacterCopies(game: GachaAccount['game'], rows: Pull[]) {
+function markCharacterCopies(game: keyof typeof characterIds, rows: Pull[]) {
   const characters = new Map<string, Pull[]>();
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
@@ -220,6 +229,7 @@ type StackRules = Partial<Record<number, { soft: number | null; mean: number }>>
 const stackRules: Record<GachaAccount['game'], StackRules> = {
   wuwa: { 50: firstFifty(0.008), 80: { soft: 66, mean: 1 / 0.018 } },
   zzz: { 50: hoyo50, 80: { soft: 65, mean: 1 / 0.02 }, 90: hoyo90 },
+  gfl2: {},
   hsr: { 50: hoyo50, 80: { soft: 66, mean: 1 / 0.0187 }, 90: hoyo90 },
 };
 
@@ -265,6 +275,7 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
 }
 
 export function selectionStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[], pool: string) {
+  if (game === 'gfl2') return { models: [], pricedPulls: 0, currency: 0, won: null };
   const models = new Map<string, { label: string; pickup: BannerType[3] }>();
   let pricedPulls = 0, currency = 0;
   for (const banner of banners) {
@@ -299,13 +310,15 @@ export function buildHistory(account: GachaAccount) {
   const rows = records.map((record, index) => {
     const { banner_scheme, banner_type, rank } = record;
     const backup = banner_scheme === 'rng.moe';
-    const pool = !backup ? `game:${banner_type}`
+    const base = !backup ? `game:${banner_type}`
       : (game === 'zzz' && zzzBackup[banner_type]) || `backup:${banner_type}`;
+    const round = game === 'gfl2' && (banner_type === '6' || banner_type === '7') && record.banner_id;
+    const pool = round ? base + ':' + round : base;
     let banner = pools.get(pool);
     if (!banner) {
-      const type = bannerTypes[game][pool];
+      const type = bannerTypes[game][base];
       const [group, label] = type ?? ['other', backup ? `백업 유형 ${banner_type}` : `유형 ${banner_type}`];
-      banner = { group, label, knownRanks: !backup || !!type, pulls: [] };
+      banner = { group, label: round ? label + ' · ' + round : label, knownRanks: !backup || !!type, pulls: [] };
       pools.set(pool, banner);
     }
     const rankLabel = rank === null ? '미상'
@@ -320,7 +333,7 @@ export function buildHistory(account: GachaAccount) {
     return row;
   });
 
-  markCharacterCopies(game, rows);
+  if (game !== 'gfl2') markCharacterCopies(game, rows);
   const banners: Banner[] = [];
   const milestones: Milestone[] = [];
   const unknown = (row: Pull) => row.rank === null || !labels[row.rank];
@@ -361,7 +374,8 @@ export function buildHistory(account: GachaAccount) {
       : !!latest && (group === 'beginner' || group === 'ticket'
         || (game === 'wuwa' && (key === 'game:9' || (key === 'game:8' && target))));
     const spent = departure && !!latest;
-    const reason = ended ? '배너 종료'
+    const reason = game === 'gfl2' ? '5성 획득 ' + hits.length.toLocaleString('ko-KR') + '건'
+      : ended ? '배너 종료'
       : spent ? '첫 5성 보장 사용'
       : !knownRanks ? '등급 코드 기준 미확인'
       : !currentCap ? '보장 기준 미확인'
@@ -392,7 +406,7 @@ export function buildHistory(account: GachaAccount) {
         : segment.length === limit ? 'late'
         : limit === 50 || !soft || !late ? null
         : segment.length < soft ? 'early' : segment.length < late ? 'middle' : 'late';
-      row.pity = {
+      if (game !== 'gfl2') row.pity = {
         count: reason ? null : segment.length,
         tone,
         label: !tone ? null : segment.length === limit ? '천장'
@@ -407,7 +421,7 @@ export function buildHistory(account: GachaAccount) {
 
   // 새 획득이 추가되어도 기존 배너 간의 카드 순서는 유지한다.
   const keys = Object.keys(bannerTypes[game]);
-  const priority = (b: Banner) => b.group === 'other' ? keys.length : keys.indexOf(b.key);
+  const priority = (b: Banner) => b.group === 'other' ? keys.length : keys.indexOf(b.key.split(':', 2).join(':'));
   banners.sort((a, b) => priority(a) - priority(b) || a.key.localeCompare(b.key, 'en', { numeric: true }) || a.key.localeCompare(b.key));
   const groups = Object.entries(groupNames).map(([key, label]) => ({
     key, label, total: banners.reduce((sum, b) => b.group === key ? sum + b.total : sum, 0),

@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError, IntegrityError
 from datetime import datetime
+from src.core.gacha_exilium import exilium_identity
 from src.core.gacha_history import check_history_owner, gacha_instant, is_zzz_time_shift, read_history, stardb_profile
 from src.data import models
 from src.data import schemas
@@ -798,6 +799,11 @@ def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bo
         by_group = {r["group"]: r for r in batch if r["is_sorted"]}
         if len(batch) == 10 and by_group.keys() == set(range(1, 11)):
             return [by_group[i] for i in range(10, 0, -1)], True
+    elif game == "gfl2":
+        # EXILIUM 배열은 과거부터 시작한다. 개별 순번이 확인된 묶음만 순서를 표시한다.
+        first = batch[0].get("pull_number")
+        if first and all(row.get("pull_number") == first + i for i, row in enumerate(batch)):
+            return batch[::-1], True
     else:
         # 기록 ID는 숫자 문자열이다. 선행 0만 다른 ID나 수동 입력이 섞이면 순서를 단정하지 않는다.
         by_id = {r["record_id"].lstrip("0"): r for r in batch if not r.get("manual")}
@@ -807,7 +813,7 @@ def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bo
     return batch, False
 
 
-def _dashboard_gacha_labels(owners):
+def dashboard_gacha_labels(owners):
     """같은 서버에서 끝자리가 겹칠 때는 전체 UID 정렬 순으로 표기를 구분한다."""
     labels = {}
     for owner in sorted(owners):
@@ -828,7 +834,7 @@ def get_dashboard_gacha_uid(db: Session, *, game: str, server: str, uid_masked: 
     target = get_gacha_history_targets(db).get(game)
     if target and target["server"] == server:
         owners.add((game, server, target["uid"]))
-    for (_, _, uid), masked in _dashboard_gacha_labels(owners):
+    for (_, _, uid), masked in dashboard_gacha_labels(owners):
         if masked == uid_masked:
             return uid
     raise ValueError("현재 대시보드에 없는 계정입니다.")
@@ -848,13 +854,13 @@ def get_dashboard_gacha_history(db: Session) -> dict:
     )
     for game, server, uid, record in rows:
         instant = datetime.fromisoformat(gacha_instant(record))
-        # 명조는 배너 유형별로 순번을 매기고, 호요버스는 계정 안에서 기록 ID를 구분한다.
-        batch_key = instant, record["banner_type"] if game == "wuwa" else ""
+        # 명조와 소전2는 배너 유형별, 호요버스는 계정별로 순서를 구분한다.
+        batch_key = instant, record["banner_type"] if game in ("wuwa", "gfl2") else ""
         batches = grouped.setdefault((game, server, uid), {})
         batches.setdefault(batch_key, []).append(record)
 
     accounts = []
-    for owner, masked in _dashboard_gacha_labels(grouped):
+    for owner, masked in dashboard_gacha_labels(grouped):
         game, server, _ = owner
         batches = grouped[owner]
         records = []
@@ -903,6 +909,7 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
         raise ValueError("서버 확인 값이 올바르지 않습니다.")
 
     wuwa = owner["game"] == "wuwa"
+    grouped = wuwa or owner["game"] == "gfl2"
     importing = mode != "save"
     from_stardb = mode == "import" and stardb_profile(data, parsed) is not None
     # 대시보드의 사이트 선택은 출처를 지정하지 않는다. 판독한 형식과 일치해야 한다.
@@ -930,7 +937,7 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
             record["lang"] = parsed["lang"]
         if from_stardb:
             record["source"] = "stardb"
-        key = f'{record["banner_type"]}/{instant}' if wuwa else record["record_id"]
+        key = f'{record["banner_type"]}/{instant}' if grouped else record["record_id"]
         group = groups.setdefault(key, [])
         entries.append((key, len(group), record))
         group.append({**record, "time": instant, "offset_minutes": 0})
@@ -958,14 +965,16 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
                      or (len(group) == 1 and group[0]["group"] not in (None, 0, 1))):
             reasons.add("incomplete_group")
             continue
-        # 개별 ID는 같은 입력 안에서도 중복될 수 있다. 명조는 반복 획득을 그대로 비교한다.
-        if not wuwa and any(not _same_gacha_record(group[0], row, importing=importing) for row in group[1:]):
+        # 개별 ID는 입력 안에서도 중복될 수 있다. 시각 묶음은 반복 획득을 그대로 비교한다.
+        if not grouped and any(not _same_gacha_record(group[0], row, importing=importing) for row in group[1:]):
             reasons.add("conflict")
             continue
         if key in stored:
-            unique = group if wuwa else group[:1]
+            unique = group if grouped else group[:1]
             if len(unique) != len(stored[key]) or any(
-                not _same_gacha_record(a, b, importing=importing) for a, b in zip(unique, stored[key])
+                (exilium_identity(a) != exilium_identity(b) if owner["game"] == "gfl2" and importing
+                 else not _same_gacha_record(a, b, importing=importing))
+                for a, b in zip(unique, stored[key])
             ):
                 if (mode == "import" and owner["game"] == "zzz" and len(group) == len(stored[key]) == 1
                         and is_zzz_time_shift(group[0], stored[key][0])):
@@ -976,11 +985,11 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
             duplicates += len(group)
         else:
             new_keys.add(key)
-            if not wuwa:
+            if not grouped:
                 duplicates += len(group) - 1
 
     additions = [
-        entry for entry in entries if entry[0] in new_keys and (wuwa or entry[1] == 0)
+        entry for entry in entries if entry[0] in new_keys and (grouped or entry[1] == 0)
     ]
     preview = {
         **owner, "total": len(records), "new": len(additions), "duplicates": duplicates,

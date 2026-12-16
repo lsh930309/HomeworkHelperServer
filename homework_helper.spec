@@ -3,10 +3,28 @@
 # HomeworkHelper - PyInstaller spec (onedir 모드)
 # Label Studio Helper 분리 후 정리된 버전
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks.qt import pyside6_library_info
+
+# 공식 Playwright 동기 API 훅은 패키지 내부에 설치한 브라우저까지 수집한다.
+# 현재 Python 환경의 드라이버와 일치하는 Firefox만 Windows 패키지에 넣는다.
+if sys.platform == 'win32':
+    import playwright
+    from playwright.sync_api import sync_playwright
+
+    os.environ['PLAYWRIGHT_BROWSERS_PATH'] = '0'
+    subprocess.run([sys.executable, '-m', 'playwright', 'install', 'firefox'], check=True)
+    with sync_playwright() as pw:
+        firefox = Path(pw.firefox.executable_path)
+    if not firefox.is_file():
+        raise RuntimeError('EXILIUM용 Firefox 실행 파일이 없습니다.')
+    firefox_entry = firefox.relative_to(Path(playwright.__file__).parent.parent)
+    browser_root = next(path for path in firefox_entry.parents if path.name == '.local-browsers')
+    firefox_tree = browser_root / firefox_entry.relative_to(browser_root).parts[0]
 
 # The Windows wheel's platforminputcontexts contains only Qt Virtual Keyboard.
 # QtGui's default hook collects it even for Widgets, pulling Quick/QML back into
@@ -64,7 +82,7 @@ a = Analysis(
         'winshell', 'psutil',
         
         # Network
-        'requests',
+        'requests', 'playwright.sync_api',
         'websocket', 'websocket._app', 'websocket._core', 'websocket._http',
         
         # Data
@@ -95,6 +113,16 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+if sys.platform == 'win32':
+    # 기존 개발 환경에 다른 엔진·이전 버전이 있더라도 배포물에는 포함하지 않는다.
+    for entries in (a.datas, a.binaries):
+        entries[:] = [
+            entry for entry in entries if not Path(entry[0]).is_relative_to(browser_root)
+            or Path(entry[0]).is_relative_to(firefox_tree)
+        ]
+    if not any(Path(entry[0]) == firefox_entry for entry in (*a.datas, *a.binaries)):
+        raise RuntimeError('EXILIUM용 Firefox가 패키지에 포함되지 않았습니다.')
 
 pyz = PYZ(a.pure)
 

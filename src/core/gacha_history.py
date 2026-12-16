@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
+from src.core.gacha_exilium import exilium_records
 from src.core.star_rail_station import decompress_srs
 
 
@@ -57,6 +58,7 @@ def read_backup_file(path: Path, *, srs_profile: str | None = None, uid: str | N
             return _srs_profile(data, srs_profile, uid)
         if srs_profile is not None or not (
             data.keys() & {"pulls", "nap", "hkrpg", "list"} or data.get("game") == "zzz"
+            or (isinstance(data.get("state"), dict) and "profilesData" in data["state"])
         ):
             raise ValueError
         return data
@@ -323,7 +325,7 @@ def _rng_records(store: dict) -> list[dict]:
 def check_history_owner(*, game: str, server: str, uid: str) -> None:
     _text(server)
     _text(uid)
-    if game not in ("wuwa", "zzz", "hsr"):
+    if game not in ("wuwa", "zzz", "hsr", "gfl2"):
         raise ValueError("지원하지 않는 게임입니다.")
 
 
@@ -332,6 +334,12 @@ def read_history(data: dict, *, game: str, server: str, uid: str) -> dict:
     check_history_owner(game=game, server=server, uid=uid)
     if not isinstance(data, dict) or data.get("game", game) != game:
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
+    if game == "gfl2":
+        _check_owner(data, server, uid)
+        return {
+            "format": "exilium", "game": game, "server": server, "uid": uid,
+            "lang": None, "server_verified": True, "records": exilium_records(data, server, uid),
+        }
     if "data" in data:
         if game != "zzz":
             raise ValueError("지원하지 않는 rng.moe 백업 형식입니다.")

@@ -17,6 +17,7 @@ pydantic
 
 # === Network ===
 requests
+playwright==1.66.0; platform_system == "Windows"
 
 # === Data Validation ===
 jsonschema
