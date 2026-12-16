@@ -42,7 +42,9 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
   const labels = bundledLabels[game];
   const ranks = new Map<string, Set<string>>();
   for (const { item_id: id, rank } of records) {
-    if (!id || Object.prototype.hasOwnProperty.call(labels, id) || !catalogPath(game, id)) continue;
+    if (!id || !catalogPath(game, id)) continue;
+    // 명조·젠존제 내장 목록에서는 캐릭터만 네 자리다. 무기·방부와 큰 그림이 있는 캐릭터는 제외한다.
+    if (Object.prototype.hasOwnProperty.call(labels, id) && (id.length !== 4 || itemArt(game, id, 'hero'))) continue;
     const item = catalog?.[id];
     if (item && item.icon !== false && (item.kind !== 'character' || item.hero)) continue;
     if (!ranks.has(id)) ranks.set(id, new Set());
@@ -53,7 +55,7 @@ export function watchCatalog({ game, catalog, records }: GachaAccount, apply: (i
   const now = Date.now();
   const pending = [...ranks].filter(([, seen]) => seen.size <= 1).map(([id, seen]) => {
     const item = catalog?.[id];
-    const heroOnly = !!item && item.icon !== false;
+    const heroOnly = item ? item.icon !== false : Object.prototype.hasOwnProperty.call(labels, id);
     const delay = heroOnly ? slow : 2_000;
     return { id, seen, delay, due: now + delay, heroOnly };
   });

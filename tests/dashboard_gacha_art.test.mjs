@@ -950,13 +950,14 @@ test('열린 기록에서 빠진 도감만 한 번씩 읽고 일시 장애에서
   assert.deepEqual(source, snapshot);
 });
 
-test('내장·미지원·등록 완료 품목은 재조회하지 않고 다른 등급의 도감은 연결하지 않는다', async t => {
+test('내장 큰 그림·무기·방부와 미지원·등록 완료 품목은 재조회하지 않고 다른 등급의 도감은 연결하지 않는다', async t => {
   const item = { name: '새 엔진', kind: 'weapon', rank: '4', hero: false };
   const tab = catalogTab(t, () => item);
   const updates = [];
   const watch = source => watchCatalog(source, patch => updates.push(patch));
   for (const source of [
-    account('zzz', [pull('1191')]), account('hsr', [pull('60001')]),
+    account('zzz', [pull('1191'), pull('12001'), pull('54001')]), account('hsr', [pull('60001')]),
+    account('wuwa', [pull('1404'), pull('21010011')]),
     account('zzz', [pull('60001', { rank: '4' }), pull('60001', { rank: '3' })]),
     { ...account('zzz', [pull('60001', { rank: '4' })]), catalog: { 60001: item } },
   ]) {
@@ -969,6 +970,35 @@ test('내장·미지원·등록 완료 품목은 재조회하지 않고 다른 �
   await tab.next();
   stop();
   assert.deepEqual(updates, []);
+});
+
+test('내장 초상화만 있는 캐릭터는 중복 없이 큰 그림을 보완하고 이력과 통계를 보존한다', async t => {
+  const tab = catalogTab(t, (url, n) => ({
+    name: url.endsWith('/1211') ? '리나' : '능양', kind: 'character',
+    rank: url.endsWith('/1211') ? '4' : '5', hero: n % 2 === 0,
+  }));
+  for (const [game, id, rank] of [['zzz', '1211', '4'], ['wuwa', '1104', '5']]) {
+    const source = account(game, [pull(id, { rank }), pull(id, { rank })]);
+    const before = render([source]);
+    const snapshot = structuredClone(source);
+    const patches = [];
+    const stop = watchCatalog(source, patch => patches.push(patch));
+    assert.equal(await tab.next(), 15 * 60_000);
+    assert.deepEqual(patches, []);
+    assert.equal(await tab.next(), 15 * 60_000);
+    assert.equal(patches.length, 1);
+    assert.equal(tab.timers.size, 0);
+    stop();
+    const updated = { ...source, catalog: patches[0] };
+    const after = render([updated]);
+    assert.ok(cardsIn(after)[0].includes('/api/dashboard/gacha-art/' + game + '/' + id + '/hero'));
+    assert.equal(statsIn(after), statsIn(before));
+    assert.deepEqual(source, snapshot);
+    const done = watchCatalog(updated, () => assert.fail('완료된 그림 재조회'));
+    assert.equal(tab.timers.size, 0);
+    done();
+  }
+  assert.equal(tab.calls.length, 4);
 });
 
 test('새 품목을 먼저 연결한 뒤 큰 그림만 기다리는 캐릭터는 15분 시점에 보완한다', async t => {

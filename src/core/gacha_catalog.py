@@ -12,11 +12,18 @@ from zipfile import ZIP_STORED, BadZipFile, ZipFile
 from PIL import Image
 
 from src.core import gacha_gfl2_sources
+from src.core.gacha_zzz_items import ZZZ_ITEMS
 from src.utils.app_paths import get_gacha_catalog_dir
 from src.utils.common import get_bundle_resource_path
 
 
 _MAX_IMAGE_BYTES = 16 * 1024 * 1024
+_ART_PROVIDERS = {
+    "zzz": {"portrait": {"bundled", "hoyoverse", "enka"}, "ld": {"enka", "nanoka"}, "weapon": {"enka"}},
+    "wuwa": {"portrait": {"bundled", "encore", "kuro"}, "ld": {"encore", "kuro"},
+             "weapon": {"encore", "kuro", "wuthering-wiki"}},
+    "gfl2": {"portrait": {"haoplay", "tsuncloud"}, "ld": {"haoplay"}, "weapon": {"tsuncloud"}},
+}
 
 
 def _supported(game, item_id) -> bool:
@@ -50,19 +57,40 @@ def _check_image(raw: bytes) -> str:
         return Image.MIME[image.format]
 
 
+def _artwork(game, metadata, artwork):
+    purposes = {"icon": "portrait" if metadata["kind"] == "character" else "weapon"}
+    if metadata["hero"]:
+        if metadata["kind"] != "character":
+            raise ValueError
+        purposes["hero"] = "ld"
+    if not isinstance(artwork, dict) or artwork.keys() != purposes.keys():
+        raise ValueError
+    for key, purpose in purposes.items():
+        info = artwork[key]
+        if (not isinstance(info, dict) or info.keys() != {"purpose", "provider"}
+                or info["purpose"] != purpose or info["provider"] not in _ART_PROVIDERS[game][purpose]):
+            raise ValueError
+    return artwork
+
+
 def _fetch_item(game: str, item_id: str, **options):
     from src.core.gacha_catalog_sources import fetch_catalog_item
 
     try:
         item = fetch_catalog_item(game, item_id, **options)
+        artwork = dict(item["artwork"])
         # 원격 그림은 제공처를 선택할 때 검사한다. 큰 그림만 보완할 때는 로컬 아이콘을 재사용한다.
         icon = item["icon"]
         if icon is None:
             icon, _ = read_catalog_item(game, item_id, "icon")
+            artwork["icon"] = options["existing"]["artwork"]["icon"]
         images = {"icon": icon}
         if item.get("hero") is not None:
+            if item["hero"] == icon:
+                raise ValueError("초상화와 일러스트가 동일한 원본입니다.")
             images["hero"] = item["hero"]
         metadata = _metadata(item, "hero" in images)
+        metadata["artwork"] = _artwork(game, metadata, artwork)
     except Exception:
         raise LookupError("공개 도감에서 품목을 확인하지 못했습니다.") from None
     return metadata, images
@@ -85,22 +113,68 @@ def _write_item(path: Path, game: str, item_id: str, metadata: dict, images: dic
             for variant, raw in images.items():
                 archive.writestr(variant, raw)
         tmp.close()
-        if stopped is not None and (stopped() or _file_identity(path) != original):
+        if (stopped is not None and stopped()) or _file_identity(path) != original:
             return
         os.replace(tmp.name, path)
-    return metadata
+    return _metadata(metadata, "hero" in images)
 
 
-def register_catalog_item(game: str, item_id: str) -> dict:
+def _before_refresh(path, game, item_id):
+    original = _file_identity(path)
+    if original is None:
+        return None, None
+    current = read_catalog_item(game, item_id, check_files=True, with_artwork=True)
+    if game == "gfl2" and current is None and read_catalog_item(game, item_id) is None:
+        # 출처 불명의 구형 자료는 조회에서 이미 제외했다. 새 그림이 없어도 원본은 별도 보관한다.
+        backup = path.parents[1].with_name("gacha_catalog_legacy") / game / path.name
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        if _file_identity(path) != original:
+            raise LookupError
+        try:
+            os.link(path, backup)
+        except FileExistsError:
+            if not path.samefile(backup):
+                raise LookupError from None
+        if _file_identity(path) != original:
+            raise LookupError
+        path.unlink()
+        return None, None
+    return original, current
+
+
+def _pixels(raw):
+    with Image.open(BytesIO(raw)) as image:
+        return image.width * image.height
+
+
+def _check_replacement(game, item_id, current, metadata, images):
+    if not current:
+        return
+    if any(current[key] != metadata[key] for key in ("kind", "rank")):
+        raise LookupError
+    for variant in (("icon", "hero") if current["hero"] else ("icon",)):
+        # 소전2의 얼굴 전용 그림은 명부 카드보다 작아도 초상화로 우선한다.
+        if game == "gfl2" and variant == "icon" and current["kind"] == "character":
+            continue
+        prior = read_catalog_item(game, item_id, variant)
+        if prior and (variant not in images or _pixels(images[variant]) < _pixels(prior[0])):
+            raise LookupError("기존 고해상도 그림을 유지합니다.")
+
+
+def register_catalog_item(game: str, item_id: str, *, catalogs=None) -> dict:
     """원본 크기의 아이콘과 선택적 일러스트를 검증한 뒤 품목 전체를 한 번에 교체한다."""
     path = _item_path(game, item_id)
-    metadata, images = _fetch_item(game, item_id)
-    if not metadata["hero"] and read_catalog_item(game, item_id, "hero", check_files=True):
-        raise LookupError("기존 큰 그림을 유지합니다.")
-    return _write_item(path, game, item_id, metadata, images)
+    original, current = _before_refresh(path, game, item_id)
+    options = {"catalogs": catalogs} if catalogs is not None else {}
+    metadata, images = _fetch_item(game, item_id, **options)
+    _check_replacement(game, item_id, current, metadata, images)
+    saved = _write_item(path, game, item_id, metadata, images, original=original)
+    if not saved:
+        raise LookupError("도감이 이미 갱신되었습니다.")
+    return saved
 
 
-def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, check_files=False):
+def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, check_files=False, with_artwork=False):
     """미등록·손상된 자료는 표시에서 제외한다. 목록 조회에서는 그림을 디코딩하지 않는다."""
     try:
         path = _item_path(game, item_id)
@@ -116,6 +190,10 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, ch
             if item["game"] != game or item["item_id"] != item_id:
                 return None
             metadata = _metadata(item, "hero" in names)
+            if game == "gfl2" or "artwork" in item:
+                artwork = _artwork(game, metadata, item["artwork"])
+                if with_artwork:
+                    metadata["artwork"] = artwork
             if check_files and archive.testzip() is not None:
                 return None
             if variant is None:
@@ -130,7 +208,7 @@ def read_catalog_item(game: str, item_id: str, variant: str | None = None, *, ch
 
 def _bundled_items(game: str):
     if game == "gfl2":
-        return set()
+        return {}
     try:
         path = get_bundle_resource_path(f"src/api/dashboard/frontend/src/assets/gacha/{game}/{game}-labels.json")
         labels = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -138,11 +216,22 @@ def _bundled_items(game: str):
             _supported(game, key) and isinstance(name, str) and name.strip()
             for key, name in labels.items()
         ):
-            return labels.keys()
+            return labels
     except (OSError, ValueError):
         pass
     # 내장 목록을 판독하지 못한 게임 전체를 미등록으로 간주하지 않는다.
     return None
+
+
+def _bundled_art(game, item_id, variant):
+    # 개발 트리의 원본과 PyInstaller에 들어간 Vite 산출물은 경로·파일명이 다르다.
+    stem = f"{game}-{variant}-{item_id}"
+    for base in (f"src/api/dashboard/frontend/src/assets/gacha/{game}/{stem}",
+                 f"src/api/dashboard/static/dashboard-{stem}"):
+        for extension in ("webp", "png", "jpg"):
+            path = Path(get_bundle_resource_path(f"{base}.{extension}"))
+            if path.is_file():
+                return path
 
 
 def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str]], *, changed=None) -> None:
@@ -165,21 +254,43 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
         if stopped() or (changed is not None and changed()):
             return
         game, item_id = key
-        if key in deferred or bundled[game] is None or item_id in bundled[game]:
+        if key in deferred or bundled[game] is None:
             continue
         try:
+            bundled_name = bundled[game][item_id] if item_id in bundled[game] else None
+            if bundled_name:
+                if game == "zzz":
+                    kind, rank = ZZZ_ITEMS.get(item_id, (None, None))
+                    if kind != "Agents" or (ranks != {None} and rank not in ranks):
+                        continue
+                elif not re.fullmatch(r"1[1-6][0-9]{2}", item_id):
+                    continue
+                if _bundled_art(*key, "hero"):
+                    continue
             path = _item_path(*key)
-            original = _file_identity(path)
-            current = read_catalog_item(*key, check_files=True) if original else None
+            original, current = _before_refresh(path, *key)
             if current and (current["kind"] != "character" or current["hero"]):
                 continue
-            metadata, images = _fetch_item(*key, catalogs=catalogs, existing=current)
+            # 출처가 없는 예전 아이콘은 새 출처의 그림으로 간주하지 않는다.
+            existing = current if current and "artwork" in current else None
+            options = {}
+            if bundled_name and not existing:
+                portrait = _bundled_art(*key, "item")
+                # Vite가 같은 초상화를 하나로 합쳤다면 해당 ID의 두 그림을 공개 도감에서 함께 받는다.
+                if portrait:
+                    options["portrait"] = portrait.read_bytes()
+                    _check_image(options["portrait"])
+            metadata, images = _fetch_item(*key, catalogs=catalogs, existing=existing, **options)
             if stopped():
                 return
             # 등급이 다른 계정이 있어도 일치하는 계정에는 자료를 제공한다.
-            if (ranks != {None} and metadata["rank"] not in ranks) or (current and not metadata["hero"]):
+            if ((ranks != {None} and metadata["rank"] not in ranks)
+                    or ((current or bundled_name) and not metadata["hero"])
+                    or (bundled_name and (metadata["name"] != bundled_name or metadata["kind"] != "character"
+                                          or (game == "zzz" and metadata["rank"] != rank)))):
                 deferred.add(key)
                 continue
+            _check_replacement(game, item_id, current, metadata, images)
             # 복원으로 이력이 교체되거나 그 사이 수동 등록된 자료가 있으면 늦은 응답을 버린다.
             with database_session("gacha_catalog") as db:
                 observed = get_gacha_catalog_items(db, game=game, item_id=item_id)
@@ -188,7 +299,7 @@ def sync_missing_catalog(database_session, stopped, deferred: set[tuple[str, str
                 saved = _write_item(path, *key, metadata, images, stopped=stopped, original=original)
             if saved and metadata["kind"] == "character" and not metadata["hero"]:
                 deferred.add(key)
-        except (LookupError, OSError):
+        except (LookupError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
             if stopped():
                 return
             deferred.add(key)

@@ -62,6 +62,19 @@ def test_reads_names_kinds_ranks_and_icon_keys(game):
     }
 
 
+def test_weapon_code_internal_hyphens_are_preserved_without_relaxing_other_keys(game):
+    valid = ["Weapon_AK-Alfa_3", "Weapon_QBZ-191_4", "Weapon_SPAS-12_4", "Weapon_" + "x" * 121]
+    malformed = ["Weapon_-Alpha", "Weapon_Alpha-", "Weapon_A--B", "Weapon_A-_B",
+                 "Weapon_A/../B", "Weapon_A%2fB", "Weapon_A?B", "Weapon_" + "x" * 122]
+    rows = [item(10000 + index, 503, 20, 3, key.encode()) for index, key in enumerate(valid + malformed)]
+    rows.append(item(1080, 501, 10, 5, b"Item_Icon_Gun_Asteria-SSR"))
+    (game / "kr" / "ItemData.bytes").write_bytes(table(rows))
+    items = gfl2_table.read_items()
+    for index, key in enumerate(valid + malformed):
+        assert items[str(10000 + index)] == ("구형 UMP9", "weapon", "3", key if key in valid else None)
+    assert items["1080"] == ("아스테리아", "character", "5", None)
+
+
 def test_player_log_only_yields_data_folder(tmp_path, monkeypatch):
     log = tmp_path / "AppData" / "LocalLow" / "SunBorn" / "EXILIUM" / "Player.log"
     log.parent.mkdir(parents=True)

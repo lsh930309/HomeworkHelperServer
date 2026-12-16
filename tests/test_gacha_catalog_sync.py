@@ -5,11 +5,15 @@ import json
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
 from test_dashboard_gacha_history import DASHBOARD, dashboard
-from test_gacha_catalog import ART, METRIC, METRIC_ART, catalog_dir, catalog_pages, png, register, replace_responses, reply
+from test_gacha_catalog import (
+    ART, METRIC, METRIC_ART, RETIRED, ROLES, TSUN, artwork, catalog_dir, catalog_pages, png, register,
+    replace_responses, reply,
+)
 from test_gacha_history_import import apply_preview, preview
 from test_gacha_history_storage import PATH, WUWA, ZZZ, client, pulls, records, save, signals
 
@@ -36,8 +40,14 @@ def entries(*items, owner=ZZZ):
     return data
 
 
-def art(name="새 품목", rank="4"):
-    return dict(name=name, rank=rank, kind="weapon", icon=png("green"), hero=None)
+def art(name="새 품목", rank="4", provider="enka"):
+    return dict(name=name, rank=rank, kind="weapon", icon=png("green"), hero=None,
+                artwork=artwork(provider, "weapon"))
+
+
+def doll(name):
+    return dict(name=name, rank="5", kind="character", icon=png("green"), hero=png("yellow"),
+                artwork=artwork("tsuncloud", ld="haoplay"))
 
 
 @pytest.fixture
@@ -144,6 +154,144 @@ def test_bundled_catalog_matches_source_icons(game):
     assert icons and icons == labels.keys()
 
 
+@pytest.mark.parametrize("packaged", [False, True])
+def test_only_missing_bundled_character_art_is_completed(
+    dashboard, catalog_pages, catalog_dir, monkeypatch, tmp_path, packaged,
+):
+    from src.core import gacha_catalog
+
+    save(dashboard, ZZZ, entries("1401", "1191", "14119", "54001"), 4)
+    original = records(dashboard, ZZZ)
+    monkeypatch.setattr(gacha_catalog, "get_bundle_resource_path", lambda name: tmp_path / name)
+    src = tmp_path / "src/api/dashboard/frontend/src/assets/gacha/zzz"
+    src.mkdir(parents=True)
+    labels = {"1401": "앨리스", "1191": "엘렌", "14119": "심해 방문객", "54001": "샤크부"}
+    (src / "zzz-labels.json").write_text(json.dumps(labels), encoding="utf-8")
+    assets = tmp_path / "src/api/dashboard/static" if packaged else src
+    assets.mkdir(parents=True, exist_ok=True)
+    prefix = "dashboard-zzz" if packaged else "zzz"
+    for item_id in labels:
+        (assets / f"{prefix}-item-{item_id}.png").write_bytes(png("green"))
+    (assets / f"{prefix}-hero-1191.png").write_bytes(png("blue"))
+    hero = "https://enka.network/ui/zzz/IconRole46.png"
+    pages = {hero: reply(status=503), "https://static.nanoka.cc/assets/zzz/IconRole46.webp": reply(status=404)}
+    calls = replace_responses(monkeypatch, pages)
+    deferred = set()
+    sync(deferred=deferred)
+    assert deferred == {("zzz", "1401")}
+    assert not list(catalog_dir.rglob("*.zip"))
+    calls.clear()
+    sync(deferred=deferred)
+    assert not calls
+    pages[hero] = reply(png("gold"))
+    sync()
+    assert [url for url in calls if url.endswith((".webp", ".png"))] == [hero]
+    assert dashboard.get(f"{ART}/zzz/1401/icon").content == png("green")
+    assert dashboard.get(f"{ART}/zzz/1401/hero").content == png("gold")
+    with ZipFile(catalog_dir / "zzz" / "1401.zip") as archive:
+        assert json.loads(archive.read("item.json"))["artwork"] == artwork("bundled", ld="enka")
+    calls.clear()
+    sync()
+    assert not calls and records(dashboard, ZZZ) == original
+
+
+@pytest.mark.parametrize("conflict", ["other-id", "wrong-rank", "wrong-name", "same-image"])
+def test_deduplicated_bundle_fetches_only_a_matching_pair_for_missing_item(
+    dashboard, catalog_pages, catalog_dir, monkeypatch, tmp_path, conflict,
+):
+    from src.core import gacha_catalog
+
+    # Vite가 같은 초상화를 한 파일로 합쳐 해당 ID의 파일명으로는 찾을 수 없다.
+    save(dashboard, ZZZ, entries("1401"), 1)
+    original = records(dashboard, ZZZ)
+    monkeypatch.setattr(gacha_catalog, "get_bundle_resource_path", lambda name: tmp_path / name)
+    src = tmp_path / "src/api/dashboard/frontend/src/assets/gacha/zzz"
+    src.mkdir(parents=True)
+    (src / "zzz-labels.json").write_text(json.dumps({"1401": "앨리스", "1191": "엘렌"}), encoding="utf-8")
+    assets = tmp_path / "src/api/dashboard/static"
+    assets.mkdir(parents=True)
+    (assets / "dashboard-zzz-item-1191.png").write_bytes(png("gray"))
+    avatars = catalog_pages["/zzz/avatars.json"]
+    alice = avatars["1401"]
+    names = catalog_pages["/zzz/locs.json"]["ko"]
+    hero = "https://enka.network/ui/zzz/IconRole46.png"
+    portrait = "https://act-webstatic.hoyoverse.com/game_record/zzzv2/role_square_avatar/role_square_avatar_1401.png"
+    pages = {}
+    if conflict == "other-id":
+        avatars["1402"] = avatars.pop("1401")
+    elif conflict == "wrong-rank":
+        avatars["1401"] = dict(alice, Rarity=3)
+    elif conflict == "wrong-name":
+        names["Alice"] = "다른 인물"
+    else:
+        pages[hero] = reply(png("pink"))
+    calls = replace_responses(monkeypatch, pages)
+    deferred = set()
+    sync(deferred=deferred)
+    assert deferred == {("zzz", "1401")}
+    assert not list(catalog_dir.rglob("*.zip"))
+    assert dashboard.get(f"{ART}/zzz/1401").status_code == 404
+
+    # 이력 재입력 없이 해당 인물의 초상화와 일러스트가 모두 검증되는 시점에 함께 공개한다.
+    avatars.pop("1402", None)
+    avatars["1401"] = alice
+    names["Alice"] = "앨리스"
+    pages.clear()
+    calls.clear()
+    sync()
+    assert [url for url in calls if url.endswith((".png", ".webp"))] == [portrait, hero]
+    assert dashboard.get(f"{ART}/zzz/1401/icon").content == png("pink")
+    assert dashboard.get(f"{ART}/zzz/1401/hero").content == png("gold")
+    with ZipFile(catalog_dir / "zzz" / "1401.zip") as archive:
+        assert json.loads(archive.read("item.json"))["artwork"] == artwork("hoyoverse", ld="enka")
+    assert records(dashboard, ZZZ) == original
+
+
+@pytest.mark.parametrize("provenance", [None, artwork("exilium", ld="haoplay"), artwork("haoplay", "weapon")])
+def test_gfl2_unverified_archives_are_hidden_and_preserved_until_retry(
+    dashboard, catalog_pages, catalog_dir, monkeypatch, provenance,
+):
+    from src.data import database, models
+
+    with database.SessionLocal.begin() as db:
+        db.add(models.GachaHistory(game="gfl2", server="asia", uid="001", source_key="1",
+                                   position=0, record={"item_id": "1066", "rank": "5"}))
+    path = catalog_dir / "gfl2" / "1066.zip"
+    backup = catalog_dir.with_name("gacha_catalog_legacy") / "gfl2" / "1066.zip"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = dict(game="gfl2", item_id="1066", name="보이마스티나", kind="character", rank="5", hero=True)
+    if provenance is not None:
+        metadata["artwork"] = provenance
+    with ZipFile(path, "w") as archive:
+        archive.writestr("item.json", json.dumps(metadata))
+        archive.writestr("icon", png("gray"))
+        archive.writestr("hero", png("red", (512, 512)))
+    before = path.read_bytes()
+    stamp = path.stat().st_mtime_ns
+    url = f"{ART}/gfl2/1066"
+    pages = {f"{ROLES}/allroles-roles-1066.png": reply(status=503)}
+    calls = replace_responses(monkeypatch, pages)
+    for variant in ("", "/icon", "/hero"):
+        assert dashboard.get(url + variant).status_code == 404
+    assert path.stat().st_mtime_ns == stamp and not backup.exists() and not calls
+    deferred = set()
+    sync(deferred=deferred)
+    assert deferred == {("gfl2", "1066")}
+    assert (backup if backup.exists() else path).read_bytes() == before
+    assert dashboard.get(url + "/hero").status_code == 404
+
+    pages[f"{TSUN}/avatar/Avatar_Head_VoymastinaSSR.png"] = reply(png("orange", (128, 128)))
+    pages[f"{ROLES}/roles-img-Voymastina_pc.png"] = reply(png("gold", (1024, 1158)))
+    sync()
+    assert backup.read_bytes() == before
+    assert dashboard.get(url + "/icon").content == png("orange", (128, 128))
+    assert dashboard.get(url + "/hero").content == png("gold", (1024, 1158))
+    assert not any(source in url for url in calls for source in RETIRED)
+    calls.clear()
+    sync()
+    assert not calls and backup.read_bytes() == before
+
+
 def test_deduplicates_across_accounts_not_games_and_preserves_history(dashboard, monkeypatch):
     from src.api import beholder_routes
     from src.core import gacha_catalog_sources
@@ -159,7 +307,7 @@ def test_deduplicates_across_accounts_not_games_and_preserves_history(dashboard,
 
     def fetch(game, item_id, **options):
         calls.append((game, item_id, beholder_routes.database_coordinator.snapshot().active_requests))
-        return art("명조 무기", "3") if game == "wuwa" else art()
+        return art("명조 무기", "3", "encore") if game == "wuwa" else art()
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
     register(dashboard, "zzz", "60002")
@@ -340,7 +488,7 @@ def test_late_hero_does_not_overwrite_refreshed_icon(dashboard, monkeypatch):
     from src.core import gacha_catalog_sources
 
     save(dashboard, ZZZ, entries("60001"), 1)
-    initial = dict(art(), kind="character")
+    initial = dict(art(), kind="character", artwork=artwork("enka"))
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", lambda *a, **kw: initial)
     sync()
     url = f"{ART}/zzz/60001"
@@ -350,7 +498,7 @@ def test_late_hero_does_not_overwrite_refreshed_icon(dashboard, monkeypatch):
         if not options:
             return dict(initial, icon=png("blue"))
         register(dashboard, game, item_id)
-        return dict(initial, hero=png("yellow"))
+        return dict(initial, hero=png("yellow"), artwork=artwork("enka", ld="enka"))
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
     sync()
@@ -482,7 +630,7 @@ def test_gfl2_collected_rows_without_rank_attach_catalog_rank_but_keep_source_ra
     def fetch(game, item_id, **options):
         if item_id == "1080":
             raise LookupError  # 공개 도감에 아직 없는 품목
-        return dict(art("보이마스티나", "5"), kind="character", hero=png("yellow"))
+        return doll("보이마스티나")
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
     deferred = set()
@@ -509,7 +657,7 @@ def test_gfl2_collected_rows_without_rank_attach_catalog_rank_but_keep_source_ra
 
     # 별도 이력 추가 없이 그림이 복구되면 기존 ZIP 등록과 재조회 경로를 탄다.
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item",
-                        lambda *args, **opts: dict(art("새 인형", "5"), kind="character", hero=png("yellow")))
+                        lambda *args, **opts: doll("새 인형"))
     sync()
     table.clear()
     ready, = dashboard.get(DASHBOARD).json()["accounts"]

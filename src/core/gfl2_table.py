@@ -11,7 +11,9 @@ from pathlib import Path
 
 _SUBSYSTEMS = re.compile(r"\[Subsystems\] Discovering subsystems at path (.+)/UnitySubsystems\s*")
 _KINDS = {10: "character", 20: "weapon"}
-_ICON_KEY = re.compile(rb"[A-Za-z0-9_]{1,128}")
+_MAX_ICON_KEY = 128
+_ICON_KEY = re.compile(r"[A-Za-z0-9_]+")
+_WEAPON_KEY = re.compile(r"Weapon_[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*")
 _cache = None  # ((ItemData mtime, Lang mtime, 표 폴더), 품목 표)
 _banner_cache = None  # ((GachaData mtime, 표 폴더), 발주 회차)
 # 한정 인형(3)·무기(4) 발주의 픽업 필드와 상시 발주(1001)의 전체 후보 필드.
@@ -79,6 +81,12 @@ def _records(path):
             yield value
 
 
+def valid_icon_key(key, kind):
+    """표와 공개 이미지 주소 모두 장비 코드 내부의 하이픈만 추가로 허용한다."""
+    pattern = _WEAPON_KEY if kind == "weapon" else _ICON_KEY
+    return isinstance(key, str) and len(key) <= _MAX_ICON_KEY and pattern.fullmatch(key) is not None
+
+
 def _parse(table):
     rows = {}
     for record in _records(table / "kr" / "ItemData.bytes"):
@@ -92,9 +100,13 @@ def _parse(table):
         if not 1 <= rank <= 5:
             raise ValueError("품목 등급 형식이 바뀌었습니다.")
         name = dict((n, v) for n, w, v in _fields(fields[2][1]) if w == 0).get(1) if 2 in fields else None
-        # 아이콘 키(예: Item_Icon_Gun_AsteriaSSR, Weapon_Asteria_5)는 영숫자·밑줄만 받는다. 다르면 키만 버린다.
+        # 예: Item_Icon_Gun_AsteriaSSR, Weapon_QBZ-191_4. 규격이 다르면 키만 버린다.
         wire, raw = fields.get(8, (0, b""))
-        icon = bytes(raw).decode("ascii") if wire == 2 and _ICON_KEY.fullmatch(bytes(raw)) else None
+        icon = None
+        if wire == 2 and len(raw) <= _MAX_ICON_KEY:
+            key = bytes(raw).decode("ascii", errors="replace")
+            if valid_icon_key(key, kind):
+                icon = key
         # 같은 ID가 두 번 나오면 어느 쪽도 쓰지 않는다.
         rows[str(item_id)] = None if str(item_id) in rows else (name, kind, rank, icon)
     if not any(rows.values()):

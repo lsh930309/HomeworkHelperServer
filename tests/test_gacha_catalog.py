@@ -3,6 +3,7 @@
 from importlib import reload
 from io import BytesIO
 import json
+from zipfile import ZipFile
 
 from PIL import Image
 import pytest
@@ -51,10 +52,17 @@ def catalog_dir(resource_test_isolation, tmp_path, monkeypatch):
     return tmp_path / "gacha_catalog"
 
 
-def png(color):
+def png(color, size=(64, 64)):
     stream = BytesIO()
-    Image.new("RGB", (64, 64), color).save(stream, format="PNG")
+    Image.new("RGB", size, color).save(stream, format="PNG")
     return stream.getvalue()
+
+
+def artwork(provider, purpose="portrait", ld=None):
+    result = {"icon": {"provider": provider, "purpose": purpose}}
+    if ld:
+        result["hero"] = {"provider": ld, "purpose": "ld"}
+    return result
 
 
 def register(dashboard, game, item_id):
@@ -104,6 +112,7 @@ def test_only_matching_games_and_records_receive_local_metadata(dashboard, monke
     def lookup(game, item_id):
         name = {("wuwa", "1404"): "기염", ("zzz", "1404"): "별개 품목", ("zzz", "1191"): "엘렌"}[game, item_id]
         return dict(name=name, kind="character", rank="5" if game == "wuwa" else "4",
+                    artwork=artwork("encore" if game == "wuwa" else "enka"),
                     icon=png("red" if game == "wuwa" else "green"), hero=None)
 
     monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", lookup)
@@ -139,7 +148,7 @@ def test_repeated_registration_failure_and_offline_reopen(dashboard, catalog_dir
         with monkeypatch.context() as patch:
             calls = replace_responses(patch, {broken: reply(b"broken"), half: reply(b"broken")})
             assert dashboard.post(REGISTER, json={"game": "gfl2", "item_id": "1066"}).status_code == 502
-            assert broken in calls and half in calls
+            assert broken in calls and half not in calls
             assert archive.read_bytes() == saved
 
     def offline(*args, **kwargs):
@@ -163,6 +172,52 @@ def test_repeated_registration_failure_and_offline_reopen(dashboard, catalog_dir
     assert dashboard.get(url).status_code == 404
     assert dashboard.get(f"{url}/icon").status_code == 404
     assert archive.read_bytes() == b"broken"
+
+
+def test_register_does_not_replace_better_art_with_a_smaller_image(
+    dashboard, catalog_dir, catalog_pages, monkeypatch,
+):
+    full = f"{ROLES}/roles-img-Voymastina_pc.png"
+    original = png("blue", (1130, 1158))
+    pages = {full: reply(original)}
+    replace_responses(monkeypatch, pages)
+    assert register(dashboard, "gfl2", "1066")["hero"]
+    path = catalog_dir / "gfl2" / "1066.zip"
+    saved = path.read_bytes()
+    pages[full] = reply(png("gray", (512, 512)))
+    assert dashboard.post(REGISTER, json={"game": "gfl2", "item_id": "1066"}).status_code == 502
+    assert path.read_bytes() == saved
+    assert dashboard.get(f"{ART}/gfl2/1066/hero").content == original
+
+
+def test_register_discards_a_late_response_after_another_registration(dashboard, monkeypatch):
+    from src.core import gacha_catalog, gacha_catalog_sources
+
+    first = dict(name="앨리스", kind="character", rank="4", icon=png("blue"), hero=png("red"),
+                 artwork=artwork("hoyoverse", ld="enka"))
+    latest = dict(first, icon=png("green"), hero=png("gold"))
+
+    def fetch(game, item_id, **options):
+        monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", lambda *a, **kw: latest)
+        gacha_catalog.register_catalog_item(game, item_id)
+        return first
+
+    monkeypatch.setattr(gacha_catalog_sources, "fetch_catalog_item", fetch)
+    assert dashboard.post(REGISTER, json={"game": "zzz", "item_id": "1401"}).status_code == 502
+    for variant in ("icon", "hero"):
+        assert dashboard.get(f"{ART}/zzz/1401/{variant}").content == latest[variant]
+
+
+def test_same_bytes_cannot_replace_a_valid_portrait_and_illustration_pair(
+    dashboard, catalog_dir, catalog_pages, monkeypatch,
+):
+    assert register(dashboard, "zzz", "1401")["hero"]
+    archive = catalog_dir / "zzz" / "1401.zip"
+    saved = archive.read_bytes()
+    replace_responses(monkeypatch, {"https://enka.network/ui/zzz/IconRole46.png": reply(png("pink"))})
+    assert dashboard.post(REGISTER, json=dict(game="zzz", item_id="1401")).status_code == 502
+    assert archive.read_bytes() == saved
+    assert dashboard.get(f"{ART}/zzz/1401/hero").content == png("gold")
 
 
 def reply(body=b"", status=200):
@@ -248,7 +303,8 @@ def catalog_pages(monkeypatch):
     def get(session, url, **options):
         check_public_request(session, url, options)
         if url.endswith((".png", ".webp")):
-            return reply(png(icons[url.rsplit("/", 1)[-1]]))
+            color = icons.get(url.rsplit("/", 1)[-1])
+            return reply(png(color)) if color else reply(status=404)
         path = next((key for key in pages if url.endswith(key)), None)
         if not path:
             return reply(status=404)
@@ -271,10 +327,19 @@ def catalog_pages(monkeypatch):
     ("gfl2", "1066", "보이마스티나", "purple", "yellow"),
     ("gfl2", "10002", "극비 문서", "brown", None),
 ])
-def test_source_to_local_dashboard(dashboard, catalog_pages, game, item_id, name, color, hero):
+def test_source_to_local_dashboard(dashboard, catalog_pages, catalog_dir, game, item_id, name, color, hero):
     expected = {"name": name, "kind": "character" if hero else "weapon",
                 "rank": "4" if game == "zzz" else "5", "hero": bool(hero)}
     assert register(dashboard, game, item_id) == expected
+    sources = {
+        "wuwa": artwork("encore", ld="encore") if hero else artwork("encore", "weapon"),
+        "zzz": artwork("hoyoverse", ld="enka") if hero else artwork("enka", "weapon"),
+        "gfl2": artwork("haoplay", ld="haoplay") if hero else artwork("tsuncloud", "weapon"),
+    }
+    with ZipFile(catalog_dir / game / f"{item_id}.zip") as archive:
+        assert sorted(archive.namelist()) == sorted(["item.json", *sources[game]])
+        assert json.loads(archive.read("item.json")) == dict(
+            expected, game=game, item_id=item_id, artwork=sources[game])
     url = f"{ART}/{game}/{item_id}"
     assert dashboard.get(url).json() == expected
     assert dashboard.get(url + "/icon").content == png(color)
@@ -491,6 +556,67 @@ def test_wuwa_missing_character_icon_field_keeps_encore_art(dashboard, catalog_p
     assert base + "hero.png" not in calls
 
 
+@pytest.mark.parametrize("item_id,name,pc", [
+    ("1025", "토로로", "TOLOLO_c0dc0fc80f.png"),
+    ("1043", "페이", "roles-img-Faye_c4c1e8dc40.png"),
+    ("1062", "루이스", "roles-img-Lewis-pc.png"),
+])
+def test_gfl2_older_slides_match_the_pc_illustration_only(
+    dashboard, catalog_pages, monkeypatch, item_id, name, pc,
+):
+    catalog_pages["gfl2-client"][item_id] = (name, "character", "5", None)
+    catalog_pages["/kr/roleinfo/allroles.html"][item_id] = name
+    mobile = f"{ROLES}/TOLOLO_1234567890.png"
+    page = detail({"다른 인형": "roles-img-Other_pc.png"}) + (
+        f'<div class="swiper-slide swiper-slide1"><div class="role-name">{name}</div>'
+        f'<div class="des-right"><img class="uk-hidden@m" src="{mobile}" />'
+        f'<img class="uk-visible@m ppcc" src="{ROLES}/{pc}" /></div></div>')
+    calls = replace_responses(monkeypatch, {
+        DETAIL: reply(page.encode()), f"{ROLES}/{pc}": reply(png("gold")),
+        f"{ROLES}/allroles-roles-{item_id}.png": reply(png("pink")),
+    })
+    assert register(dashboard, "gfl2", item_id)["hero"]
+    assert dashboard.get(f"{ART}/gfl2/{item_id}/hero").content == png("gold")
+    assert mobile not in calls and not any("Other" in url for url in calls)
+
+
+def test_gfl2_desktop_outage_uses_same_slide_full_image_and_separate_portrait(
+    dashboard, catalog_pages, monkeypatch,
+):
+    catalog_pages["gfl2-client"]["1025"] = ("토로로", "character", "5", "Item_Icon_Gun_TololoSSR")
+    catalog_pages["/kr/roleinfo/allroles.html"]["1025"] = "토로로"
+    pc, full, head = (f"{ROLES}/{file}" for file in (
+        "TOLOLO_c0dc0fc80f.png", "ilus-TOLOLO_e38dd461a0.png", "head-TOLOLO.png"))
+    page = (f'<div class="swiper-slide swiper-slide0"><div class="role-name">토로로</div>'
+            f'<div class="header-div full-img" data-src="{full}"></div>'
+            f'<div class="head-img"><img src="{head}" /></div>'
+            f'<div class="des-right"><img class="uk-visible@m" src="{pc}" /></div></div>')
+    calls = replace_responses(monkeypatch, {
+        DETAIL: reply(page.encode()), pc: reply(status=503), full: reply(png("gold")), head: reply(png("green")),
+    })
+    assert register(dashboard, "gfl2", "1025")["hero"]
+    assert dashboard.get(f"{ART}/gfl2/1025/icon").content == png("green")
+    assert dashboard.get(f"{ART}/gfl2/1025/hero").content == png("gold")
+    assert calls.index(pc) < calls.index(full)
+    assert not any(source in url for url in calls for source in RETIRED)
+
+
+@pytest.mark.parametrize("page", [
+    detail({"다른 인형": "roles-img-Other_pc.png"}),
+    detail({"보이마스티나": "roles-img-First_pc.png"}) + detail({"보이마스티나": "roles-img-Other_pc.png"}),
+    detail({"보이마스티나": "roles-img-Other_pc.png"}).replace(ROLES, "https://example.invalid"),
+    detail({"보이마스티나": "OTHER_1234567890.png"}).replace("ppcc", "uk-hidden@m"),
+])
+def test_gfl2_unmatched_ambiguous_external_or_mobile_slides_do_not_supply_art(
+    dashboard, catalog_pages, monkeypatch, page,
+):
+    catalog_pages["gfl2-client"]["1066"] = ("보이마스티나", "character", "5", None)
+    calls = replace_responses(monkeypatch, {DETAIL: reply(page.encode())})
+    assert not register(dashboard, "gfl2", "1066")["hero"]
+    assert dashboard.get(f"{ART}/gfl2/1066/hero").status_code == 404
+    assert set(calls) == {ROSTER, DETAIL, f"{ROLES}/allroles-roles-1066.png"}
+
+
 def test_gfl2_client_table_names_doll_and_official_pages_supply_icon_and_full_art(
     dashboard, catalog_pages, monkeypatch,
 ):
@@ -509,14 +635,16 @@ def test_gfl2_client_table_names_doll_and_official_pages_supply_icon_and_full_ar
     assert half not in calls and calls.count(ROSTER) == 1 and calls.count(DETAIL) == 1
     assert not any(source in p for p in calls for source in RETIRED)
 
-    # 공식 명부에 아직 없는 인형은 표의 아이콘 키로 TsunCloud 반신 그림을 아이콘과 큰 그림에 쓴다.
+    # 공식 명부가 빠져도 기존 전신을 반신상으로 대체하지 않는다.
     del catalog_pages["/kr/roleinfo/allroles.html"]["1080"]
     pages[card] = reply(status=404)
+    head = f"{TSUN}/avatar/Avatar_Head_AsteriaSSR.png"
+    pages[head] = reply(png("blue"))
     calls.clear()
-    assert register(dashboard, "gfl2", "1080")["hero"]
-    assert dashboard.get(url + "/icon").content == png("white")
-    assert dashboard.get(url + "/hero").content == png("white")
-    assert full not in calls
+    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1080")).status_code == 502
+    assert dashboard.get(url + "/icon").content == png("pink")
+    assert dashboard.get(url + "/hero").content == png("gold")
+    assert head in calls and full not in calls and half not in calls
     assert not any(source in p for p in calls for source in RETIRED)
 
     # 아이콘 키 형식이 다르면 TsunCloud 대체만 건너뛴다.
@@ -524,6 +652,16 @@ def test_gfl2_client_table_names_doll_and_official_pages_supply_icon_and_full_ar
     calls.clear()
     assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1080")).status_code == 502
     assert half not in calls
+
+
+def test_gfl2_official_list_pending_uses_only_verified_head(dashboard, catalog_pages, monkeypatch):
+    del catalog_pages["/kr/roleinfo/allroles.html"]["1066"]
+    head = f"{TSUN}/avatar/Avatar_Head_VoymastinaSSR.png"
+    calls = replace_responses(monkeypatch, {head: reply(png("orange", (128, 128)))})
+    assert not register(dashboard, "gfl2", "1066")["hero"]
+    assert dashboard.get(f"{ART}/gfl2/1066/icon").content == png("orange", (128, 128))
+    assert dashboard.get(f"{ART}/gfl2/1066/hero").status_code == 404
+    assert [url for url in calls if url.endswith(".png")] == [head]
 
 
 def test_gfl2_weapon_icon_uses_client_icon_key_on_tsuncloud(dashboard, catalog_pages, catalog_dir, monkeypatch):
@@ -540,6 +678,28 @@ def test_gfl2_weapon_icon_uses_client_icon_key_on_tsuncloud(dashboard, catalog_p
         assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10804")).status_code == 502
         assert not calls
     assert not (catalog_dir / "gfl2" / "10804.zip").exists()
+
+
+@pytest.mark.parametrize("key", ["Weapon_AK-Alfa_3", "Weapon_QBZ-191_4", "Weapon_SPAS-12_4"])
+def test_gfl2_weapon_icon_keeps_interior_hyphen(dashboard, catalog_pages, monkeypatch, key):
+    icon = f"{TSUN}/weapon/{key}_256.png"
+    catalog_pages["gfl2-client"]["10002"] = ("극비 문서", "weapon", key[-1], key)
+    calls = replace_responses(monkeypatch, {icon: reply(png("blue"))})
+    assert not register(dashboard, "gfl2", "10002")["hero"]
+    assert dashboard.get(f"{ART}/gfl2/10002/icon").content == png("blue")
+    assert calls == [icon]
+
+
+def test_gfl2_rejects_malformed_keys_before_any_request(monkeypatch):
+    from src.core.gacha_catalog_sources import _get
+
+    calls = replace_responses(monkeypatch, {})
+    for malformed in ("-Alpha", "Alpha-", "A--B", "A-_B", "A/../B", "A%2fB", "A?B", "x" * 122):
+        with pytest.raises(ValueError):
+            _get(f"{TSUN}/weapon/Weapon_{malformed}_256.png", image=True)
+    with pytest.raises(ValueError):
+        _get(f"{TSUN}/avatar/Avatar_Head_Asteria-SSR.png", image=True)
+    assert not calls
 
 
 def test_gfl2_without_client_table_holds_registration_without_requests(
@@ -579,8 +739,8 @@ def test_public_provider_restricts_addresses_redirects_and_size(monkeypatch):
                 "https://api-v2.encore.moe/resource/Data/Game/../secret.webp",
                 "https://guide-res.aki-game.net/other/card.png",
                 "https://raw.githubusercontent.com/another/repo/main/icon.webp",
-                f"{TSUN}/unverified/art.png", f"{TSUN}/avatar/Avatar_Head_AsteriaSSR.png",
-                f"{ROLES}/../image.png", f"{ROLES}/roles-img-Asteria_pc.png?v=1", f"{ROLES}/head-Asteria.png",
+                f"{TSUN}/unverified/art.png", f"{TSUN}/avatar/Avatar_Body_AsteriaSSR.png",
+                f"{ROLES}/../image.png", f"{ROLES}/roles-img-Asteria_pc.png?v=1", f"{ROLES}/head-Asteria.png?bad=1",
                 # 도감에서 제외한 소녀전선2 그림 출처
                 "https://cdn.exilium.xyz/dolls/Avatar_Half_AsteriaSSR.webp",
                 "https://gf2kr.github.io/assets/img/dolls/asteria.webp",

@@ -22,13 +22,21 @@ _IMAGES = {
     "zzz": (_HOYO_ICON, _ENKA_IMAGE, _NANOKA),
 }
 _EXTRA = {"wuwa": gacha_wuwa_sources, "gfl2": gacha_gfl2_sources}
+_PROVIDERS = {
+    "api-v2.encore.moe": "encore", "api.encore.moe": "encore",
+    "guide-res.aki-game.net": "kuro", "wuthering.wiki": "wuthering-wiki",
+    "act-webstatic.hoyoverse.com": "hoyoverse", "enka.network": "enka",
+    "static.nanoka.cc": "nanoka", "res.17996cdn.net": "haoplay",
+    "planner.gfl.tsuncloud.com": "tsuncloud",
+}
 
 
 def _get(url: str, *, image: bool = False) -> bytes:
     """404는 빈 자료로 처리하고 일시적인 HTTP 실패는 호출자에게 전달한다."""
     if image:
         if (not (any(url.startswith(prefixes) for prefixes in _IMAGES.values())
-                 or any(url.startswith(module.IMAGE_PREFIXES) for module in _EXTRA.values()))
+                 or url.startswith(gacha_wuwa_sources.IMAGE_PREFIXES)
+                 or gacha_gfl2_sources.allows_image(url))
                 or not re.fullmatch(r"https://[a-z0-9.-]+/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.(png|webp)", url)):
             raise ValueError("허용하지 않는 도감 이미지 경로입니다.")
     elif url not in _METADATA and not any(module.allows_metadata(url) for module in _EXTRA.values()):
@@ -145,7 +153,7 @@ def fetch_banner_windows(game: str) -> list[dict]:
     return windows
 
 
-def _first_image(urls, prefixes):
+def _first_image(urls, prefixes, artwork, purpose):
     for url in urls:
         if not isinstance(url, str) or not url.startswith(prefixes):
             continue
@@ -154,6 +162,8 @@ def _first_image(urls, prefixes):
             _check_image(raw)
         except (OSError, ValueError, SyntaxError, RuntimeError, Image.DecompressionBombError):
             continue
+        variant = "hero" if purpose == "ld" else "icon"
+        artwork[variant] = {"provider": _PROVIDERS[url.split("/")[2]], "purpose": purpose}
         return raw
     return None
 
@@ -164,18 +174,21 @@ def _gfl2(item_id, catalogs, existing):
     identity = (existing["name"], existing["kind"], existing["rank"]) if existing else client and client[:3]
     if not identity:
         raise ValueError("소녀전선2 품목의 이름과 등급을 확인할 수 없습니다.")
+    if client and identity != client[:3]:
+        raise ValueError("소녀전선2 품목이 클라이언트 표와 일치하지 않습니다.")
     name, kind, rank = identity
     icons, heroes = gacha_gfl2_sources.images(item_id, kind, client and client[3], catalogs)
     prefixes = gacha_gfl2_sources.IMAGE_PREFIXES
     # 아이콘을 등록한 품목은 큰 그림만 조회한다.
-    icon = None if existing else _first_image(icons, prefixes)
-    hero = _first_image(heroes, prefixes) if kind == "character" else None
+    artwork = {}
+    icon = None if existing else _first_image(icons, prefixes, artwork, "portrait" if kind == "character" else "weapon")
+    hero = _first_image(heroes, prefixes, artwork, "ld") if kind == "character" else None
     if not (hero if existing else icon):
         raise ValueError("필요한 공개 도감 자료를 확보하지 못했습니다.")
-    return {"name": name, "kind": kind, "rank": rank, "icon": icon, "hero": hero}
+    return {"name": name, "kind": kind, "rank": rank, "icon": icon, "hero": hero, "artwork": artwork}
 
 
-def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None) -> dict:
+def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None, portrait=None) -> dict:
     """공개 도감을 순서대로 읽어 같은 품목의 누락된 그림만 보완한다."""
     if not isinstance(item_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", item_id):
         raise ValueError("잘못된 품목 ID입니다.")
@@ -192,7 +205,8 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
         sources.extend((lookup, module.IMAGE_PREFIXES, False) for lookup in module.SOURCES)
         sources.extend((lookup, module.IMAGE_PREFIXES, True) for lookup in module.WEAPON_ICONS)
     identity = (existing["name"], existing["kind"], existing["rank"]) if existing else None
-    icon = hero = None
+    icon, hero = portrait, None
+    artwork = {"icon": {"provider": "bundled", "purpose": "portrait"}} if portrait else {}
     for lookup, prefixes, weapon_icon in sources:
         # 무기 그림 전용 자료는 이름과 분류·등급을 먼저 확인한 경우에만 조회한다.
         if weapon_icon:
@@ -220,12 +234,12 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
             continue
         # 아이콘을 등록한 품목은 큰 그림만 조회한다.
         if icon is None and not existing:
-            icon = _first_image(icons, prefixes)
+            icon = _first_image(icons, prefixes, artwork, "portrait" if kind == "character" else "weapon")
         if kind == "character" and hero is None:
-            hero = _first_image(heroes, prefixes)
+            hero = _first_image(heroes, prefixes, artwork, "ld")
         if (icon or existing) and (hero or kind == "weapon"):
             break
     if not (hero if existing else icon):
         raise ValueError("필요한 공개 도감 자료를 확보하지 못했습니다.")
     name, kind, rank = identity
-    return {"name": name, "kind": kind, "rank": rank, "icon": icon, "hero": hero}
+    return {"name": name, "kind": kind, "rank": rank, "icon": icon, "hero": hero, "artwork": artwork}
