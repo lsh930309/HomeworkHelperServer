@@ -13,15 +13,13 @@ _ENKA = "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/zzz
 _HOYO_ICON = "https://act-webstatic.hoyoverse.com/game_record/zzzv2/role_square_avatar/role_square_avatar_"
 _ENKA_IMAGE = "https://enka.network/ui/zzz/"
 _NANOKA = "https://static.nanoka.cc/assets/zzz/"
-_EXILIUM = "https://exilium.xyz/ko"
 _ZZZ_CALENDAR = "https://api.ennead.cc/mihoyo/zenless/calendar?lang=ko-kr"
 _RNGMOE_CONFIG = "https://zzz.rng.moe/api/v1/gacha/config?game=zzz"
 _METADATA = {f"{_ENKA}/locs.json", f"{_ENKA}/avatars.json", f"{_ENKA}/weapons.json",
-             f"{_EXILIUM}/doll", f"{_EXILIUM}/weapon", _ZZZ_CALENDAR, _RNGMOE_CONFIG}
+             _ZZZ_CALENDAR, _RNGMOE_CONFIG}
 _IMAGES = {
     "wuwa": (gacha_wuwa_sources.ENCORE_IMAGES,),
     "zzz": (_HOYO_ICON, _ENKA_IMAGE, _NANOKA),
-    "gfl2": ("https://cdn.exilium.xyz/",),
 }
 _EXTRA = {"wuwa": gacha_wuwa_sources, "gfl2": gacha_gfl2_sources}
 
@@ -120,26 +118,6 @@ def _zzz(item_id, catalogs):
     return name, kind, rank, icons, heroes
 
 
-def _page_data(url):
-    html = _get(url).decode("utf-8-sig")
-    decode = json.JSONDecoder(object_pairs_hook=_unique).raw_decode
-    chunks = (decode(html, m.end())[0] for m in re.finditer(r"self\.__next_f\.push\(", html))
-    return "".join(c[1] for c in chunks if len(c) == 2 and c[0] == 1 and isinstance(c[1], str))
-
-
-def _exilium_data(collection):
-    payload = _page_data(f"{_EXILIUM}/{collection}")
-    decode = json.JSONDecoder(object_pairs_hook=_unique).raw_decode
-
-    def field(name):
-        marker = f'"{name}":'
-        if payload.count(marker) != 1:
-            raise ValueError("소녀전선2 도감 항목을 식별할 수 없습니다.")
-        return decode(payload, payload.index(marker) + len(marker))[0]
-
-    return field(f"{collection}sData"), field("messages")
-
-
 def _zzz_windows():
     channels = {"GACHA_TYPE_CHARACTER_UP": ("2", "agents"), "GACHA_TYPE_WEAPON_UP": ("3", "w_engines")}
     for row in _json(_ZZZ_CALENDAR)["banners"]:
@@ -167,23 +145,6 @@ def fetch_banner_windows(game: str) -> list[dict]:
     return windows
 
 
-def _gfl2(item_id, catalogs):
-    matches = []
-    for collection in ("doll", "weapon"):
-        rows, messages = _catalog(catalogs, _exilium_data, collection)
-        for row in rows:
-            if str(row["id"]) == item_id:
-                key = f"{collection.upper()}_{item_id}"
-                if messages[key] == key:
-                    raise ValueError("도감 이름이 아직 제공되지 않았습니다.")
-                matches.append((collection, row, messages[key]))
-    collection, row, name = _one(matches)
-    if collection == "doll":
-        return name, "character", row["rarity"], (row.get("avatar_rate_up"),), (row.get("avatar_half"),)
-    image = row.get("image")
-    return name, "weapon", row["rarity"], (f"https://cdn.exilium.xyz/{image}",) if image else (), ()
-
-
 def _first_image(urls, prefixes):
     for url in urls:
         if not isinstance(url, str) or not url.startswith(prefixes):
@@ -197,11 +158,32 @@ def _first_image(urls, prefixes):
     return None
 
 
+def _gfl2(item_id, catalogs, existing):
+    # 이름·종류·등급은 기존 도감이나 설치된 클라이언트 표만 정한다. 둘 다 없으면 등록을 보류한다.
+    client = gacha_gfl2_sources.client_item(item_id, catalogs)
+    identity = (existing["name"], existing["kind"], existing["rank"]) if existing else client and client[:3]
+    if not identity:
+        raise ValueError("소녀전선2 품목의 이름과 등급을 확인할 수 없습니다.")
+    name, kind, rank = identity
+    icons, heroes = gacha_gfl2_sources.images(item_id, kind, client and client[3], catalogs)
+    prefixes = gacha_gfl2_sources.IMAGE_PREFIXES
+    # 아이콘을 등록한 품목은 큰 그림만 조회한다.
+    icon = None if existing else _first_image(icons, prefixes)
+    hero = _first_image(heroes, prefixes) if kind == "character" else None
+    if not (hero if existing else icon):
+        raise ValueError("필요한 공개 도감 자료를 확보하지 못했습니다.")
+    return {"name": name, "kind": kind, "rank": rank, "icon": icon, "hero": hero}
+
+
 def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None) -> dict:
     """공개 도감을 순서대로 읽어 같은 품목의 누락된 그림만 보완한다."""
     if not isinstance(item_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", item_id):
         raise ValueError("잘못된 품목 ID입니다.")
-    primary = {"wuwa": gacha_wuwa_sources.encore, "zzz": _zzz, "gfl2": _gfl2}
+    if catalogs is None:
+        catalogs = {}
+    if game == "gfl2":
+        return _gfl2(item_id, catalogs, existing)
+    primary = {"wuwa": gacha_wuwa_sources.encore, "zzz": _zzz}
     if game not in primary:
         raise ValueError("지원하지 않는 게임입니다.")
     sources = [(primary[game], _IMAGES[game], False)]
@@ -209,13 +191,7 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
         module = _EXTRA[game]
         sources.extend((lookup, module.IMAGE_PREFIXES, False) for lookup in module.SOURCES)
         sources.extend((lookup, module.IMAGE_PREFIXES, True) for lookup in module.WEAPON_ICONS)
-    if catalogs is None:
-        catalogs = {}
     identity = (existing["name"], existing["kind"], existing["rank"]) if existing else None
-    # 소녀전선2 클라이언트 표가 있으면 이름·종류·등급을 정하고, 공개 도감에서는 같은 종류·등급의 그림만 받는다.
-    client = identity is None and game == "gfl2" and gacha_gfl2_sources.client_item(item_id, catalogs)
-    if client:
-        identity = client
     icon = hero = None
     for lookup, prefixes, weapon_icon in sources:
         # 무기 그림 전용 자료는 이름과 분류·등급을 먼저 확인한 경우에만 조회한다.
@@ -224,15 +200,11 @@ def fetch_catalog_item(game: str, item_id: str, *, catalogs=None, existing=None)
                 continue
         elif lookup is gacha_wuwa_sources.kuro_weapon and identity and identity[1] != "weapon":
             continue  # 공명자의 큰 그림을 보완할 때에는 무기 공략을 조회하지 않는다.
-        elif game == "gfl2" and identity and identity[1] == "weapon" and lookup is not _gfl2:
-            continue  # 소녀전선2의 나머지 보조 도감은 인형만 제공한다.
         try:
             candidate = lookup(item_id, catalogs)
             if candidate is None:
                 continue
             name, kind, rank, icons, heroes = candidate
-            if client:
-                name = None  # 공개 도감의 번역 차이로 같은 게임 ID의 그림을 버리지 않는다.
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             continue
         if kind not in ("character", "weapon") or str(rank) not in ("1", "2", "3", "4", "5"):

@@ -31,12 +31,13 @@ def table(records, header=b"hdr"):
     return struct.pack("<I", len(header)) + header + body
 
 
-def item(item_id, lang, kind, rank):
+def item(item_id, lang, kind, rank, icon=b"Icon"):
     return (field(1, item_id) + field(2, field(1, lang)) + field(6, kind)
-            + field(8, b"Icon") + field(9, rank) + field(20, b"Character"))
+            + field(8, icon) + field(9, rank) + field(20, b"Character"))
 
 
-ITEMS = [item(1080, 501, 10, 5), item(10803, 502, 20, 5), item(10131, 503, 20, 3), item(7, 504, 1, 1)]
+ITEMS = [item(1080, 501, 10, 5, b"Item_Icon_Gun_AsteriaSSR"), item(10803, 502, 20, 5, b"Weapon_Asteria_5"),
+         item(10131, 503, 20, 3, "무기".encode()), item(7, 504, 1, 1)]
 LANG = [field(1, 501) + field(2, "아스테리아".encode()), field(1, 502) + field(2, "참회의 나침반".encode()),
         field(1, 503) + field(2, "구형 UMP9".encode()), field(1, 504) + field(2, "기타".encode())]
 
@@ -52,11 +53,12 @@ def game(tmp_path, monkeypatch):
     return folder
 
 
-def test_reads_names_kinds_and_ranks(game):
+def test_reads_names_kinds_ranks_and_icon_keys(game):
+    # 형식이 다른 아이콘 키는 그 품목의 키만 버리고 이름·등급은 유지한다.
     assert gfl2_table.read_items() == {
-        "1080": ("아스테리아", "character", "5"),
-        "10803": ("참회의 나침반", "weapon", "5"),
-        "10131": ("구형 UMP9", "weapon", "3"),
+        "1080": ("아스테리아", "character", "5", "Item_Icon_Gun_AsteriaSSR"),
+        "10803": ("참회의 나침반", "weapon", "5", "Weapon_Asteria_5"),
+        "10131": ("구형 UMP9", "weapon", "3", None),
     }
 
 
@@ -100,7 +102,7 @@ def test_reparses_only_when_a_table_changes(game, monkeypatch):
     items.write_bytes(table(ITEMS[:1]))
     stat = items.stat()
     os.utime(items, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
-    assert gfl2_table.read_items() == {"1080": ("아스테리아", "character", "5")} and len(calls) == 2
+    assert gfl2_table.read_items() == {"1080": ("아스테리아", "character", "5", "Item_Icon_Gun_AsteriaSSR")} and len(calls) == 2
 
 
 def test_duplicate_ids_are_not_resolved(game):

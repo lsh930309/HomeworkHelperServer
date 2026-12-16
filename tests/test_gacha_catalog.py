@@ -17,6 +17,32 @@ ART = "/api/dashboard/gacha-art"
 METRIC = "https://raw.githubusercontent.com/WuwaMetric/WuwaMetric-Data/main/ko-kr"
 METRIC_ART = "https://api.encore.moe/resource/Data/Game/UI"
 KURO = "https://guide-server.aki-game.net"
+ROSTER = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
+DETAIL = "https://gf2.haoplay.com/kr/roleinfo/"
+ROLES = "https://res.17996cdn.net/gf2/kr/images/home/roles"
+TSUN = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons"
+# 도감에서 제외한 소녀전선2 출처. 어떤 요청도 이 주소로 가지 않아야 한다.
+RETIRED = ("gf2kr", "exilium.xyz", "gfl2-team-builder", "wiki.gfl.tsuncloud.com")
+
+
+def roster(cards):
+    """공식 명부 카드 {게임 ID: 한국어 이름}."""
+    return "".join(
+        f'<a class="allroles-roles-main-div" href="./?role={n}" target="_blank">'
+        f'<div class="allroles-roles-image-div"><img src="{ROLES}/allroles-roles-{item_id}.png" /></div>'
+        f'<div class="allroles-roles-name-name-div">\n  {name}\n  <div class="icon"><img src="x" /></div></div></a>'
+        for n, (item_id, name) in enumerate(cards.items()))
+
+
+def detail(slides):
+    """공식 상세 슬라이드 {한국어 이름: 전신 그림 파일 또는 None}."""
+    return "".join(
+        f'<div class="swiper-slide swiper-slide{n}"><div class="role-name">{name}</div>'
+        f'<div class="des-right">'
+        + (f'<img class="ppcc" src="{ROLES}/{file}?v=1" /><img src="{ROLES}/{file.replace("_pc", "_m")}" />'
+           if file else "")
+        + "</div></div>"
+        for n, (name, file) in enumerate(slides.items()))
 
 
 @pytest.fixture(autouse=True)
@@ -101,7 +127,7 @@ def test_only_matching_games_and_records_receive_local_metadata(dashboard, monke
 def test_repeated_registration_failure_and_offline_reopen(dashboard, catalog_dir, catalog_pages, monkeypatch):
     from src.core import gacha_catalog
 
-    doll = catalog_pages["/ko/doll"]["dollsData"][0]
+    half = f"{TSUN}/portrait/Avatar_Half_VoymastinaSSR.png"
     item = dict(icon=png("purple"), hero=png("yellow"))
     meta = dict(name="보이마스티나", kind="character", rank="5", hero=True)
     url = f"{ART}/gfl2/1066"
@@ -109,11 +135,11 @@ def test_repeated_registration_failure_and_offline_reopen(dashboard, catalog_dir
         assert register(dashboard, "gfl2", "1066") == meta
     archive, = catalog_dir.rglob("*.zip")
     saved = archive.read_bytes()
-    for field in ("avatar_rate_up", "avatar_half"):
+    for broken in (f"{ROLES}/allroles-roles-1066.png", f"{ROLES}/roles-img-Voymastina_pc.png"):
         with monkeypatch.context() as patch:
-            calls = replace_responses(patch, {doll[field]: reply(b"broken")})
+            calls = replace_responses(patch, {broken: reply(b"broken"), half: reply(b"broken")})
             assert dashboard.post(REGISTER, json={"game": "gfl2", "item_id": "1066"}).status_code == 502
-            assert doll[field] in calls
+            assert broken in calls and half in calls
             assert archive.read_bytes() == saved
 
     def offline(*args, **kwargs):
@@ -137,11 +163,6 @@ def test_repeated_registration_failure_and_offline_reopen(dashboard, catalog_dir
     assert dashboard.get(url).status_code == 404
     assert dashboard.get(f"{url}/icon").status_code == 404
     assert archive.read_bytes() == b"broken"
-
-
-def rsc_page(objects):
-    data = json.dumps([1, "7:" + json.dumps(objects, separators=(",", ":")) + "\n"])
-    return f"<script>self.__next_f.push({data})</script>".encode()
 
 
 def reply(body=b"", status=200):
@@ -186,7 +207,6 @@ def replace_responses(monkeypatch, responses):
 @pytest.fixture
 def catalog_pages(monkeypatch):
     wuwa = "https://api-v2.encore.moe/resource/Data/Game/UI"
-    gfl = "https://cdn.exilium.xyz/dolls"
     pages = {
         "/api/ko/character/1404": {
             "Id": 1404, "Name": {"Content": "기염"}, "QualityId": 5,
@@ -208,15 +228,12 @@ def catalog_pages(monkeypatch):
         "/zzz/weapons.json": {
             "14119": {"Rarity": 4, "ItemName": "Weapon_Name", "ImagePath": "/ui/zzz/Weapon_S_1191.png"},
         },
-        "/ko/doll": {
-            "messages": {"DOLL_1066": "보이마스티나"},
-            "dollsData": [{"id": 1066, "name": "242878", "rarity": 5,
-                           "avatar_rate_up": f"{gfl}/Avatar_Head_VoymastinaSSRUP.webp",
-                           "avatar_half": f"{gfl}/Avatar_Half_VoymastinaSSR.webp"}],
-        },
-        "/ko/weapon": {
-            "messages": {"WEAPON_10002": "극비 문서"},
-            "weaponsData": [{"id": 10002, "name": "28363", "image": "weapons/Weapon_BpSMGssr001_5.webp", "rarity": 5}],
+        "/kr/roleinfo/allroles.html": {"1066": "보이마스티나"},
+        "/kr/roleinfo/": {"보이마스티나": "roles-img-Voymastina_pc.png"},
+        # 설치된 소녀전선2 클라이언트 표(품목 ID: 이름, 종류, 등급, 아이콘 키)
+        "gfl2-client": {
+            "1066": ("보이마스티나", "character", "5", "Item_Icon_Gun_VoymastinaSSR"),
+            "10002": ("극비 문서", "weapon", "5", "Weapon_BpSMGssr001_5"),
         },
     }
     icons = {
@@ -224,8 +241,8 @@ def catalog_pages(monkeypatch):
         "role_square_avatar_1191.png": "pink", "IconRole21.png": "gold", "Weapon_S_1191.png": "cyan",
         "role_square_avatar_1401.png": "pink", "IconRoleCircle46.png": "orange",
         "IconRole46.png": "gold", "IconRole46.webp": "lime",
-        "Avatar_Head_VoymastinaSSRUP.webp": "purple", "Avatar_Half_VoymastinaSSR.webp": "yellow",
-        "Weapon_BpSMGssr001_5.webp": "brown",
+        "allroles-roles-1066.png": "purple", "roles-img-Voymastina_pc.png": "yellow",
+        "Avatar_Half_VoymastinaSSR.png": "white", "Weapon_BpSMGssr001_5_256.png": "brown",
     }
 
     def get(session, url, **options):
@@ -235,11 +252,14 @@ def catalog_pages(monkeypatch):
         path = next((key for key in pages if url.endswith(key)), None)
         if not path:
             return reply(status=404)
-        if path.startswith("/ko/"):
-            return reply(rsc_page(pages[path]))
+        if path.startswith("/kr/"):
+            return reply((roster if path.endswith(".html") else detail)(pages[path]).encode())
         return reply(json.dumps(pages[path]).encode())
 
+    from src.core import gfl2_table
+
     monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.setattr(gfl2_table, "read_items", lambda: pages["gfl2-client"])
     return pages
 
 
@@ -471,199 +491,68 @@ def test_wuwa_missing_character_icon_field_keeps_encore_art(dashboard, catalog_p
     assert base + "hero.png" not in calls
 
 
-def test_gfl2_doll_fallbacks_check_game_id_and_names(dashboard, catalog_pages, monkeypatch):
-    korean = "https://raw.githubusercontent.com/gf2kr/gf2kr.github.io/main/assets/js/data.js"
-    korea_icon = "https://gf2kr.github.io/assets/img/dolls/voymastina.webp"
-    official = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
-    icon = "https://res.17996cdn.net/gf2/kr/images/home/roles/allroles-roles-1066.png"
-    wiki = "https://wiki.gfl.tsuncloud.com/dolls"
-    half = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/portrait/Avatar_Half_VoymastinaSSR.png"
-    doll = dict(gunId=1066, rarity="Elite", nameKo="보이마스티나", slug="voymastina",
-                nameEn="Voymastina", img="assets/img/dolls/voymastina.webp")
-    card = (f'<a href="?role=45"><img src="{icon}">'
-            '<div class="allroles-roles-name-name-div nowrap">보이마스티나<div></div></div></a>')
-    pages = {
-        korean: reply(("window.GF2_DATA = " + json.dumps({"dolls": [doll]}) + ";").encode()),
-        korea_icon: reply(png("green")),
-        official: reply(card.encode()),
-        icon: reply(png("gold")),
-        wiki: reply(f'<a href="/dolls/voymastina"><img src="{half}" alt="Voymastina"/></a>'.encode()),
-        half: reply(png("white")),
-    }
-    calls = replace_responses(monkeypatch, pages)
-    original = catalog_pages["/ko/doll"]["dollsData"].pop()
-    url = f"{ART}/gfl2/1066"
-    assert register(dashboard, "gfl2", "1066") == dict(name="보이마스티나", rank="5", kind="character", hero=True)
-    assert dashboard.get(url + "/icon").content == png("green")
-    assert dashboard.get(url + "/hero").content == png("white")
-    assert official not in calls
-
-    del original["avatar_rate_up"]
-    catalog_pages["/ko/doll"]["dollsData"].append(original)
-    pages[korea_icon] = reply(status=404)
-    calls.clear()
-    assert register(dashboard, "gfl2", "1066")["hero"]
-    assert dashboard.get(url + "/icon").content == png("gold")
-    assert dashboard.get(url + "/hero").content == png("yellow")
-    assert half not in calls
-    pages[official] = reply(card.replace("보이마스티나", "다른 인형").encode())
-    calls.clear()
-    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1066")).status_code == 502
-    assert icon not in calls
-    assert dashboard.get(url + "/icon").content == png("gold")
-
-
-def test_gfl2_recent_doll_uses_official_card_with_team_builder_rank(dashboard, catalog_pages, monkeypatch):
-    official = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
-    team = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main/data/dolls.json"
-    icon = "https://res.17996cdn.net/gf2/kr/images/home/roles/allroles-roles-1080.png"
-    card = (f'<a href="?role=60"><img src="{icon}">'
-            '<div class="allroles-roles-name-name-div nowrap">아스테리아<div></div></div></a>')
-    doll = dict(gunDataId=1080, name="Asteria", rarity="Elite", regionTag="cn", preview=False)
-    pages = {
-        official: reply(card.encode()),
-        team: reply(json.dumps({"syncedAt": "x", "dolls": [doll]}).encode()),
-        icon: reply(png("gold")),
-    }
+def test_gfl2_client_table_names_doll_and_official_pages_supply_icon_and_full_art(
+    dashboard, catalog_pages, monkeypatch,
+):
+    catalog_pages["gfl2-client"]["1080"] = ("아스테리아", "character", "5", "Item_Icon_Gun_AsteriaSSR")
+    catalog_pages["/kr/roleinfo/allroles.html"]["1080"] = "아스테리아(공식)"
+    catalog_pages["/kr/roleinfo/"]["아스테리아(공식)"] = "roles-img-Asteria_pc.png"
+    card, full = f"{ROLES}/allroles-roles-1080.png", f"{ROLES}/roles-img-Asteria_pc.png"
+    half = f"{TSUN}/portrait/Avatar_Half_AsteriaSSR.png"
+    pages = {card: reply(png("pink")), full: reply(png("gold")), half: reply(png("white"))}
     calls = replace_responses(monkeypatch, pages)
     url = f"{ART}/gfl2/1080"
-    assert register(dashboard, "gfl2", "1080") == dict(name="아스테리아", rank="5", kind="character", hero=False)
-    assert dashboard.get(url + "/icon").content == png("gold")
-    assert calls.count(official) == 1 and calls.count(team) == 1
+    # 공식 표기가 달라도 이름은 표를 따르고, 같은 게임 ID 카드의 그림을 쓴다.
+    assert register(dashboard, "gfl2", "1080") == dict(name="아스테리아", rank="5", kind="character", hero=True)
+    assert dashboard.get(url + "/icon").content == png("pink")
+    assert dashboard.get(url + "/hero").content == png("gold")
+    assert half not in calls and calls.count(ROSTER) == 1 and calls.count(DETAIL) == 1
+    assert not any(source in p for p in calls for source in RETIRED)
 
-    # 기존 도감에서 확인되는 인형은 편성 도구를 읽지 않는다.
+    # 공식 명부에 아직 없는 인형은 표의 아이콘 키로 TsunCloud 반신 그림을 아이콘과 큰 그림에 쓴다.
+    del catalog_pages["/kr/roleinfo/allroles.html"]["1080"]
+    pages[card] = reply(status=404)
     calls.clear()
-    assert register(dashboard, "gfl2", "1066")["name"] == "보이마스티나"
-    assert team not in calls
+    assert register(dashboard, "gfl2", "1080")["hero"]
+    assert dashboard.get(url + "/icon").content == png("white")
+    assert dashboard.get(url + "/hero").content == png("white")
+    assert full not in calls
+    assert not any(source in p for p in calls for source in RETIRED)
 
-    # 편성 도구에 없거나 미리보기·다른 등급 체계인 인형은 등록을 보류한다.
-    for row in (dict(doll, gunDataId=1081), dict(doll, preview=True), dict(doll, rarity="Retired")):
-        pages[team] = reply(json.dumps({"dolls": [row]}).encode())
-        assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1080")).status_code == 502
-    assert dashboard.get(url + "/icon").content == png("gold")
+    # 아이콘 키 형식이 다르면 TsunCloud 대체만 건너뛴다.
+    catalog_pages["gfl2-client"]["1080"] = ("아스테리아", "character", "5", "Avatar_Head_AsteriaSSR")
+    calls.clear()
+    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1080")).status_code == 502
+    assert half not in calls
 
 
-def test_gfl2_weapon_icon_accepts_cn_release_and_keeps_rank_check(dashboard, catalog_pages, monkeypatch):
-    room = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main"
-    path = "/game-assets/weapons/compass-of-repentance.webp"
-    elite = dict(gunWeaponDataId=10803, rarity="Elite", preview=False, regionTag="cn",
-                 name="Compass of Repentance", imageUrl=path)
-    pages = {room + "/web/public" + path: reply(png("gold"))}
-    replace_responses(monkeypatch, pages)
-    data = catalog_pages["/ko/weapon"]
-    data["messages"]["WEAPON_10803"] = "참회의 나침반"
-    data["weaponsData"].append(dict(id=10803, name="1", rarity=5))
-    retired = dict(elite, gunWeaponDataId=10801, rarity="Retired", imageUrl="/game-assets/weapons/retired.webp")
-    data["messages"]["WEAPON_10801"] = "퇴역 장비"
-    data["weaponsData"].append(dict(id=10801, name="2", rarity=4))
-    pages[room + "/data/weapons.json"] = reply(json.dumps({"weapons": [elite, retired]}).encode())
+def test_gfl2_weapon_icon_uses_client_icon_key_on_tsuncloud(dashboard, catalog_pages, catalog_dir, monkeypatch):
+    icon = f"{TSUN}/weapon/Weapon_Asteria_5_256.png"
+    catalog_pages["gfl2-client"]["10803"] = ("참회의 나침반", "weapon", "5", "Weapon_Asteria_5")
+    calls = replace_responses(monkeypatch, {icon: reply(png("gold"))})
     assert register(dashboard, "gfl2", "10803") == dict(name="참회의 나침반", rank="5", kind="weapon", hero=False)
     assert dashboard.get(f"{ART}/gfl2/10803/icon").content == png("gold")
-    # Retired(3성)는 기본 도감 등급과 다르면 예외 없이 보류한다.
-    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10801")).status_code == 502
-    pages[room + "/data/weapons.json"] = reply(json.dumps({"weapons": [dict(elite, preview=True)]}).encode())
-    data["messages"]["WEAPON_10803"] = "참회의 나침반"
-    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10803")).status_code == 502
+    # 무기는 공식 명부·상세 페이지를 읽지 않는다.
+    assert calls == [icon]
+    for key in (None, "Item_Icon_Gun_AsteriaSSR"):
+        catalog_pages["gfl2-client"]["10804"] = ("다른 장비", "weapon", "5", key)
+        calls.clear()
+        assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10804")).status_code == 502
+        assert not calls
+    assert not (catalog_dir / "gfl2" / "10804.zip").exists()
 
 
-def test_gfl2_client_table_names_items_and_public_sources_supply_only_art(
+def test_gfl2_without_client_table_holds_registration_without_requests(
     dashboard, catalog_pages, catalog_dir, monkeypatch,
 ):
     from src.core import gfl2_table
 
-    monkeypatch.setattr(gfl2_table, "read_items", lambda: {
-        "1080": ("아스테리아", "character", "5"), "10803": ("참회의 나침반", "weapon", "5"),
-        "1066": ("보이마스티나", "character", "4"),
-    })
-    room = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main"
-    official = "https://gf2.haoplay.com/kr/roleinfo/allroles.html"
-    role = "https://res.17996cdn.net/gf2/kr/images/home/roles/allroles-roles-1080.png"
-    path = "/game-assets/weapons/compass-of-repentance.webp"
-    weapon = dict(gunWeaponDataId=10803, rarity="Elite", preview=False, regionTag="cn",
-                  name="Compass of Repentance", imageUrl=path)
-    card = (f'<a href="?role=60"><img src="{role}">'
-            '<div class="allroles-roles-name-name-div nowrap">아스테리아(공식)<div></div></div></a>')
-    pages = {
-        room + "/data/weapons.json": reply(json.dumps({"weapons": [weapon]}).encode()),
-        room + "/web/public" + path: reply(png("gold")),
-        official: reply(card.encode()),
-        room + "/data/dolls.json": reply(json.dumps({"dolls": [
-            dict(gunDataId=1080, rarity="Elite", preview=False)]}).encode()),
-        role: reply(png("pink")),
-    }
-    replace_responses(monkeypatch, pages)
-    # EXILIUM에 한국어 이름이 없는 장비도 표의 이름·등급과 기존 장비 그림 출처로 등록한다.
-    catalog_pages["/ko/weapon"]["weaponsData"].append(dict(id=10803, name="1", rarity=5))
-    assert register(dashboard, "gfl2", "10803") == dict(name="참회의 나침반", rank="5", kind="weapon", hero=False)
-    assert dashboard.get(f"{ART}/gfl2/10803/icon").content == png("gold")
-    # 공개 출처의 표기가 달라도 같은 게임 ID의 그림은 쓰고 이름은 표를 따른다.
-    assert register(dashboard, "gfl2", "1080") == dict(name="아스테리아", rank="5", kind="character", hero=False)
-    assert dashboard.get(f"{ART}/gfl2/1080/icon").content == png("pink")
-    # 표와 등급이 다른 공개 자료의 그림은 쓰지 않는다.
-    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1066")).status_code == 502
-    assert not (catalog_dir / "gfl2" / "1066.zip").exists()
-
-
-def test_gfl2_weapon_uses_only_matching_art_with_korean_translation(dashboard, catalog_pages, monkeypatch):
-    wiki = "https://wiki.gfl.tsuncloud.com/weapons"
-    icon = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/weapon/Weapon_BpSMGssr001_5_256.png"
-    room = "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main"
-    path = "/game-assets/weapons/classified.webp"
-    equipment = dict(gunWeaponDataId=10002, rarity="Elite", preview=False,
-                     regionTag="en", name="Classified", imageUrl=path)
-    pages = {
-        wiki: reply(rsc_page({"rows": [dict(id=10002, rank=5, icon=icon)]})),
-        icon: reply(png("green")),
-        room + "/data/weapons.json": reply(json.dumps({"weapons": [equipment]}).encode()),
-        room + "/web/public" + path: reply(png("gold")),
-    }
-    calls = replace_responses(monkeypatch, pages)
-    data = catalog_pages["/ko/weapon"]
-    del data["weaponsData"][0]["image"]
-    url = f"{ART}/gfl2/10002"
-    assert register(dashboard, "gfl2", "10002") == dict(name="극비 문서", rank="5", kind="weapon", hero=False)
-    assert dashboard.get(url + "/icon").content == png("green")
-    assert not any(p.startswith(room) for p in calls)
-    assert not any("gf2kr" in p or "haoplay" in p or p.endswith("/dolls") for p in calls)
-    pages[wiki] = reply(rsc_page({"rows": [dict(id=10002, rank=4, icon=icon)]}))
-    calls.clear()
-    assert register(dashboard, "gfl2", "10002")["name"] == "극비 문서"
-    assert dashboard.get(url + "/icon").content == png("gold")
-    assert icon not in calls
-    del data["messages"]["WEAPON_10002"]
-    calls.clear()
-    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="10002")).status_code == 502
-    assert not any(p.endswith((".png", ".webp")) for p in calls)
-    assert dashboard.get(url).json()["name"] == "극비 문서"
-
-
-def test_gfl2_secondary_sources_cannot_resolve_ambiguous_ids_or_untranslated_weapons(
-    dashboard, catalog_pages, catalog_dir, monkeypatch,
-):
-    doll = dict(gunId=1066, rarity="Elite", nameKo="보이마스티나", slug="voymastina",
-                nameEn="Voymastina", img="assets/img/dolls/voymastina.webp")
-    catalog = catalog_pages["/ko/weapon"]
-    catalog["messages"].update(WEAPON_1066="다른 장비", WEAPON_10002="WEAPON_10002")
-    catalog["weaponsData"].append(dict(catalog["weaponsData"][0], id=1066))
-    icon = "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/weapon/Weapon_BpSMGssr001_5_256.png"
-    calls = replace_responses(monkeypatch, {
-        "https://raw.githubusercontent.com/gf2kr/gf2kr.github.io/main/assets/js/data.js":
-            reply(("window.GF2_DATA = " + json.dumps({"dolls": [doll]}) + ";").encode()),
-        "https://gf2kr.github.io/assets/img/dolls/voymastina.webp": reply(png("green")),
-        "https://wiki.gfl.tsuncloud.com/weapons":
-            reply(rsc_page({"rows": [dict(id=10002, rank=5, name="Classified", icon=icon)]})),
-        icon: reply(png("gold")),
-    })
+    monkeypatch.setattr(gfl2_table, "read_items", lambda: None)
+    calls = replace_responses(monkeypatch, {})
+    # 공개 출처에는 등급이 없으므로 명부 카드의 이름·그림만으로 등록하지 않는다.
     for item_id in ("1066", "10002"):
         assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id=item_id)).status_code == 502
-    assert "https://wiki.gfl.tsuncloud.com/weapons" not in calls
-    assert not any(p.endswith("/data/weapons.json") for p in calls)
-    # 인형 이름이 번역되지 않았어도 기본 도감의 등급과 다른 인형을 수용하지 않는다.
-    catalog["weaponsData"].pop()
-    catalog_pages["/ko/doll"]["messages"]["DOLL_1066"] = "DOLL_1066"
-    catalog_pages["/ko/doll"]["dollsData"][0]["rarity"] = 4
-    assert dashboard.post(REGISTER, json=dict(game="gfl2", item_id="1066")).status_code == 502
-    assert not any(p.endswith((".png", ".webp")) for p in calls)
+    assert not calls
     assert not catalog_dir.exists()
 
 
@@ -673,9 +562,7 @@ def test_conflicting_or_unmatched_catalog_entries_are_not_registered(catalog_pag
     catalog_pages["/api/ko/character/1404"]["Id"] = 1405
     catalog_pages["/zzz/avatars.json"]["1191"]["Rarity"] = 5
     catalog_pages["/zzz/avatars.json"]["14119"] = {"Rarity": 4}
-    catalog_pages["/ko/doll"]["dollsData"] *= 2
-    for game, item_id in (("wuwa", "1404"), ("zzz", "1191"), ("zzz", "14119"),
-                          ("gfl2", "1066"), ("gfl2", "28363")):
+    for game, item_id in (("wuwa", "1404"), ("zzz", "1191"), ("zzz", "14119"), ("gfl2", "28363")):
         with pytest.raises(LookupError):
             register_catalog_item(game, item_id)
     assert not catalog_dir.exists()
@@ -692,8 +579,12 @@ def test_public_provider_restricts_addresses_redirects_and_size(monkeypatch):
                 "https://api-v2.encore.moe/resource/Data/Game/../secret.webp",
                 "https://guide-res.aki-game.net/other/card.png",
                 "https://raw.githubusercontent.com/another/repo/main/icon.webp",
-                "https://planner.gfl.tsuncloud.com/v1/gfl2-global/icons/unverified/art.png",
-                "https://cdn.exilium.xyz/dolls/../image.png", "https://cdn.exilium.xyz/a.png?uid=1"):
+                f"{TSUN}/unverified/art.png", f"{TSUN}/avatar/Avatar_Head_AsteriaSSR.png",
+                f"{ROLES}/../image.png", f"{ROLES}/roles-img-Asteria_pc.png?v=1", f"{ROLES}/head-Asteria.png",
+                # 도감에서 제외한 소녀전선2 그림 출처
+                "https://cdn.exilium.xyz/dolls/Avatar_Half_AsteriaSSR.webp",
+                "https://gf2kr.github.io/assets/img/dolls/asteria.webp",
+                "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main/web/public/a.webp"):
         with pytest.raises(ValueError):
             _get(url, image=True)
     for url in ("https://api-v2.encore.moe/api/ko/character/1404/private",
@@ -701,11 +592,15 @@ def test_public_provider_restricts_addresses_redirects_and_size(monkeypatch):
                 f"{KURO}/introduction/list?roleGbId=1108&uid=1",
                 f"{KURO}/introduction/info?roleGbId=1108&id=13141&uid=1",
                 f"{METRIC}/character/1404.json?uid=1", f"{METRIC}/weapon/01000001.json",
-                f"{METRIC}/weapon/../21020015.json", f"{METRIC}/other/1404.json"):
+                f"{METRIC}/weapon/../21020015.json", f"{METRIC}/other/1404.json",
+                f"{DETAIL}?role=62", "https://exilium.xyz/ko/doll", "https://exilium.xyz/ko/weapon",
+                "https://raw.githubusercontent.com/gf2kr/gf2kr.github.io/main/assets/js/data.js",
+                "https://raw.githubusercontent.com/Infernal-Crack-LED/gfl2-team-builder/main/data/dolls.json",
+                "https://wiki.gfl.tsuncloud.com/dolls", "https://wiki.gfl.tsuncloud.com/weapons"):
         with pytest.raises(ValueError):
             _get(url)
 
-    url = "https://exilium.xyz/ko/doll"
+    url = ROSTER
     response = reply(status=302)
     monkeypatch.setattr(requests.Session, "get", lambda *args, **kwargs: response)
     with pytest.raises(requests.HTTPError):
@@ -713,7 +608,7 @@ def test_public_provider_restricts_addresses_redirects_and_size(monkeypatch):
     response = reply()
     response.headers["Content-Length"] = str(8 * 1024 * 1024 + 1)
     with pytest.raises(ValueError):
-        _get("https://cdn.exilium.xyz/dolls/test.webp", image=True)
+        _get(f"{ROLES}/allroles-roles-1080.png", image=True)
     response = reply(b"x" * (2 * 1024 * 1024 + 1))
     with pytest.raises(ValueError):
         _get(url)

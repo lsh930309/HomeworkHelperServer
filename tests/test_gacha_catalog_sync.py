@@ -195,8 +195,9 @@ def test_future_gfl2_rows_and_damaged_images(dashboard, catalog_dir, catalog_pag
     sync()
     assert dashboard.get(f"{ART}/gfl2/1066").json()["name"] == "보이마스티나"
     assert dashboard.get(f"{ART}/gfl2/10002").json()["name"] == "극비 문서"
-    assert sorted(url for url in calls if not url.endswith(".webp")) == [
-        "https://exilium.xyz/ko/doll", "https://exilium.xyz/ko/weapon",
+    # 인형 큰 그림을 찾을 때만 공식 명부·상세 페이지를 한 번씩 읽는다.
+    assert sorted(url for url in calls if not url.endswith(".png")) == [
+        "https://gf2.haoplay.com/kr/roleinfo/", "https://gf2.haoplay.com/kr/roleinfo/allroles.html",
     ]
     path = catalog_dir / "gfl2" / "1066.zip"
     path.write_bytes(path.read_bytes().replace(png("yellow"), b"x" * len(png("yellow"))))
@@ -435,14 +436,16 @@ def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, c
     with database.SessionLocal.begin() as db:
         db.add(models.GachaHistory(game="gfl2", server="asia", uid="001", source_key="1",
                                    position=0, record={"item_id": "1066", "rank": "5"}))
-    data = catalog_pages["/ko/doll"]
-    data["messages"]["DOLL_1066"] = "DOLL_1066"
-    doll = data["dollsData"][0]
-    full = doll.pop("avatar_half")
+    # 클라이언트 표가 없으면 보류하고, 표가 생기면 등록한다. 공식 전신 그림이 나중에 생기면 큰 그림만 보완한다.
+    client = catalog_pages.pop("gfl2-client")
+    catalog_pages["gfl2-client"] = None
+    slides = catalog_pages["/kr/roleinfo/"]
+    full = slides.pop("보이마스티나")
+    slides["보이마스티나"] = None
     url = f"{ART}/gfl2/1066"
     sync()
     assert dashboard.get(url).status_code == 404
-    data["messages"]["DOLL_1066"] = "보이마스티나"
+    catalog_pages["gfl2-client"] = dict(client, **{"1066": client["1066"][:3] + (None,)})
     sync()
     assert dashboard.get(url + "/icon").content == png("purple")
     assert dashboard.get(url + "/hero").status_code == 404
@@ -457,7 +460,7 @@ def test_delayed_translation_and_hero_can_recover_without_new_pulls(dashboard, c
     monkeypatch.setattr(gacha_catalog_sources, "_get", count)
     sync()
     assert not calls
-    doll["avatar_half"] = full
+    slides["보이마스티나"] = full
     sync()
     assert dashboard.get(url + "/hero").content == png("yellow")
 

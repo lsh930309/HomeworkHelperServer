@@ -1,7 +1,7 @@
-"""설치된 소녀전선2 한국판 클라이언트의 품목·발주 표에서 이름·종류·등급과 발주 회차를 읽는다.
+"""설치된 소녀전선2 한국판 클라이언트의 품목·발주 표에서 이름·종류·등급·아이콘 키와 발주 회차를 읽는다.
 
 게임 파일은 읽기만 한다. Player.log에서는 데이터 폴더 경로 줄만 찾고 다른 줄은 보존하지 않는다.
-표를 찾거나 해석하지 못하면 출처 없음(None)으로 처리해 공개 도감만 쓴다.
+표를 찾거나 해석하지 못하면 출처 없음(None)으로 처리한다. 이때 새 도감 품목은 등록을 보류한다.
 """
 
 import os
@@ -11,6 +11,7 @@ from pathlib import Path
 
 _SUBSYSTEMS = re.compile(r"\[Subsystems\] Discovering subsystems at path (.+)/UnitySubsystems\s*")
 _KINDS = {10: "character", 20: "weapon"}
+_ICON_KEY = re.compile(rb"[A-Za-z0-9_]{1,128}")
 _cache = None  # ((ItemData mtime, Lang mtime, 표 폴더), 품목 표)
 _banner_cache = None  # ((GachaData mtime, 표 폴더), 발주 회차)
 # 한정 인형(3)·무기(4) 발주의 픽업 필드와 상시 발주(1001)의 전체 후보 필드.
@@ -91,8 +92,11 @@ def _parse(table):
         if not 1 <= rank <= 5:
             raise ValueError("품목 등급 형식이 바뀌었습니다.")
         name = dict((n, v) for n, w, v in _fields(fields[2][1]) if w == 0).get(1) if 2 in fields else None
+        # 아이콘 키(예: Item_Icon_Gun_AsteriaSSR, Weapon_Asteria_5)는 영숫자·밑줄만 받는다. 다르면 키만 버린다.
+        wire, raw = fields.get(8, (0, b""))
+        icon = bytes(raw).decode("ascii") if wire == 2 and _ICON_KEY.fullmatch(bytes(raw)) else None
         # 같은 ID가 두 번 나오면 어느 쪽도 쓰지 않는다.
-        rows[str(item_id)] = None if str(item_id) in rows else (name, kind, rank)
+        rows[str(item_id)] = None if str(item_id) in rows else (name, kind, rank, icon)
     if not any(rows.values()):
         raise ValueError("인형·장비 품목을 찾지 못했습니다.")
 
@@ -106,7 +110,7 @@ def _parse(table):
     for item_id, row in rows.items():
         name = row and names.get(row[0], "").strip()
         if name and len(name) <= 128:
-            items[item_id] = name, row[1], str(row[2])
+            items[item_id] = name, row[1], str(row[2]), row[3]
     return items
 
 
@@ -166,7 +170,10 @@ def read_banners():
 
 
 def read_items():
-    """{품목 ID: (한국어 이름, 'character'|'weapon', 등급 문자열)}. 표가 없거나 형식이 다르면 None."""
+    """{품목 ID: (한국어 이름, 'character'|'weapon', 등급 문자열, 아이콘 키 또는 None)}.
+
+    표가 없거나 형식이 다르면 None.
+    """
     global _cache
     try:
         data = _data_dir()
