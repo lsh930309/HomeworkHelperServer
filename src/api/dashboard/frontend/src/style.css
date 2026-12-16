@@ -1,5 +1,14 @@
+/* 호스트 GUI(homework_helper.pyw)가 쓰는 저장소 글꼴을 대시보드 전체에 쓴다. 파일이 Bold 하나뿐이므로
+   모든 굵기에 같은 글자꼴을 대응시켜 브라우저가 굵기를 합성하지 않게 한다. */
+@font-face {
+  font-family: "NEXON Lv1 Gothic";
+  src: url("../../../../../assets/fonts/NEXONLv1GothicOTFBold.otf") format("opentype");
+  font-weight: 100 900;
+  font-display: block;
+}
 :root {
   color-scheme: dark;
+  --font: "NEXON Lv1 Gothic", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --bg: #090d18;
   --panel: rgba(17, 24, 39, 0.82);
   --panel-solid: #111827;
@@ -15,7 +24,7 @@
 body {
   margin: 0;
   min-height: 100vh;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font);
   background:
     radial-gradient(circle at top left, rgba(124, 58, 237, 0.28), transparent 32rem),
     radial-gradient(circle at 82% 12%, rgba(34, 211, 238, 0.18), transparent 28rem),

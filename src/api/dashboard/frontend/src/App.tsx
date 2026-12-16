@@ -47,7 +47,7 @@ const iconUrl = (g: GameMetric, size = 128) => `/api/dashboard/icons/${g.icon_pr
 
 function EChart({ option, className = 'chart', onBrush }: { option: echarts.EChartsCoreOption; className?: string; onBrush?: (event: any) => void }) {
   const ref = React.useRef<HTMLDivElement | null>(null); const chart = React.useRef<echarts.ECharts | null>(null);
-  React.useEffect(() => { if (!ref.current) return; chart.current = echarts.init(ref.current); const resize = () => chart.current?.resize(); window.addEventListener('resize', resize); return () => { window.removeEventListener('resize', resize); chart.current?.dispose(); }; }, []);
+  React.useEffect(() => { if (!ref.current) return; chart.current = echarts.init(ref.current, { textStyle: { fontFamily: getComputedStyle(ref.current).fontFamily } }); const resize = () => chart.current?.resize(); window.addEventListener('resize', resize); return () => { window.removeEventListener('resize', resize); chart.current?.dispose(); }; }, []);
   React.useEffect(() => { chart.current?.setOption(option, true); }, [option]);
   React.useEffect(() => { if (!chart.current || !onBrush) return; chart.current.on('brushSelected', onBrush); return () => { chart.current?.off('brushSelected', onBrush); }; }, [onBrush]);
   return <div ref={ref} className={className} />;

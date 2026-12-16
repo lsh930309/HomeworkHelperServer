@@ -128,14 +128,17 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
     'game:1': ['standard', '상시 채널', 90],
     'game:5': ['bangboo', '방부 채널', 80, 100],
   },
+  // 호스트 GachaData 표와 실제 기록 대조로 확정한 값이다. 의상(9·10)은 천장 통계에서 제외한다.
   gfl2: {
-    'game:3': ['character', '지정 발주', null],
-    'game:4': ['weapon', '군비 강화', null],
-    'game:1': ['standard', '일반 발주', null],
-    'game:5': ['beginner', '초보자 발주', null],
-    'game:6': ['character', '선택 인형', null],
-    'game:7': ['weapon', '선택 무기', null],
+    'game:3': ['character', '지정 발주', 80, 50],
+    'game:4': ['weapon', '군비 강화', 70, 75],
+    'game:1': ['standard', '일반 발주', 80, 50],
+    'game:5': ['beginner', '초보자 발주', 50],
+    'game:6': ['character', '선택 인형', 80, 50],
+    'game:7': ['weapon', '선택 무기', 70, 75],
     'game:8': ['other', '미스터리 박스', null],
+    'game:9': ['other', '의상 (유형 9)', null],
+    'game:10': ['other', '의상 (유형 10)', null],
   },
   hsr: {
     'game:11': ['character', '한정 캐릭터 배너', 90, 50],
@@ -146,6 +149,13 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
     'game:2': ['beginner', '초보자 워프', 50],
   },
 };
+// 회차(banner_id)마다 따로 쌓이는 유형. 소녀전선2 선택형 배너다.
+const roundTypes: Record<GachaAccount['game'], string[]> = { wuwa: [], zzz: [], hsr: [], gfl2: ['6', '7'] };
+// 첫 최고 등급 보장을 소진해도 이 횟수까지 이용하는 초보자 배너.
+const beginnerTotal: Partial<Record<GachaAccount['game'], number>> = { hsr: 50, gfl2: 50 };
+// 회차 키(game:6:<banner_id>)도 유형 키의 규칙을 쓴다.
+const typeOf = (game: GachaAccount['game'], key: string): BannerType | undefined =>
+  bannerTypes[game][key.split(':', 2).join(':')];
 const zzzBackup: Record<string, string> = {
   1001: 'game:1', 2001: 'game:2', 3001: 'game:3', 5001: 'game:5', 12001: 'game:102', 13001: 'game:103',
 };
@@ -175,20 +185,24 @@ const standardCharacters = new Set(['1003', '1004', '1101', '1104', '1107', '120
 const standardCones = new Set(['23000', '23002', '23003', '23004', '23005', '23012', '23013']);
 const eventCharacters = new Set(['1005', '1308', '1310']);
 
+// 호스트가 공개 일정·게임 표와 대조해 featured를 붙이는 유형이다. 선택형 배너는 고른 대상을 알 수 없다.
+const featuredEvidence: Record<GachaAccount['game'], string[]> = {
+  wuwa: ['game:1'], zzz: ['game:2', 'game:3'], gfl2: ['game:3', 'game:4'], hsr: [],
+};
+
 function featured(game: GachaAccount['game'], row: Pull): boolean | null {
   const { item_id: id, banner_id: banner, group } = row;
-  if (!id || game === 'gfl2') return null;
+  if (!id) return null;
   if (game === 'hsr') {
     if (row.pool === 'game:11') return standardCharacters.has(id) ? false : eventCharacters.has(id) ? true : null;
     if (row.pool === 'game:12') return standardCones.has(id) ? false : id === '23001' ? true : null;
     return null;
   }
-  const ordinary = game === 'wuwa' ? row.pool === 'game:1' : row.pool === 'game:2' || row.pool === 'game:3';
-  const evidence = ordinary ? row.featured : undefined;
-  let known: boolean | null;
+  const evidence = featuredEvidence[game].includes(row.pool) ? row.featured : undefined;
+  let known: boolean | null = null;
   if (game === 'wuwa') {
     known = standardResonators.has(id) ? false : eventResonators.has(id) ? true : null;
-  } else {
+  } else if (game === 'zzz') {
     // 기존 전용 W-엔진과 에이전트의 대응은 확인된 목록을 조회할 때만 사용한다.
     const agent = group !== 'weapon' ? id : /^14\d{3}$/.test(id) ? id.slice(2) + '1' : '';
     if (customAgents.has(agent)) {
@@ -217,14 +231,15 @@ function resultFor(row: Pull, target: boolean | null, prior: boolean | null | un
 }
 
 // 배너와 무관하게 품목 번호로 구분한다. 같은 상시 배너에도 캐릭터와 무기가 섞인다.
-const characterIds = { wuwa: /^1[1-6]\d{2}$/, zzz: /^1\d{2}1$/, hsr: /^1\d{3}$/ };
+// 캐릭터 ID 형식이 확인되지 않은 게임은 돌파 차수를 표시하지 않는다.
+const characterIds: Partial<Record<GachaAccount['game'], RegExp>> = { wuwa: /^1[1-6]\d{2}$/, zzz: /^1\d{2}1$/, hsr: /^1\d{3}$/ };
 
-function markCharacterCopies(game: keyof typeof characterIds, rows: Pull[]) {
+function markCharacterCopies(game: GachaAccount['game'], pattern: RegExp, rows: Pull[]) {
   const characters = new Map<string, Pull[]>();
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
     const id = row.item_id;
-    if (!id || row.group === 'bangboo' || row.group === 'other' || !characterIds[game].test(id)) continue;
+    if (!id || row.group === 'bangboo' || row.group === 'other' || !pattern.test(id)) continue;
     if (!row.top && row.rank !== (game === 'zzz' ? '3' : '4')) continue;
     const copies = characters.get(id);
     if (copies) copies.push(row);
@@ -249,6 +264,8 @@ function markCharacterCopies(game: keyof typeof characterIds, rows: Pull[]) {
 
 // 한국 일반 충전 묶음 기준의 재화 가치다. 실제 결제 금액이나 최초 충전 보너스를 추정하지 않는다.
 const charge = { perPull: 160, discounted: 128, won: 119000, currency: 8080 };
+// 위 충전 기준을 쓰는 게임과 재화 이름이다. 소녀전선2는 환산 기준이 확인되지 않아 환산하지 않는다.
+export const currencyNames: Partial<Record<GachaAccount['game'], string>> = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥' };
 
 export type Luck = { n: number; observed: number; expected: number; deltaPp: number };
 
@@ -258,11 +275,12 @@ function firstFifty(base: number) {
 }
 const hoyo90 = { soft: 74, mean: 1 / 0.016 };
 const hoyo50 = firstFifty(0.006);
-type StackRules = Partial<Record<number, { soft: number | null; mean: number }>>;
+// mean이 null이면 확률 상승 시점만 확인됐고 이론 기대 횟수는 비교하지 않는다.
+type StackRules = Partial<Record<number, { soft: number | null; mean: number | null }>>;
 const stackRules: Record<GachaAccount['game'], StackRules> = {
   wuwa: { 50: firstFifty(0.008), 80: { soft: 66, mean: 1 / 0.018 } },
   zzz: { 50: hoyo50, 80: { soft: 65, mean: 1 / 0.02 }, 90: hoyo90 },
-  gfl2: {},
+  gfl2: { 50: { soft: null, mean: null }, 70: { soft: 50, mean: null }, 80: { soft: 58, mean: null } },
   hsr: { 50: hoyo50, 80: { soft: 66, mean: 1 / 0.0187 }, 90: hoyo90 },
 };
 
@@ -285,10 +303,10 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
     if (segment) {
       intervals++;
       total += segment.length;
-      const limit = stackLimit(game, row.group, bannerTypes[game][row.pool][2], !previous);
+      const limit = stackLimit(game, row.group, typeOf(game, row.pool)?.[2] ?? null, !previous);
       // 첫 보장이 끝난 초보자 배너의 추가 획득은 실제 평균에는 포함하고 이론 비교에서는 뺀다.
       const rule = limit && stackRules[game][limit];
-      if (rule) {
+      if (rule && rule.mean !== null) {
         stackCount++;
         stackTotal += segment.length;
         stackExpected += rule.mean;
@@ -308,20 +326,19 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
 }
 
 export function selectionStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[], pool: string) {
-  if (game === 'gfl2') return { models: [], pricedPulls: 0, currency: 0, won: null };
   const models = new Map<string, { label: string; pickup: BannerType[3] }>();
   let pricedPulls = 0, currency = 0;
   for (const banner of banners) {
     const { key, group, label, total } = banner;
     if (!matchesPool(banner, pool) || group === 'ticket' || group === 'other') continue;
     // 캐릭터와 무기는 분류별로 같은 확률을 쓴다. 상시·초보자는 같은 분류 안에서도 규칙이 다르다.
-    const pickup = bannerTypes[game][key][3];
+    const pickup = typeOf(game, key)?.[3];
     if (pool !== key && (group === 'character' || group === 'weapon')) {
       models.set(group, { label: groupNames[group], pickup });
     } else {
       models.set(key, { label, pickup });
     }
-    if (group === 'bangboo') continue;
+    if (group === 'bangboo' || !currencyNames[game]) continue;
     // 최고 등급 획득 전까지 쌓이는 뽑기도 환산한다. 젠존제 상시의 할인 사용 여부는 알 수 없다.
     const discounted = (game === 'wuwa' && key === 'game:5') || (game === 'hsr' && key === 'game:2');
     pricedPulls += total;
@@ -345,7 +362,8 @@ export function buildHistory(account: GachaAccount) {
     const backup = banner_scheme === 'rng.moe';
     const base = !backup ? `game:${banner_type}`
       : (game === 'zzz' && zzzBackup[banner_type]) || `backup:${banner_type}`;
-    const round = game === 'gfl2' && (banner_type === '6' || banner_type === '7') && record.banner_id;
+    // 회차별 카운터를 쓰는 유형은 banner_id가 있을 때만 회차로 나누고, 없으면 유형 단위로 묶는다.
+    const round = roundTypes[game].includes(banner_type) && record.banner_id;
     const pool = round ? base + ':' + round : base;
     let banner = pools.get(pool);
     if (!banner) {
@@ -366,13 +384,14 @@ export function buildHistory(account: GachaAccount) {
     return row;
   });
 
-  if (game !== 'gfl2') markCharacterCopies(game, rows);
+  const pattern = characterIds[game];
+  if (pattern) markCharacterCopies(game, pattern, rows);
   const banners: Banner[] = [];
   const milestones: Milestone[] = [];
   const unknown = (row: Pull) => row.rank === null || !labels[row.rank];
   const unordered = (row: Pull) => row.batchSize > 1 && row.position === null;
   for (const [key, { group, label, knownRanks, pulls }] of pools) {
-    const type = bannerTypes[game][key];
+    const type = typeOf(game, key);
     const cap = type?.[2] ?? null;
     const pickup = type?.[3];
     const firstCap = stackLimit(game, group, cap, true);
@@ -401,14 +420,13 @@ export function buildHistory(account: GachaAccount) {
       if (targets[i] === false && targets[i + 1] === false) targets[i] = null;
     }
     const target = targets[0] ?? null;
-    // 초행길 워프는 5성 보장을 소진해도 총 50회까지 이용할 수 있다.
-    const departure = game === 'hsr' && group === 'beginner';
-    const ended = departure ? pulls.length >= 50
+    // 초행길 워프·소전2 초보자 발주는 5성 보장을 소진해도 총 횟수까지 이용할 수 있다.
+    const departure = group === 'beginner' && beginnerTotal[game];
+    const ended = departure ? pulls.length >= departure
       : !!latest && (group === 'beginner' || group === 'ticket'
         || (game === 'wuwa' && (key === 'game:9' || (key === 'game:8' && target))));
-    const spent = departure && !!latest;
-    const reason = game === 'gfl2' ? '5성 획득 ' + hits.length.toLocaleString('ko-KR') + '건'
-      : ended ? '배너 종료'
+    const spent = !!departure && !!latest;
+    const reason = ended ? '배너 종료'
       : spent ? '첫 5성 보장 사용'
       : !knownRanks ? '등급 코드 기준 미확인'
       : !currentCap ? '보장 기준 미확인'
@@ -439,7 +457,7 @@ export function buildHistory(account: GachaAccount) {
         : segment.length === limit ? 'late'
         : limit === 50 || !soft || !late ? null
         : segment.length < soft ? 'early' : segment.length < late ? 'middle' : 'late';
-      if (game !== 'gfl2') row.pity = {
+      row.pity = {
         count: reason ? null : segment.length,
         tone,
         label: !tone ? null : segment.length === limit ? '천장'

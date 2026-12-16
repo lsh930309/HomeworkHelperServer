@@ -663,3 +663,53 @@ test('수집 대상 등록 본문은 게임별 서버 코드와 숫자 UID일 �
   for (const uid of ['', '000', '12a', '-1', '1.5']) assert.equal(gachaTargetPayload('gfl2', 'haoplay-kr', uid), null);
   assert.equal(gachaTargetPayload('hsr', 'prod_official_asia', '800000001'), null);
 });
+
+test('소녀전선2는 확정된 규칙 표로 명조·젠존제와 같은 스택·픽업 판정과 통계를 쓴다', () => {
+  const gfl2 = (day, rank, fields = {}) => pull(day, rank, { banner_type: '3', item_id: '1066', ...fields });
+  const data = history([
+    gfl2('2026-05-09', '4'),
+    gfl2('2026-05-08', '5', { featured: true, banner_id: '302' }),
+    gfl2('2026-05-07', '4', { banner_id: '302' }),
+    gfl2('2026-05-06', '5', { featured: false, banner_id: '301' }),
+    gfl2('2026-05-05', '5', { featured: true, banner_id: '301' }),
+    gfl2('2026-05-04', '5', { banner_type: '1', item_id: '1080' }),
+    gfl2('2026-05-03', '5', { banner_type: '6', banner_id: '61', item_id: '1090' }),
+    gfl2('2026-05-02', '4', { banner_type: '6', banner_id: null }),
+    gfl2('2026-05-01', '5', { banner_type: '4', featured: false, item_id: '10002' }),
+  ], 'gfl2');
+  const card = key => data.banners.find(b => b.key === key);
+  // 지정 발주는 회차와 관계없이 한 카운터이고 80회 천장, 50/50이다.
+  assert.equal(card('game:3').cap, 80);
+  assert.equal(card('game:3').after, 1);
+  assert.equal(card('game:3').next, '반천장 · 50/50');
+  const results = data.milestones.filter(m => m.row.pool === 'game:3').map(m => m.row.pity.result);
+  // 최신순: 픽뚫 직후 픽업은 확천, 그 앞의 픽업은 첫 구간이라 반천장 성공이다.
+  assert.deepEqual(results, ['guaranteed', 'loss', 'win']);
+  // 군비 강화는 70회 천장, 75/25이고 픽뚫 뒤 다음 5성이 확정이다.
+  assert.equal(card('game:4').cap, 70);
+  assert.equal(card('game:4').next, '확천 · 픽업 확정');
+  // 일반 발주는 고른 대상을 알 수 없어 픽업 판정이 미상이다.
+  assert.equal(data.milestones.find(m => m.row.pool === 'game:1').row.pity.result, 'unknown');
+  // 선택형은 banner_id가 있으면 회차별, 없으면 유형 단위로 묶는다.
+  assert.ok(card('game:6:61'));
+  assert.equal(card('game:6').total, 1);
+  assert.equal(card('game:6').cap, 80);
+  // 확률 상승 시작(80회는 58회)으로 색을 정한다.
+  assert.equal(data.milestones.find(m => m.row.pool === 'game:3').row.pity.tone, 'early');
+  // 천장 평균은 집계하되 이론 기대값과 원화 환산은 확인된 기준이 없어 비교하지 않는다.
+  const stats = statsFor(data, 'gfl2');
+  assert.ok(stats.models.length > 0);
+  assert.ok(stats.models.every(model => model.stackLuck === null));
+  assert.equal(stats.won, null);
+  assert.equal(stats.pricedPulls, 0);
+});
+
+test('소녀전선2 초보자 발주는 첫 5성 뒤에도 총 50회까지 열려 있다', () => {
+  const rows = [pull('2026-05-02', '5', { banner_type: '5' }), pull('2026-05-01', '4', { banner_type: '5' })];
+  const card = history(rows, 'gfl2').banners[0];
+  assert.equal(card.reason, '첫 5성 보장 사용');
+  assert.equal(card.next, '추가 보장 없음');
+  const full = history(Array.from({ length: 50 }, (_, i) => pull('2026-05-' + String(i % 28 + 1).padStart(2, '0'), i ? '3' : '5',
+    { banner_type: '5' })), 'gfl2').banners[0];
+  assert.equal(full.reason, '배너 종료');
+});

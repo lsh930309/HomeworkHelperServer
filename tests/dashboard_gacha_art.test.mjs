@@ -806,7 +806,8 @@ test('소녀전선2만 원본의 빈 등급을 도감 등급으로 채워 표시
   assert.deepEqual(ranks, ['5성', '미상']);
   assert.deepEqual(milestones.map(m => m.row.index), [0, 2]);
   assert.equal(banners[0].latest, rows[0]);
-  assert.equal(banners[0].reason, '5성 획득 2건');
+  // 같은 시각의 두 획득은 순서 근거가 없어 공통 판정대로 스택을 단정하지 않는다.
+  assert.equal(banners[0].reason, '동시각 획득 순서 미확인');
   assert.deepEqual(source, snapshot);
   // 도감이 없으면 같은 기록은 미상으로 남는다.
   const bare = buildHistory(withItemNames({ ...source, catalog: undefined }));

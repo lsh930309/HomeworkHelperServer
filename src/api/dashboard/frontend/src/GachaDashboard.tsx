@@ -2,7 +2,7 @@ import React from 'react';
 import GachaTransfer, { ExiliumTransfer, ZzzTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
-  autoCollectStatus, buildHistory, filterHistory, gachaTargetPayload, gachaTargetServers, gameNames, isGachaTargetGame,
+  autoCollectStatus, buildHistory, currencyNames, filterHistory, gachaTargetPayload, gachaTargetServers, gameNames, isGachaTargetGame,
   matchesPool, periodRange, selectionStats, summarize, type GachaTargetGame,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
 } from './gachaHistory';
@@ -431,9 +431,10 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
         <div className="games" role="group" aria-label="게임">
           {games.map(game => {
             const logo = gameLogo(game);
-            return <button key={game} aria-pressed={activeGame === game}
+            // 로고가 있는 게임은 아이콘만 보이고 이름은 접근 가능한 이름과 툴팁으로 남긴다.
+            return <button key={game} aria-pressed={activeGame === game} aria-label={gameNames[game]} title={gameNames[game]}
               onClick={() => { if (game !== activeGame) select({ game }); }}>
-              {logo && <img className={'game-logo ' + game} src={logo} alt=""/>}{gameNames[game]}
+              {logo ? <img className={'game-logo ' + game} src={logo} alt=""/> : gameNames[game]}
             </button>;
           })}
         </div>
@@ -472,8 +473,6 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   </main>;
 }
 
-const currencyNames = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥' };
-
 function LuckBadge({ luck, stack }: { luck: Luck | null; stack?: boolean }) {
   if (!luck) return null;
   const magnitude = Math.abs(luck.deltaPp).toFixed(2);
@@ -488,8 +487,8 @@ function LuckBadge({ luck, stack }: { luck: Luck | null; stack?: boolean }) {
 function BannerStats({ stats, game, scope }: {
   stats: ReturnType<typeof selectionStats>; game: GachaAccount['game']; scope: string;
 }) {
-  if (game === 'gfl2') return null;
   const { models, pricedPulls, currency, won } = stats;
+  const currencyName = currencyNames[game];
   return <section className="account-stats" aria-label={scope + ' 통계'}>
     <h3>{scope} <span>· 전체 기간</span></h3>
     <div className={models.length === 1 ? 'stat-panels' : 'stat-panels combined'}>
@@ -531,11 +530,12 @@ function BannerStats({ stats, game, scope }: {
           <span>누적 원화 환산</span>
           <strong>{won === null ? '—' : count(won) + '원'}</strong>
           {won !== null && <small>무료 재화 포함</small>}
+          {!currencyName && <small>환산 기준 미확인</small>}
         </div>
-        <dl>
+        {currencyName && <dl>
           <div><dt>환산</dt><dd>{count(pricedPulls)}회</dd></div>
-          <div><dt>{currencyNames[game]}</dt><dd>{count(currency)}개</dd></div>
-        </dl>
+          <div><dt>{currencyName}</dt><dd>{count(currency)}개</dd></div>
+        </dl>}
       </div>
     </div>
   </section>;
@@ -707,7 +707,7 @@ function Journey({ account }: { account: GachaAccount }) {
           </button>;
         })}
       </div>}
-      {account.game !== 'gfl2' && !!visible.length && <div className="pity-key">
+      {!!visible.length && <div className="pity-key">
         <span className="early">{tones.early}</span>
         <span className="middle">{tones.middle}</span>
         <span className="late">{tones.late}</span>
