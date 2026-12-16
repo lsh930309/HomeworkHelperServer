@@ -68,6 +68,10 @@
   white-space: nowrap;
 }
 .gacha h1 { font-size: 23px; gap: 9px; }
+/* 로고와 같은 행에서는 웹 글꼴이 늦게 와도 제목의 아이콘과 네 글자 자리를 유지한다. */
+@media (width > 1060px) {
+  .gacha h1 { min-width: 6.1em; }
+}
 .gacha h1 svg { color: var(--gold); }
 .gacha .games { justify-content: center; gap: clamp(12px,1.5vw,28px); }
 .gacha .games button { position: relative; display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 15px; color: #bdc5d1; white-space: nowrap; }
@@ -236,6 +240,8 @@
   gap: clamp(8px,1vw,14px);
 }
 .gacha .stat-model { grid-column: span 2; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.gacha .paired .stat-model { display: contents; }
+.gacha .stat-panels > p { grid-column: span 2; align-self: center; }
 .gacha .stat-panels.combined { grid-template-columns: minmax(0,1fr); }
 .gacha .combined .stat-model {
   grid-column: auto;
@@ -733,7 +739,8 @@
 .gacha :is(.period,.view-switch,.pager,.reset,.jump,.pick,.copy,.stack-badge,.outcome-badge,.counts span,.pity-key span) { white-space: nowrap; }
 .gacha :is(.view-switch,.period) button { flex: none; }
 
-@media (max-width:1240px) {
+/* 로고 네 개가 모두 보여도 각 이미지의 원본 비율을 살릴 수 있게 계정부터 두 줄로 바꾼다. */
+@media (max-width:1365px) {
   .gacha .bar { grid-template-columns: max-content minmax(0,1fr) 19em 17em; padding-block: 14px; column-gap: 10px; }
   .gacha .games { gap: 12px; }
   .gacha .owner { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: repeat(2,36px); }
@@ -742,7 +749,9 @@
 }
 @media (max-width:1100px) {
   .gacha .stat-panels { grid-template-columns: minmax(0,1fr); }
-  .gacha .stat-model { grid-column: auto; }
+  .gacha .stat-model, .gacha .stat-panels > p { grid-column: auto; }
+  .gacha .stat-panels.paired { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .gacha .paired .cost-stat { grid-column: 1/-1; }
   .gacha .combined .stat-model { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .gacha .stat-model h4 { grid-column: 1/-1; }
   .gacha .pool-card .vista { width: 49%; right: -2%; }
@@ -751,9 +760,11 @@
   .gacha .pool-card { min-height: 180px; }
   .gacha :is(td,th) { padding: 12px 6px; }
 }
-@media (max-width:915px) {
+@media (max-width:1060px) {
   .gacha .bar { grid-template-columns: max-content minmax(0,1fr) 17em; padding-bottom: 0; }
   .gacha .games { grid-column: 1/-1; grid-row: 2; gap: 4%; }
+}
+@media (max-width:915px) {
   .gacha .pool-card .vista { width: 44%; right: -5%; top: -15%; }
   .gacha .pool-card .artwork { top: -5%; }
   .gacha .cardTitle { font-size: 15px; }
@@ -765,7 +776,7 @@
   .gacha .record-actions { grid-column: 2; grid-row: 1; }
   .gacha .owner { grid-column: 1/-1; grid-row: 2; }
   .gacha .games { grid-row: 3; }
-  .gacha .stat-model, .gacha .combined .stat-model { grid-template-columns: minmax(0,1fr); }
+  .gacha .stat-model, .gacha .combined .stat-model, .gacha .stat-panels.paired { grid-template-columns: minmax(0,1fr); }
   .gacha .stat-panel { padding-block: 10px; border-radius: 11px; }
   .gacha .stat-main { gap: 3px; }
 }

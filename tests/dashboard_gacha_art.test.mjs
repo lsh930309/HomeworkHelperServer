@@ -1204,12 +1204,7 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
   assert.doesNotMatch(tied, /최대 \d+회/);
 });
 
-test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫으면 스크롤 없이 복귀한다', t => {
-  // 최신순. 직전 S급부터 센 뽑기 횟수는 엘렌 3회, 미야비 2회, 상시 에이전트 1회다.
-  const records = ['1191', '12001', '12001', '1091', '12001', '1211'].map((id, index) => pull(id, {
-    rank: id === '12001' ? '2' : '4', banner_type: '2', time: `2026-01-0${6 - index}T12:34:56Z`,
-  }));
-  records.push(pull('14145', { rank: '4', banner_type: '3', time: '2025-12-31T01:02:03Z' }));
+function journeyView(t, owner) {
   const state = [];
   let index = 0;
   t.mock.method(React, 'useState', initial => {
@@ -1221,10 +1216,10 @@ test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫�
   t.mock.method(React, 'useEffect', () => {});
   t.mock.method(React, 'useLayoutEffect', () => {});
   t.mock.method(React, 'useRef', current => ({ current }));
-  const dashboard = Dashboard({ accounts: [account('zzz', records)], initialAccount: { game: 'zzz' } });
+  const dashboard = Dashboard({ accounts: [owner], initialAccount: { game: owner.game } });
   const journey = React.Children.toArray(dashboard.props.children).at(-1);
   const journeyStart = index;
-  function view() {
+  return function view() {
     index = journeyStart;
     const labels = new Map();
     function visit(node) {
@@ -1232,10 +1227,37 @@ test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫�
       if (node.props['aria-label']) labels.set(node.props['aria-label'], node);
       React.Children.forEach(node.props.children, visit);
     }
-    visit(journey.type(journey.props));
+    const tree = journey.type(journey.props);
+    visit(tree);
     const trail = labels.get('최고 등급 획득 내역');
-    return { labels, trail, stops: React.Children.toArray(trail.props.children) };
-  }
+    return { tree, labels, trail, stops: React.Children.toArray(trail.props.children) };
+  };
+}
+
+test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용을 표시하고 반천 제외를 한 번만 안내한다', t => {
+  const view = journeyView(t, account('wuwa', [
+    pull('1301', { banner_type: '3', rank: '5', time: '2026-01-03T12:00:00Z' }),
+    pull('21010016', { banner_type: '4', rank: '5', time: '2026-01-02T12:00:00Z' }),
+    pull('21010013', { banner_type: '4', time: '2026-01-01T12:00:00Z' }),
+  ]));
+  const stats = () => textIn(statsIn(renderToStaticMarkup(view().tree)));
+  const toggle = () => view().labels.get('배너 선택').props.children[0].props.onClick({ currentTarget: {} });
+  toggle();
+  assert.match(stats(), /상시 공명자 · 전체 기간.*평균 스택 1\.0회.*환산 1회/);
+  toggle();
+  const combined = stats();
+  assert.match(combined, /상시 전체 · 전체 기간 · 반천 성공률 해당 없음/);
+  assert.equal(combined.match(/반천 성공률/g).length, 1);
+  assert.match(combined, /상시 공명자 평균 스택 1\.0회.*상시 무기 평균 스택 2\.0회.*누적 원화 환산.*환산 3회/);
+});
+
+test('그리드에서 기존 칸을 유지하며 획득 요약을 바꾸고 닫으면 스크롤 없이 복귀한다', t => {
+  // 최신순. 직전 S급부터 센 뽑기 횟수는 엘렌 3회, 미야비 2회, 상시 에이전트 1회다.
+  const records = ['1191', '12001', '12001', '1091', '12001', '1211'].map((id, index) => pull(id, {
+    rank: id === '12001' ? '2' : '4', banner_type: '2', time: `2026-01-0${6 - index}T12:34:56Z`,
+  }));
+  records.push(pull('14145', { rank: '4', banner_type: '3', time: '2025-12-31T01:02:03Z' }));
+  const view = journeyView(t, account('zzz', records));
   view().labels.get('획득 보기').props.children[1].props.onClick();
   const initial = view();
   const keys = initial.stops.map(stop => stop.key);

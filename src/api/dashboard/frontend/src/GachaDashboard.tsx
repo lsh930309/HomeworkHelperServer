@@ -495,15 +495,16 @@ function BannerStats({ stats, game, scope }: {
 }) {
   const { models, pricedPulls, currency, won } = stats;
   const currencyName = currencyNames[game];
+  const paired = models.length === 2 && models.every(model => !model.competing);
   return <section className="account-stats" aria-label={scope + ' 통계'}>
-    <h3>{scope} <span>· 전체 기간</span></h3>
-    <div className={models.length === 1 ? 'stat-panels' : 'stat-panels combined'}>
+    <h3>{scope} <span>· 전체 기간{paired && ' · 반천 성공률 해당 없음'}</span></h3>
+    <div className={'stat-panels' + (paired ? ' paired' : models.length > 1 ? ' combined' : '')}>
       {models.map(({ key, label, average, intervals, stackLuck, competing, winRate, wins, attempts, pickupLuck }) =>
         <div className="stat-model" key={key}>
-          {models.length > 1 && <h4>{label}</h4>}
+          {models.length > 1 && !paired && <h4>{label}</h4>}
           <div className="stat-panel stack-stat">
             <div className="stat-main">
-              <span>최고 등급 평균 스택</span>
+              <span>{paired ? label : '최고 등급'} 평균 스택</span>
               <strong>{average === null ? '—' : average.toFixed(1) + '회'}</strong>
               <LuckBadge luck={stackLuck} stack/>
             </div>
@@ -515,7 +516,7 @@ function BannerStats({ stats, game, scope }: {
               <div><dt>기대</dt><dd>{stackLuck ? (stackLuck.expected / stackLuck.n).toFixed(1) + '회' : '—'}</dd></div>
             </dl>
           </div>
-          <div className="stat-panel pickup-stat">
+          {!paired && <div className="stat-panel pickup-stat">
             <div className="stat-main">
               <span>반천 성공률</span>
               {competing ? <>
@@ -527,7 +528,7 @@ function BannerStats({ stats, game, scope }: {
               <div><dt>성공</dt><dd>{count(wins)} / {count(attempts)}회</dd></div>
               <div><dt>기대</dt><dd>{pickupLuck ? (100 * pickupLuck.expected / pickupLuck.n).toFixed(1) + '%' : '—'}</dd></div>
             </dl>)}
-          </div>
+          </div>}
         </div>
       )}
       {!models.length && <p>스택·반천 집계 대상 없음</p>}
@@ -565,7 +566,7 @@ function Journey({ account }: { account: GachaAccount }) {
   const [grid, setGrid] = React.useState(false);
   const trail = React.useRef<HTMLDivElement>(null);
   const floatingPanel = React.useRef<HTMLDivElement>(null);
-  const destination = React.useRef<{ row: number } | { card: HTMLButtonElement; top: number } | null>(null);
+  const destination = React.useRef<{ row: number } | { card: HTMLButtonElement } | null>(null);
   const cards = React.useRef<HTMLDivElement>(null);
 
   // 카드 표시 여부와 무관하게 하단 목록은 전체 기록에서 필터링한다.
@@ -615,9 +616,6 @@ function Journey({ account }: { account: GachaAccount }) {
     if (pending && 'card' in pending) {
       destination.current = null;
       revealCard(pending.card);
-      // 상시 등 여러 통계가 펼쳐질 때 브라우저가 보정하고 남은 이동량만 되돌린다.
-      const dy = pending.card.getBoundingClientRect().top - pending.top;
-      if (Math.abs(dy) >= 1) window.scrollBy({ top: dy });
       return;
     }
     const row = cards.current;
@@ -765,7 +763,7 @@ function Journey({ account }: { account: GachaAccount }) {
               if (event.currentTarget.matches(':focus-visible')) revealCard(event.currentTarget);
             }}
             onClick={({ currentTarget: card }) => {
-              destination.current = { card, top: card.getBoundingClientRect().top };
+              destination.current = { card };
               update({ pool: active ? b.group : b.key });
             }}>
             <BannerArt game={account.game} row={shown} index={index}/>
