@@ -62,7 +62,7 @@ class FakeBackend:
         return True
 
 
-OURS = {PROXY_SERVER: ("https=127.0.0.1:8899", REG_SZ), PROXY_ENABLE: (1, REG_DWORD)}
+OURS = {PROXY_SERVER: ("127.0.0.1:8899", REG_SZ), PROXY_ENABLE: (1, REG_DWORD)}
 
 
 @pytest.fixture
@@ -124,12 +124,37 @@ def test_interrupted_transition_restores_partial_write(journal):
         "port": 8899, "transition": True,
         "original": {PROXY_ENABLE: [0, REG_DWORD], PROXY_SERVER: None},
     }))
-    be.registry[PROXY_SERVER] = ("https=127.0.0.1:8899", REG_SZ)
+    be.registry[PROXY_SERVER] = ("127.0.0.1:8899", REG_SZ)
     report = ProxySession(journal, be).recover()
     assert report.result is RecoverResult.RESTORED
     assert report.interrupted is True
     assert be.registry == {PROXY_ENABLE: (0, REG_DWORD)}
     assert not journal.exists()
+
+
+def _legacy_journal(journal, port=8899):
+    # 이전 버전은 ProxyServer를 프로토콜별 형식(`https=127.0.0.1:<port>`)으로 썼다.
+    journal.write_text(json.dumps({
+        "port": port, "transition": False,
+        "original": {PROXY_SERVER: ["corp:3128", REG_SZ], PROXY_ENABLE: [0, REG_DWORD]},
+    }))
+
+
+def test_legacy_protocol_specific_value_is_restored(journal):
+    be = FakeBackend({PROXY_SERVER: ("https=127.0.0.1:8899", REG_SZ), PROXY_ENABLE: (1, REG_DWORD)})
+    _legacy_journal(journal)
+    report = ProxySession(journal, be).recover()
+    assert report.result is RecoverResult.RESTORED
+    assert be.registry == {PROXY_SERVER: ("corp:3128", REG_SZ), PROXY_ENABLE: (0, REG_DWORD)}
+    assert not journal.exists()
+
+
+def test_legacy_value_for_another_port_is_foreign(journal):
+    be = FakeBackend({PROXY_SERVER: ("https=127.0.0.1:9000", REG_SZ), PROXY_ENABLE: (1, REG_DWORD)})
+    _legacy_journal(journal)
+    report = ProxySession(journal, be).recover()
+    assert report.result is RecoverResult.KEPT_FOREIGN
+    assert be.registry[PROXY_SERVER] == ("https=127.0.0.1:9000", REG_SZ)
 
 
 def test_interrupted_before_any_write_is_harmless(journal):
@@ -167,7 +192,7 @@ def test_enable_refused_while_another_instance_holds_lock(journal):
     assert be.registry == OURS
     first.disable()
     second.enable(9000)
-    assert be.registry[PROXY_SERVER] == ("https=127.0.0.1:9000", REG_SZ)
+    assert be.registry[PROXY_SERVER] == ("127.0.0.1:9000", REG_SZ)
     second.disable()
 
 

@@ -1,9 +1,11 @@
 """게임이 소녀전선2 기록 서버로 보내는 요청에서 Authorization과 전체 URL을 얻는 로컬 HTTPS 프록시.
 
 Elmo(vitafinn/elmo-tracker-gfl2) service/capture_scope.go·proxy.go와 같은 범위다.
-- 127.0.0.1에서 HTTP CONNECT만 받는다. 허용 호스트의 443 CONNECT만 호스트 CA의 leaf 인증서로 TLS를 종단하고,
+- 127.0.0.1에서 받는다. 허용 호스트의 443 CONNECT만 호스트 CA의 leaf 인증서로 TLS를 종단하고,
   실제 서버로는 시스템 신뢰 저장소로 검증하는 TLS로 다시 연결해 요청·응답 바이트를 그대로 중계한다.
 - 그 밖의 CONNECT는 내용을 보지 않는 양방향 바이트 터널이다.
+- 시스템 프록시를 전체 형식(모든 프로토콜)으로 바꾸므로 다른 앱의 평문 HTTP(absolute-form)도 들어온다.
+  대상에 직접 연결해 origin-form으로 바꿔 그대로 중계하고 캡처하지 않는다(기록 서버는 HTTPS다).
 - 경로가 /list로 끝나는 POST의 Authorization 원값과 쿼리 포함 URL만 메모리에 최신 1건 둔다. 본문은 보지 않는다.
 토큰·URL·헤더는 로그·예외에 넣지 않는다.
 """
@@ -18,6 +20,7 @@ from pathlib import Path
 import ssl
 import threading
 import time
+from urllib.parse import urlsplit
 
 from src.core import gfl2_cert
 from src.core.gfl2_history import RECORD_HOSTS, normalize_host
@@ -30,6 +33,9 @@ _FRESH_SECONDS = 300
 _HEAD_LIMIT = 64 * 1024
 _CONNECT_TIMEOUT = 10
 _CHUNK = 65536
+_LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+# 평문 중계에서 다음 홉으로 넘기지 않는 헤더. Connection은 close로 다시 쓴다.
+_HOP_HEADERS = frozenset({"proxy-connection", "proxy-authorization", "connection"})
 
 
 class Gfl2Capture:
@@ -55,6 +61,7 @@ class Gfl2Capture:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._tasks: set[asyncio.Task] = set()
+        self._port: int | None = None
 
     # --- 공개 동작 ---------------------------------------------------------------
 
@@ -124,7 +131,8 @@ class Gfl2Capture:
             ready.set_exception(exc)
             loop.close()
             return
-        ready.set_result(server.sockets[0].getsockname()[1])
+        self._port = server.sockets[0].getsockname()[1]
+        ready.set_result(self._port)
         try:
             loop.run_forever()
         finally:
@@ -141,19 +149,22 @@ class Gfl2Capture:
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             return
         parts = head.split(b"\r\n", 1)[0].split(b" ")
-        if len(parts) != 3 or parts[0] != b"CONNECT":
-            # 게임의 기록 요청은 HTTPS(CONNECT)다. 평문 HTTP를 중계하면 이 프록시가 범위 밖 요청의
-            # 평문 중계 통로가 되고 구현 표면만 늘어나므로 받지 않는다.
-            writer.write(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-            await writer.drain()
+        if len(parts) != 3:
+            await _reply(writer, b"400 Bad Request")
+            return
+        if parts[0] != b"CONNECT":
+            await self._forward(head, reader, writer)
             return
         host, sep, port_text = parts[1].decode("latin-1").rpartition(":")
         if not sep or not port_text.isdigit() or not host:
-            writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-            await writer.drain()
+            await _reply(writer, b"400 Bad Request")
             return
         host, port = normalize_host(host), int(port_text)
         intercept = host in self._hosts and port == 443
+        # 기록 서버 경로만 INFO로 남긴다. 그 밖의 터널은 로그 소음이 되므로 debug다.
+        log = logger.info if intercept else logger.debug
+        if intercept:
+            logger.info("소녀전선2 기록 서버 연결 가로채기 시작")
         address = self._resolve(host, port)
         try:
             if intercept:
@@ -162,26 +173,60 @@ class Gfl2Capture:
             else:
                 up_reader, up_writer = await asyncio.wait_for(
                     asyncio.open_connection(*address), _CONNECT_TIMEOUT)
-        except (OSError, asyncio.TimeoutError, ssl.SSLError):
-            writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-            await writer.drain()
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            # 예외 문자열에는 주소가 들어갈 수 있어 종류만 남긴다.
+            log("소녀전선2 프록시 업스트림 연결 실패(502): %s", type(exc).__name__)
+            await _reply(writer, b"502 Bad Gateway")
             return
         try:
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
             if intercept:
-                await writer.start_tls(contexts[host], ssl_handshake_timeout=_CONNECT_TIMEOUT)
+                try:
+                    await writer.start_tls(contexts[host], ssl_handshake_timeout=_CONNECT_TIMEOUT)
+                except (OSError, asyncio.TimeoutError) as exc:
+                    # ssl.SSLError는 OSError다. reason은 TLSV1_ALERT_UNKNOWN_CA 같은 OpenSSL 오류 이름이다.
+                    logger.info("소녀전선2 기록 서버 클라이언트 TLS 핸드셰이크 실패: %s %s",
+                                type(exc).__name__, getattr(exc, "reason", None) or "-")
+                    return
                 outbound = self._inspect(host, reader, up_writer)
             else:
                 outbound = _pipe(reader, up_writer)
-            # 한쪽이 끝나면 다른 쪽도 닫는다. HTTP 클라이언트는 TLS 위에서 반쯤 닫기를 쓰지 않는다.
-            tasks = [asyncio.ensure_future(outbound), asyncio.ensure_future(_pipe(up_reader, writer))]
-            try:
-                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+            await _relay(outbound, _pipe(up_reader, writer))
+        finally:
+            up_writer.close()
+
+    async def _forward(self, head: bytes, reader, writer) -> None:
+        """평문 HTTP absolute-form 요청을 대상에 직접 연결해 origin-form으로 바꿔 중계한다. 캡처하지 않는다."""
+        lines = head[:-4].decode("latin-1").split("\r\n")
+        method, target, version = lines[0].split(" ")
+        try:
+            url = urlsplit(target)
+            port = url.port or 80
+        except ValueError:
+            url = port = None
+        if url is None or url.scheme.lower() != "http" or not url.hostname or url.username is not None:
+            await _reply(writer, b"400 Bad Request")
+            return
+        if url.hostname in _LOOPBACK_NAMES and port == self._port:
+            await _reply(writer, b"508 Loop Detected")
+            return
+        path = (url.path or "/") + (f"?{url.query}" if url.query else "")
+        kept = [line for line in lines[1:] if line.partition(":")[0].strip().lower() not in _HOP_HEADERS]
+        out = "\r\n".join([f"{method} {path} {version}", *kept, "Connection: close"]) + "\r\n\r\n"
+        try:
+            # 시스템 프록시를 다시 타지 않도록 직접 연결한다.
+            up_reader, up_writer = await asyncio.wait_for(
+                asyncio.open_connection(*self._resolve(url.hostname, port)), _CONNECT_TIMEOUT)
+        except (OSError, asyncio.TimeoutError) as exc:
+            logger.debug("소녀전선2 프록시 평문 중계 연결 실패(502): %s", type(exc).__name__)
+            await _reply(writer, b"502 Bad Gateway")
+            return
+        logger.debug("소녀전선2 프록시 평문 HTTP 중계")
+        try:
+            up_writer.write(out.encode("latin-1"))
+            # 이미 읽어 둔 본문 바이트는 reader 버퍼에 남아 있어 _pipe가 함께 보낸다.
+            await _relay(_pipe(reader, up_writer), _pipe(up_reader, writer))
         finally:
             up_writer.close()
 
@@ -219,24 +264,28 @@ class Gfl2Capture:
         lines = head.decode("latin-1").split("\r\n")
         request = lines[0].split(" ")
         headers: dict[str, list[str]] = {}
+        length: int | None = None
         for line in lines[1:]:
             if line:
                 name, sep, value = line.partition(":")
                 if not sep:
-                    return None
+                    break
                 headers.setdefault(name.strip().lower(), []).append(value.strip())
-        if "transfer-encoding" in headers:
-            return None
-        lengths = headers.get("content-length", ["0"])
-        if len(set(lengths)) != 1 or not lengths[0].isdigit():
-            return None
+        else:
+            lengths = headers.get("content-length", ["0"])
+            if "transfer-encoding" not in headers and len(set(lengths)) == 1 and lengths[0].isdigit():
+                length = int(lengths[0])
         if len(request) == 3:
             method, target, _version = request
+            path = target.split("?", 1)[0]
             tokens = headers.get("authorization", [])
-            if (method == "POST" and target.startswith("/") and target.split("?", 1)[0].endswith("/list")
-                    and len(tokens) == 1 and tokens[0]):
+            captured = (length is not None and method == "POST" and target.startswith("/")
+                        and path.endswith("/list") and len(tokens) == 1 and bool(tokens[0]))
+            if captured:
                 self._capture(f"https://{host}{target}", tokens[0])
-        return int(lengths[0])
+            # 쿼리·헤더 값은 남기지 않는다.
+            logger.info("소녀전선2 기록 서버 요청 관찰: %s %s 캡처=%s", method, path, "예" if captured else "아니오")
+        return length
 
     def _capture(self, url: str, token: str) -> None:
         auth = json.dumps({"url": url, "token": token})
@@ -270,6 +319,22 @@ def _default_upstream_context() -> ssl.SSLContext:
     # 클라이언트 쪽을 HTTP/1.1로 고정했으므로 실제 서버와도 같은 프로토콜을 쓴다.
     context.set_alpn_protocols(["http/1.1"])
     return context
+
+
+async def _reply(writer, status: bytes) -> None:
+    writer.write(b"HTTP/1.1 %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" % status)
+    await writer.drain()
+
+
+async def _relay(outbound, inbound) -> None:
+    # 한쪽이 끝나면 다른 쪽도 닫는다. HTTP 클라이언트는 요청 뒤 반쯤 닫기를 쓰지 않는다.
+    tasks = [asyncio.ensure_future(outbound), asyncio.ensure_future(inbound)]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _pipe(reader, writer) -> None:

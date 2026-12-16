@@ -9,6 +9,7 @@ import logging
 import socket
 import ssl
 import threading
+import time
 
 import pytest
 
@@ -219,12 +220,61 @@ def test_untrusted_upstream_is_not_relayed(env, tmp_path):
     assert proxy.latest(None) is None
 
 
-def test_plain_http_proxy_request_is_refused(env):
-    sock = dial(env.port)
-    with sock:
-        sock.sendall(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
-        assert sock.recv(64).startswith(b"HTTP/1.1 405")
+def read_until_closed(sock):
+    data = b""
+    while chunk := sock.recv(65536):
+        data += chunk
+    return data
+
+
+@pytest.mark.parametrize("method, body", [("GET", b""), ("POST", BODY)])
+def test_plain_http_request_is_relayed_in_origin_form(env, method, body):
+    sent_head = (b"%s http://Example.com:8080/a/b?q=1 HTTP/1.1\r\nHost: example.com:8080\r\n"
+                 b"Proxy-Connection: keep-alive\r\nProxy-Authorization: Basic c2VjcmV0\r\n"
+                 b"Connection: keep-alive\r\nContent-Length: %d\r\n\r\n" % (method.encode(), len(body)))
+    with dial(env.port) as sock:
+        sock.sendall(sent_head + body)
+        assert read_response(sock) == RESPONSE
+    [received] = env.plain.requests
+    head, _, received_body = received.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    assert lines[0] == b"%s /a/b?q=1 HTTP/1.1" % method.encode()
+    assert not [line for line in lines if line.lower().startswith(b"proxy-")]
+    assert [line for line in lines if line.lower().startswith(b"connection:")] == [b"Connection: close"]
+    assert b"Host: example.com:8080" in lines
+    assert received_body == body
+    assert env.tls.requests == []
+    assert env.proxy.latest(None) is None
+
+
+@pytest.mark.parametrize("target, status", [
+    ("http://127.0.0.1:{port}/", b"HTTP/1.1 508"),
+    ("http://localhost:{port}/x", b"HTTP/1.1 508"),
+    ("/relative", b"HTTP/1.1 400"),
+    ("https://example.com/", b"HTTP/1.1 400"),
+    ("http://example.com:99999/", b"HTTP/1.1 400"),
+])
+def test_self_targeted_or_malformed_plain_request_is_refused(env, target, status):
+    with dial(env.port) as sock:
+        sock.sendall(b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % target.format(port=env.port).encode())
+        assert read_until_closed(sock).startswith(status)
     assert env.plain.requests == []
+
+
+def test_client_tls_failure_logs_only_ssl_error_name(env, caplog):
+    caplog.set_level(logging.INFO)
+    untrusting = ssl.create_default_context(cadata=env.upstream_ca.cert_pem().decode())
+    sock, head = connect(env, f"{HOST}:443")
+    assert head.startswith(b"HTTP/1.1 200")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        untrusting.wrap_socket(sock, server_hostname=HOST)
+    sock.close()
+    deadline = time.monotonic() + 5
+    while "TLS 핸드셰이크 실패" not in caplog.text and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert "소녀전선2 기록 서버 연결 가로채기 시작" in caplog.text
+    assert "TLSV1_ALERT_UNKNOWN_CA" in caplog.text
+    assert TOKEN not in caplog.text and "game_channel_id" not in caplog.text and HOST not in caplog.text
 
 
 def test_latest_returns_only_new_and_fresh_capture(env):
@@ -259,7 +309,14 @@ def test_token_and_url_never_logged(env, caplog):
     with intercepted(env) as tls:
         tls.sendall(request("POST", QUERY))
         read_response(tls)
+    with intercepted(env) as tls:
+        tls.sendall(request("GET", QUERY))
+        read_response(tls)
     sock, _ = connect(env, "example.com:443")
     sock.close()
+    with dial(env.port) as plain:
+        plain.sendall(b"GET http://example.com%s HTTP/1.1\r\nHost: example.com\r\n\r\n" % QUERY.encode())
+        read_response(plain)
     assert env.proxy.latest(None)
+    assert "POST /list 캡처=예" in caplog.text and "GET /list 캡처=아니오" in caplog.text
     assert TOKEN not in caplog.text and "game_channel_id" not in caplog.text and HOST not in caplog.text

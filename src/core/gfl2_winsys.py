@@ -113,11 +113,19 @@ class RecoverReport:
 
 
 def _ours(port: int) -> dict[str, RegValue]:
-    # HTTPS만 이 프록시로 보낸다. 평문 HTTP는 프록시가 405로 거부하므로 다른 앱의 http 요청을 막지 않게 직접 연결로 둔다.
+    # 모든 프로토콜에 같은 프록시를 쓰는 전체 형식이다(Elmo와 같다). 실호스트 실증에서 게임(Unity)은
+    # `https=` 같은 프로토콜별 형식을 무시하고 직접 연결했다. 평문 HTTP는 프록시가 그대로 중계한다.
     return {
-        PROXY_SERVER: (f"https=127.0.0.1:{port}", REG_SZ),
+        PROXY_SERVER: (f"127.0.0.1:{port}", REG_SZ),
         PROXY_ENABLE: (1, REG_DWORD),
     }
+
+
+def _is_ours(name: str, value: RegValue, port: int) -> bool:
+    """value가 저널의 port로 우리가 쓴 값인지. 이전 버전이 쓴 프로토콜별 형식(`https=`)도 우리 값이다."""
+    if value == _ours(port)[name]:
+        return True
+    return name == PROXY_SERVER and value == (f"https=127.0.0.1:{port}", REG_SZ)
 
 
 def _encode(value: RegValue) -> list[Any] | None:
@@ -189,12 +197,11 @@ class ProxySession:
         port = int(data["port"])
         original = {name: _decode(data["original"].get(name)) for name in _PROXY_NAMES}
         interrupted = bool(data.get("transition"))
-        ours = _ours(port)
         current = {name: self._backend.reg_get(name) for name in _PROXY_NAMES}
         # 각 값이 우리가 쓴 값이거나 아직 원래 값이면 우리 변경만 남아 있다. enable이 중간에
         # 끊긴 경우(일부만 쓰임)도 이 조건으로 함께 처리한다. 그 밖의 값이 하나라도 있으면
         # 다른 프로그램이 바꾼 것이므로 아무것도 되돌리지 않는다.
-        foreign = any(current[n] != ours[n] and current[n] != original[n] for n in _PROXY_NAMES)
+        foreign = any(not _is_ours(n, current[n], port) and current[n] != original[n] for n in _PROXY_NAMES)
         if foreign:
             self._journal.unlink()
             logger.warning("GFL2 시스템 프록시가 다른 프로그램에 의해 바뀌어 복원하지 않음")
