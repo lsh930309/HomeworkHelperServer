@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -911,6 +912,85 @@ def test_validated_new_backup_precedes_rotation(monkeypatch, tmp_path):
     assert database.backup_database()
     assert _read_marker_database(backups / "app_data.backup.1.db") == "current"
     assert _read_marker_database(backups / "app_data.backup.2.db") == "old"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["backup_failed", "directory_denied", "rotate_to_3", "rotate_to_2", "publish"],
+)
+def test_startup_backup_failure_preserves_legacy_database_until_retry(monkeypatch, tmp_path, failure):
+    from sqlalchemy import create_engine
+    from src.data import database, models
+
+    current = tmp_path / "app_data.db"
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    for slot in range(1, 4):
+        _write_marker_database(backups / f"app_data.backup.{slot}.db", f"healthy-{slot}")
+    slots_before = {p.name: _sha256(p) for p in backups.iterdir()}
+    fault_path = tmp_path / "fault.json"
+    coordinator = DatabaseMaintenanceCoordinator(fault_state_path=fault_path)
+    engine = create_engine(f"sqlite:///{current}")
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "db_path", str(current))
+    monkeypatch.setattr(database, "base_dir", str(tmp_path))
+    try:
+        settings = models.GlobalSettings.__table__
+        with engine.begin() as connection:
+            settings.create(connection)
+            connection.execute(settings.insert().values(id=1, remote_server_mode_enabled=True))
+            connection.exec_driver_sql("ALTER TABLE global_settings DROP COLUMN gacha_history_targets")
+        original = _sha256(current)
+        create_all = Mock(wraps=database.Base.metadata.create_all)
+        migrate = Mock(wraps=database.auto_migrate_database)
+        auxiliary = Mock()
+        with monkeypatch.context() as failed:
+            failed.setattr(database.Base.metadata, "create_all", create_all)
+            failed.setattr(database, "auto_migrate_database", migrate)
+            if failure == "backup_failed":
+                failed.setattr(database, "backup_database", lambda: False)
+            elif failure == "directory_denied":
+                failed.setattr(database.os, "makedirs", Mock(side_effect=PermissionError("backups")))
+            else:
+                slot = {"rotate_to_3": 3, "rotate_to_2": 2, "publish": 1}[failure]
+                destination = backups / f"app_data.backup.{slot}.db"
+                replace = database.os.replace
+
+                def fail_once(source, target):
+                    if Path(target) == destination:
+                        # 복구용 역방향 이동은 다시 허용한다.
+                        failed.setattr(database.os, "replace", replace)
+                        raise PermissionError(target)
+                    return replace(source, target)
+
+                failed.setattr(database.os, "replace", fail_once)
+            assert not database.prepare_database_startup(coordinator, auxiliary)
+        create_all.assert_not_called()
+        migrate.assert_not_called()
+        auxiliary.assert_not_called()
+        assert _sha256(current) == original
+        assert {p.name: _sha256(p) for p in backups.iterdir()} == slots_before
+        assert coordinator.snapshot().mode == "normal"
+        assert not fault_path.exists()
+
+        engine.dispose()
+        restarted = DatabaseMaintenanceCoordinator(fault_state_path=fault_path)
+        assert database.prepare_database_startup(restarted, auxiliary)
+        auxiliary.assert_called_once_with()
+        assert _sha256(backups / "app_data.backup.2.db") == slots_before["app_data.backup.1.db"]
+        assert _sha256(backups / "app_data.backup.3.db") == slots_before["app_data.backup.2.db"]
+        with closing(sqlite3.connect(backups / "app_data.backup.1.db")) as saved:
+            assert saved.execute(
+                "SELECT remote_server_mode_enabled FROM global_settings"
+            ).fetchall() == [(1,)]
+            columns = {row[1] for row in saved.execute("PRAGMA table_info(global_settings)")}
+            assert "gacha_history_targets" not in columns
+        with closing(sqlite3.connect(current)) as live:
+            assert live.execute(
+                "SELECT remote_server_mode_enabled, gacha_history_targets FROM global_settings"
+            ).fetchall() == [(1, "{}")]
+    finally:
+        engine.dispose()
 
 
 def test_fresh_and_existing_valid_database_startup_use_real_migrations(monkeypatch, tmp_path):

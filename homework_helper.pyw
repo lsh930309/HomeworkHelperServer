@@ -532,42 +532,6 @@ def _is_loopback_api_host(host: str | None) -> bool:
     return normalized in {"127.0.0.1", "localhost", "::1"}
 
 
-def _desired_child_api_bind_host() -> tuple[str | None, str]:
-    """Return the bind host that the GUI parent should pass to the API child."""
-    try:
-        from src.api.beholder_routes import database_coordinator
-
-        if database_coordinator.snapshot().mode == "faulted":
-            print("DB fault 상태에서는 GUI 부모가 DB 설정을 읽지 않고 localhost 바인딩을 강제합니다.")
-            return "127.0.0.1", "database_faulted"
-    except Exception as exc:
-        print(f"DB fault 상태 확인 실패: {exc}")
-    explicit_host = os.environ.get("HH_API_HOST")
-    remote_server_mode_enabled = False
-    try:
-        from src.data import crud
-        from src.data.database import SessionLocal
-
-        db = SessionLocal()
-        try:
-            settings = crud.get_settings(db)
-            remote_server_mode_enabled = bool(getattr(settings, "remote_server_mode_enabled", False))
-        finally:
-            db.close()
-    except Exception as exc:
-        print(f"리모트 서버 모드 설정 확인 실패: {exc}")
-
-    if remote_server_mode_enabled and (not explicit_host or _is_loopback_api_host(explicit_host)):
-        if explicit_host:
-            print(f"리모트 서버 모드가 loopback HH_API_HOST={explicit_host} 설정을 0.0.0.0으로 대체합니다.")
-        return "0.0.0.0", "remote_server_mode_enabled"
-
-    if explicit_host:
-        return explicit_host, "HH_API_HOST"
-
-    return None, "default_loopback"
-
-
 def start_api_server() -> bool:
     """FastAPI 서버를 독립 프로세스로 실행합니다 (multiprocessing.Process 방식)."""
     global api_server_process, api_server_shutdown_event
@@ -616,26 +580,13 @@ def start_api_server() -> bool:
         # daemon 프로세스의 암묵적 강제 종료에 의존하지 않는다.
         import multiprocessing
         api_server_shutdown_event = multiprocessing.Event()
-        child_bind_host, child_bind_source = _desired_child_api_bind_host()
-        env_had_api_host = "HH_API_HOST" in os.environ
-        previous_api_host = os.environ.get("HH_API_HOST")
-        if child_bind_host:
-            os.environ["HH_API_HOST"] = child_bind_host
-        print(f"API 서버 child 바인딩 요청: {child_bind_host or '127.0.0.1'} ({child_bind_source})")
-        try:
-            api_server_process = multiprocessing.Process(
-                target=run_server_main,
-                args=(api_server_shutdown_event,),
-                daemon=False,
-            )
-            api_server_process.start()
-            started_process_here = True
-        finally:
-            if child_bind_host:
-                if env_had_api_host:
-                    os.environ["HH_API_HOST"] = previous_api_host or ""
-                else:
-                    os.environ.pop("HH_API_HOST", None)
+        api_server_process = multiprocessing.Process(
+            target=run_server_main,
+            args=(api_server_shutdown_event,),
+            daemon=False,
+        )
+        api_server_process.start()
+        started_process_here = True
         print(f"API 서버가 독립 프로세스 PID {api_server_process.pid}로 시작되었습니다.")
 
         # 서버가 준비될 때까지 대기
@@ -783,7 +734,7 @@ def run_server_main(shutdown_event=None):
     from sqlalchemy.orm import Session
     from src.data import crud, models, schemas, beholder
     from src.utils.app_paths import CapturePathError
-    from src.data.database import SessionLocal, engine, auto_migrate_database, backup_database
+    from src.data.database import SessionLocal, engine, prepare_database_startup
     from src.data.database_coordination import (
         DatabaseAccessUnavailable,
         database_access_exception_handler,
@@ -798,52 +749,6 @@ def run_server_main(shutdown_event=None):
         remaining_deadline_seconds,
     )
 
-    from src.data.database import prepare_database_startup
-    prepare_database_startup(database_coordinator, ensure_process_table_schema)
-
-    def resolve_api_bind_host() -> str:
-        if database_coordinator.snapshot().mode == "faulted":
-            logger.warning("DB fault 상태에서는 명시적 HH_API_HOST를 무시하고 localhost로 제한합니다.")
-            return "127.0.0.1"
-        explicit_host = os.environ.get("HH_API_HOST")
-        if explicit_host:
-            logger.info(f"API 바인딩 설정 확인: HH_API_HOST={explicit_host}")
-            return explicit_host
-        db = SessionLocal()
-        try:
-            settings = crud.get_settings(db)
-            remote_server_mode_enabled = bool(getattr(settings, "remote_server_mode_enabled", False))
-            logger.info(f"API 바인딩 설정 확인: remote_server_mode_enabled={remote_server_mode_enabled}")
-            if remote_server_mode_enabled:
-                return "0.0.0.0"
-        except Exception as e:
-            logger.error(f"리모트 서버 모드 설정 확인 실패: {e}", exc_info=True)
-        finally:
-            db.close()
-        return "127.0.0.1"
-
-    # 주기적 WAL checkpoint 백그라운드 스레드
-    def periodic_checkpoint(interval=60):
-        """주기적으로 WAL checkpoint 수행"""
-        while not shutdown_event.wait(interval):
-            try:
-                lease = database_coordinator.try_acquire_request("periodic_wal_checkpoint")
-                if lease is None:
-                    logger.info("DB maintenance 중이므로 WAL checkpoint를 다음 주기로 연기합니다.")
-                    continue
-                with lease:
-                    with engine.connect() as conn:
-                        conn.execute(text("PRAGMA wal_checkpoint(PASSIVE)"))
-                        conn.commit()
-                    database_coordinator.record_checkpoint()
-                logger.info("WAL checkpoint 완료")
-            except Exception as e:
-                logger.error(f"Checkpoint 오류: {e}", exc_info=True)
-
-    checkpoint_thread = threading.Thread(target=periodic_checkpoint, args=(60,), daemon=True)
-    checkpoint_thread.start()
-    logger.info("주기적 WAL checkpoint 스레드 시작 (60초 간격)")
-
     # Graceful shutdown 핸들러
     shutdown_lock = threading.Lock()
     shutdown_state = {"started": False}
@@ -857,7 +762,7 @@ def run_server_main(shutdown_event=None):
 
         logger.info(f"서버 종료 절차 시작: {reason} (Signal: {signum})")
 
-        if database_coordinator.snapshot().mode != "faulted":
+        if database_ready and database_coordinator.snapshot().mode != "faulted":
             try:
                 logger.info("최종 WAL checkpoint 수행 중...")
                 with engine.connect() as conn:
@@ -891,6 +796,56 @@ def run_server_main(shutdown_event=None):
 
         logger.info("서버 종료 완료")
         logger.info("=" * 60)
+
+    database_ready = prepare_database_startup(database_coordinator, ensure_process_table_schema)
+    if not database_ready and database_coordinator.snapshot().mode != "faulted":
+        shutdown_api_resources("database_startup_failed")
+        raise SystemExit(1)
+
+    def resolve_api_bind_host() -> str:
+        if not database_ready or database_coordinator.snapshot().mode == "faulted":
+            logger.warning("DB 준비 실패 시에는 명시적 HH_API_HOST를 무시하고 localhost로 제한합니다.")
+            return "127.0.0.1"
+        explicit_host = os.environ.get("HH_API_HOST")
+        # GUI가 시작한 서버에서만 저장된 원격 모드가 명시적 루프백보다 우선한다.
+        if explicit_host and (parent_process_id is None or not _is_loopback_api_host(explicit_host)):
+            logger.info(f"API 바인딩 설정 확인: HH_API_HOST={explicit_host}")
+            return explicit_host
+        try:
+            with SessionLocal() as db:
+                remote_server_mode_enabled = (
+                    db.query(models.GlobalSettings.remote_server_mode_enabled).filter_by(id=1).scalar()
+                )
+            logger.info(f"API 바인딩 설정 확인: remote_server_mode_enabled={remote_server_mode_enabled}")
+            if remote_server_mode_enabled:
+                return "0.0.0.0"
+        except Exception as e:
+            logger.error(f"리모트 서버 모드 설정 확인 실패: {e}", exc_info=True)
+        return explicit_host or "127.0.0.1"
+
+    api_host = resolve_api_bind_host()
+
+    # 주기적 WAL checkpoint 백그라운드 스레드
+    def periodic_checkpoint(interval=60):
+        """주기적으로 WAL checkpoint 수행"""
+        while not shutdown_event.wait(interval):
+            try:
+                lease = database_coordinator.try_acquire_request("periodic_wal_checkpoint")
+                if lease is None:
+                    logger.info("DB maintenance 중이므로 WAL checkpoint를 다음 주기로 연기합니다.")
+                    continue
+                with lease:
+                    with engine.connect() as conn:
+                        conn.execute(text("PRAGMA wal_checkpoint(PASSIVE)"))
+                        conn.commit()
+                    database_coordinator.record_checkpoint()
+                logger.info("WAL checkpoint 완료")
+            except Exception as e:
+                logger.error(f"Checkpoint 오류: {e}", exc_info=True)
+
+    checkpoint_thread = threading.Thread(target=periodic_checkpoint, args=(60,), daemon=True)
+    checkpoint_thread.start()
+    logger.info("주기적 WAL checkpoint 스레드 시작 (60초 간격)")
 
     def shutdown_handler(signum, frame):
         """종료 신호를 uvicorn의 graceful shutdown 요청으로 변환한다."""
@@ -946,7 +901,6 @@ def run_server_main(shutdown_event=None):
 
     start_parent_watchdog(parent_process_id)
 
-    api_host = resolve_api_bind_host()
     api_port = resolve_api_port()
     try:
         if os.path.exists(metadata_file):
@@ -2494,6 +2448,7 @@ def ensure_process_table_schema():
             conn.commit()
     except Exception as e:
         print(f"테이블 스키마 확인/수정 중 오류: {e}")
+        raise
 
 
 def _prepare_gui_database(instance_manager: SingleInstanceApplication) -> bool:

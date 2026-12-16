@@ -420,7 +420,7 @@ def validate_database_integrity(path: str) -> None:
 
 
 def prepare_database_startup(coordinator, prepare_schema=None) -> bool:
-    """Validate before any startup writer; preserve recovery endpoints on failure."""
+    """Only a faulted DB can start recovery after preparation fails."""
     import logging
     logger = logging.getLogger("DBServer")
     if coordinator.snapshot().mode == "faulted":
@@ -428,7 +428,9 @@ def prepare_database_startup(coordinator, prepare_schema=None) -> bool:
     try:
         if os.path.exists(db_path):
             validate_database_integrity(db_path)
-            backup_database()
+            if not backup_database():
+                logger.error("기존 DB를 백업하지 못해 스키마 변경과 서버 시작을 중단합니다.")
+                return False
         Base.metadata.create_all(bind=engine)
         auto_migrate_database(strict=True)
         if prepare_schema is not None:
@@ -453,7 +455,9 @@ def backup_database(max_backups: int = 3) -> bool:
     백업 위치: %APPDATA%/HomeworkHelper/backups/
     파일명: app_data.backup.1.db (최신) ~ app_data.backup.{max_backups}.db (가장 오래된)
     """
+    import logging
     import sqlite3 as _sqlite3
+    import uuid
 
     if max_backups < 1:
         print(f"[Backup] max_backups 값이 유효하지 않습니다: {max_backups}")
@@ -464,14 +468,14 @@ def backup_database(max_backups: int = 3) -> bool:
         return False
 
     backup_dir = os.path.join(base_dir, "backups")
-    os.makedirs(backup_dir, exist_ok=True)
-
     try:
         import contextlib
+        os.makedirs(backup_dir, exist_ok=True)
         # 현재 DB → backup.1.db (SQLite Online Backup API, 원자적 교체)
         backup_path = os.path.join(backup_dir, "app_data.backup.1.db")
         temp_path = backup_path + ".tmp"
-        replaced = False
+        moved = []
+        oldest = None
         try:
             validate_database_integrity(db_path)
             from pathlib import Path
@@ -479,21 +483,33 @@ def backup_database(max_backups: int = 3) -> bool:
                 with contextlib.closing(_sqlite3.connect(temp_path)) as dst_conn:
                     src_conn.backup(dst_conn)
             validate_database_integrity(temp_path)
-            # Only a complete healthy replacement may displace an old backup.
+            # 새 1번 백업을 설치할 때까지 가장 오래된 백업도 보존한다.
             for i in range(max_backups, 0, -1):
                 current = os.path.join(backup_dir, f"app_data.backup.{i}.db")
+                if not os.path.exists(current):
+                    continue
                 if i == max_backups:
-                    if os.path.exists(current):
-                        os.remove(current)
-                elif os.path.exists(current):
-                    os.replace(current, os.path.join(backup_dir, f"app_data.backup.{i + 1}.db"))
+                    oldest = f"{current}.{uuid.uuid4().hex}.tmp"
+                    destination = oldest
+                else:
+                    destination = os.path.join(backup_dir, f"app_data.backup.{i + 1}.db")
+                os.replace(current, destination)
+                moved.append((current, destination))
             os.replace(temp_path, backup_path)
-            replaced = True
+        except Exception:
+            for original, destination in reversed(moved):
+                os.replace(destination, original)
+            raise
         finally:
-            if not replaced and os.path.exists(temp_path):
+            if os.path.exists(temp_path):
                 os.remove(temp_path)
-    except Exception as e:
-        print(f"[Backup] DB 백업 실패 (무시됨): {e}")
+        if oldest:
+            try:
+                os.remove(oldest)
+            except OSError:
+                logging.getLogger("DBServer").warning("이전 백업 임시 파일 정리 실패: %s", oldest, exc_info=True)
+    except Exception:
+        logging.getLogger("DBServer").exception("DB 백업 실패")
         return False
     else:
         print(f"[Backup] DB 백업 완료: {backup_path}")

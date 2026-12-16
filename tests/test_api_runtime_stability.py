@@ -1,7 +1,19 @@
 import ast
+from contextlib import closing
+import logging
+import multiprocessing
+import os
 from pathlib import Path
+import sqlite3
+import sys
+import threading
+from types import SimpleNamespace
 
+import pytest
 import requests
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from src.api.client import ApiClient
 from src.api.runtime_config import (
@@ -51,6 +63,165 @@ def test_startup_defers_api_server_start_until_primary_instance():
     assert "main_app_start_callback=start_primary_application" in main_tail
     assert main_tail.index("def start_primary_application") < main_tail.index("run_with_single_instance_check")
     assert main_tail.index("if not start_api_server():") < main_tail.index("start_main_application(instance_manager)")
+
+
+@pytest.fixture
+def launcher(resource_test_isolation, monkeypatch, tmp_path):
+    """임시 DB에서 부모의 자식 생성과 서버의 주소 결정까지만 실행한다."""
+    from src.api import beholder_routes
+    from src.data import database
+    from src.data.database_coordination import create_database_coordinator
+
+    path = tmp_path / "app_data.db"
+    engine = create_engine(f"sqlite:///{path}", poolclass=NullPool)
+    event.listen(engine, "connect", database.set_sqlite_pragma)
+    coordinator = create_database_coordinator(tmp_path)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(database, "db_path", str(path))
+    monkeypatch.setattr(database, "base_dir", str(tmp_path))
+    monkeypatch.setattr(beholder_routes, "database_coordinator", coordinator)
+    monkeypatch.delenv("HH_API_HOST", raising=False)
+
+    source = Path("homework_helper.pyw").read_text(encoding="utf-8")
+    functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
+    # GUI·소켓·프로세스 감시 없이 실제 초기화와 바인딩 호출 순서를 유지한다.
+    body = functions["run_server_main"].body
+    first = next(i for i, n in enumerate(body) if isinstance(n, ast.ImportFrom) and n.module == "src.data")
+    last = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign) and
+                any(isinstance(t, ast.Name) and t.id == "api_host" for t in n.targets))
+    startup = compile(ast.Module(body[first:last + 1], type_ignores=[]), "homework_helper.pyw", "exec")
+    names = {"start_api_server", "ensure_process_table_schema", "_is_loopback_api_host"}
+    nodes = [node for name, node in functions.items() if name in names]
+    ns = dict(os=os, sys=sys, logger=logging.getLogger("DBServer"), run_server_main=object(),
+              threading=threading, text=text, server_mutex=None,
+              pid_file=tmp_path / "db_server.pid", metadata_file=tmp_path / "db_server_meta.json",
+              is_server_running=lambda: False, _read_server_metadata_file=lambda: None,
+              wait_for_server_ready=lambda: True)
+    exec(compile(ast.Module(nodes, type_ignores=[]), "homework_helper.pyw", "exec"), ns)
+
+    def bind(parent_pid=123):
+        child = dict(ns, parent_process_id=parent_pid)
+        exec(startup, child)
+        return child["api_host"]
+
+    try:
+        yield SimpleNamespace(start=ns["start_api_server"], bind=bind, coordinator=coordinator, path=path)
+    finally:
+        engine.dispose()
+
+
+def test_gui_upgrade_preserves_settings_and_history_before_first_bind(launcher, monkeypatch, tmp_path):
+    from src.data import database, models
+
+    database.Base.metadata.create_all(database.engine)
+    with database.SessionLocal.begin() as db:
+        db.add(models.GlobalSettings(id=1, theme="dark", remote_server_mode_enabled=True))
+        db.add(models.GachaHistory(game="zzz", server="asia", uid="001", source_key="42",
+                                   position=1, record={"item_id": "007"}))
+    with database.engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE global_settings DROP COLUMN gacha_history_targets")
+    monkeypatch.setenv("HH_API_HOST", "127.0.0.1")
+    starts, connections = [], []
+    monkeypatch.setattr(multiprocessing, "Event", object)
+    monkeypatch.setattr(multiprocessing, "Process", lambda **kw: SimpleNamespace(
+        pid=321, start=lambda: starts.append(os.environ.get("HH_API_HOST"))))
+    event.listen(database.engine, "connect", lambda *_: connections.append(True))
+    assert launcher.start()
+    assert starts == ["127.0.0.1"]
+    assert not connections
+    calls = []
+    prepare = database.prepare_database_startup
+
+    def observe_startup(*args):
+        result = prepare(*args)
+        if result:
+            calls.append("ready")
+        return result
+
+    @event.listens_for(database.engine, "before_cursor_execute")
+    def observe_settings(conn, cursor, statement, *args):
+        if "FROM global_settings" in statement:
+            calls.append("read")
+            assert "remote_server_mode_enabled" in statement and "gacha_history_targets" not in statement
+
+    monkeypatch.setattr(database, "prepare_database_startup", observe_startup)
+    assert launcher.bind() == "0.0.0.0"
+    assert calls == ["ready", "read"]
+    backup = tmp_path / "backups" / "app_data.backup.1.db"
+    with closing(sqlite3.connect(f"{backup.as_uri()}?mode=ro", uri=True)) as db:
+        assert "gacha_history_targets" not in {r[1] for r in db.execute("PRAGMA table_info(global_settings)")}
+        assert db.execute("SELECT theme, remote_server_mode_enabled FROM global_settings").fetchall() == [("dark", 1)]
+        assert db.execute("SELECT source_key FROM gacha_history").fetchall() == [("42",)]
+    assert launcher.bind() == "0.0.0.0"
+    assert calls == ["ready", "read", "ready", "read"]
+    event.remove(database.engine, "before_cursor_execute", observe_settings)
+    assert os.environ["HH_API_HOST"] == "127.0.0.1"
+    with database.SessionLocal() as db:
+        settings = db.query(models.GlobalSettings).one()
+        assert (settings.theme, settings.remote_server_mode_enabled, settings.gacha_history_targets) == ("dark", True, {})
+        assert db.query(models.GachaHistory).one().record == {"item_id": "007"}
+
+
+@pytest.mark.parametrize("parent, explicit, remote, expected", [
+    (123, None, None, "127.0.0.1"),
+    (123, "::1", False, "::1"),
+    (123, "localhost", True, "0.0.0.0"),
+    (123, "192.0.2.1", True, "192.0.2.1"),
+    (None, "127.0.0.1", True, "127.0.0.1"),
+    (None, "192.0.2.1", False, "192.0.2.1"),
+    (None, None, True, "0.0.0.0"),
+])
+def test_bind_precedence_without_creating_settings(launcher, monkeypatch, parent, explicit, remote, expected):
+    from src.data import database, models
+
+    if remote is not None:
+        database.Base.metadata.create_all(database.engine)
+        with database.SessionLocal.begin() as db:
+            db.add(models.GlobalSettings(id=1, remote_server_mode_enabled=remote))
+    if explicit:
+        monkeypatch.setenv("HH_API_HOST", explicit)
+    assert launcher.bind(parent) == expected
+    assert launcher.coordinator.snapshot().mode == "normal"
+    with database.SessionLocal() as db:
+        assert db.query(models.GlobalSettings).count() == int(remote is not None)
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "schema"])
+def test_failed_startup_disables_remote_bind_and_settings_reads(launcher, monkeypatch, failure):
+    from src.data import database
+
+    if failure == "corrupt":
+        launcher.path.write_bytes(b"broken database header")
+    else:
+        @event.listens_for(database.engine, "before_cursor_execute")
+        def fail_auxiliary_schema(conn, cursor, statement, *args):
+            if "ADD COLUMN sidebar_auto_hide_sec " in statement:
+                raise sqlite3.OperationalError("schema write failed")
+
+    monkeypatch.setattr(database, "SessionLocal", lambda: pytest.fail("준비 실패 후 설정 조회"))
+    monkeypatch.setenv("HH_API_HOST", "0.0.0.0")
+    assert launcher.bind() == "127.0.0.1"
+    assert launcher.coordinator.snapshot().mode == "faulted"
+    monkeypatch.delenv("HH_API_HOST")
+    assert launcher.bind() == "127.0.0.1"
+
+
+def test_backup_failure_stops_server_before_binding_without_faulting_healthy_db(launcher, monkeypatch, tmp_path):
+    from src.data import database
+
+    database.Base.metadata.create_all(database.engine)
+    lifecycle_files = (tmp_path / "db_server.pid", tmp_path / "db_server_meta.json")
+    for path in lifecycle_files:
+        path.touch()
+    monkeypatch.setattr(database, "backup_database", lambda: False)
+    monkeypatch.setattr(database.engine, "connect", lambda: pytest.fail("백업 실패 후 DB 접근"))
+    monkeypatch.setenv("HH_API_HOST", "0.0.0.0")
+    with pytest.raises(SystemExit) as stopped:
+        launcher.bind()
+    assert stopped.value.code == 1
+    assert launcher.coordinator.snapshot().mode == "normal"
+    assert not any(path.exists() for path in lifecycle_files)
 
 
 def test_gui_health_endpoint_contract_is_present():
