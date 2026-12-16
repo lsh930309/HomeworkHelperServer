@@ -10,7 +10,10 @@ import logging
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.core.gfl2_runtime import Gfl2Runtime
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +175,7 @@ class MainWindow(QMainWindow):
     _QWIDGETSIZE_MAX = 16_777_215
 
     def __init__(self, data_manager: ApiClient, instance_manager: Optional[SingleInstanceApplication] = None,
-                 *, read_gfl2_history: Gfl2HistoryReader | None = None):
+                 *, read_gfl2_history: Gfl2HistoryReader | None = None, gfl2_runtime: "Gfl2Runtime | None" = None):
         super().__init__()
         MainWindow.INSTANCE = self
         self._pending_bottom_right_placement = False
@@ -204,6 +207,12 @@ class MainWindow(QMainWindow):
         self._lifecycle_shutdown_event = threading.Event()
         # 게임별 수집 일정. 한 게임의 일정 교체가 다른 게임의 진행 중 작업을 폐기하지 않게 나눈다.
         self._gacha_schedules: dict[str, tuple] = {}
+        # 소녀전선2 캡처·시스템 프록시 수명주기를 소유한 런타임. 주입되면 그 reader를 저장 파이프라인에 공급하고
+        # 시작 시 이전 실행의 시스템 프록시 설정을 복원한다. 테스트는 주입하지 않으므로 None을 유지한다.
+        self._gfl2_runtime = gfl2_runtime
+        if gfl2_runtime is not None and read_gfl2_history is None:
+            read_gfl2_history = gfl2_runtime.reader
+            gfl2_runtime.start()
         self._read_gfl2_history = read_gfl2_history
         # 명조 로그의 실행별 읽은 위치. 메인 창이 하나만 소유한다.
         self._wuwa_log_tail = WuwaLogTail()
@@ -919,6 +928,13 @@ class MainWindow(QMainWindow):
             target = manager.global_settings.gacha_history_targets.get(game) or {}
             registered = registered_paths(preset)
             server, uid = target.get("server"), target.get("uid")
+            if game == "gfl2":
+                runtime = getattr(self, "_gfl2_runtime", None)
+                if runtime is not None:
+                    # 수집 동의가 있고 등록된 소전2 프로세스가 실제로 실행 중일 때만 캡처 프록시를 켠다.
+                    running = bool(server) and bool(uid) and bool(
+                        registered.keys() & self.process_monitor.active_monitored_processes.keys())
+                    runtime.sync(running=running)
             if not registered or not server or not uid or (game == "gfl2" and reader is None):
                 schedules.pop(game, None)
                 continue
@@ -2400,6 +2416,13 @@ class MainWindow(QMainWindow):
         heartbeat_prepared = self._timer_registry.is_enabled("heartbeat") and not self._beholder_restore_runtime_suspended
         self._timer_registry.shutdown()
         self._lifecycle_shutdown_event.set()
+        # 소녀전선2 캡처 프록시를 끄고 변경한 시스템 프록시 설정을 원래대로 되돌린다.
+        gfl2_runtime = getattr(self, "_gfl2_runtime", None)
+        if gfl2_runtime is not None:
+            try:
+                gfl2_runtime.shutdown()
+            except Exception:
+                logger.debug("소녀전선2 런타임 종료 중 예외", exc_info=True)
         self._stop_media_center(remaining_ms())
         app_instance = QApplication.instance()
         if app_instance is not None and sys.platform == "win32":

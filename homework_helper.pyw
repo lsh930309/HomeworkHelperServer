@@ -2515,8 +2515,13 @@ def start_main_application(instance_manager: SingleInstanceApplication):
         sys.exit(0)
     api_client_instance = ApiClient()
 
+    # 소녀전선2 발주 기록 자동 수집 런타임. 캡처 프록시·시스템 프록시 수명주기를 소유하며 reader를
+    # MainWindow에 주입한다. 비 Windows에서는 생성 시 조용히 비활성화된다.
+    from src.core.gfl2_runtime import Gfl2Runtime
+    gfl2_runtime = Gfl2Runtime()
+
     # 메인 윈도우 생성 (인스턴스 매니저 전달)
-    main_window = MainWindow(api_client_instance, instance_manager=instance_manager)
+    main_window = MainWindow(api_client_instance, instance_manager=instance_manager, gfl2_runtime=gfl2_runtime)
 
     # === Graceful Shutdown: signal 및 atexit 핸들러 등록 ===
     def gui_signal_handler(signum, frame):
