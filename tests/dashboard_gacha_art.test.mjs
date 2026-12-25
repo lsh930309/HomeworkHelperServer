@@ -846,22 +846,31 @@ test('소녀전선2는 인형·무기의 그림이 없어도 이름과 5성 스�
   assert.deepEqual(source, snapshot);
 });
 
-test('소녀전선2 선택 발주는 호스트 판정대로 왕관·픽뚫·미확인을 가르고 일반 발주에는 반천 평가를 붙이지 않는다', () => {
-  const display = (banner_type, kind, featured) => render([{
-    ...account('gfl2', [pull('1066', { banner_type, banner_id: '61', rank: '5', featured })]),
+test('소녀전선2 선택 발주는 회차의 첫 5성을 확천으로, 그 뒤는 호스트 판정대로 왕관·픽뚫·미확인을 가르고 일반 발주에는 반천 평가를 붙이지 않는다', () => {
+  // 판정을 최신순으로 넘긴다. 마지막 값이 회차의 첫 5성이다.
+  const display = (banner_type, kind, ...results) => render([{
+    ...account('gfl2', results.map((featured, i) => pull('1066', {
+      banner_type, banner_id: '61', rank: '5', featured, time: new Date(Date.now() - i * 60_000).toISOString(),
+    }))),
     catalog: { 1066: { name: '선택 대상', kind, rank: '5', hero: false, icon: false } },
   }]);
   for (const [banner_type, kind, odds] of [['6', 'character', '50'], ['7', 'weapon', '75']]) {
-    const won = display(banner_type, kind, true);
+    // 회차의 첫 5성은 확정이라 왕관이 없고 반천 성공률과 성공 횟수에 들어가지 않는다.
+    const first = display(banner_type, kind, true);
+    assert.match(textIn(cardsIn(first)[0]), new RegExp('확천.*반천장 · ' + odds + '/' + (100 - odds)));
+    assert.doesNotMatch(cardsIn(first)[0], /character-win|aria-label="반천장 성공"|픽뚫/);
+    assert.match(textIn(statsIn(first)), /반천 성공률 — .*성공 0 \/ 0회/);
+    // 두 번째 5성부터 반천으로 센다.
+    const won = display(banner_type, kind, true, true);
     assert.match(cardsIn(won)[0], /aria-label="반천장 성공"/);
     assert.equal(cardsIn(won)[0].includes('character-win'), kind === 'character');
     assert.match(textIn(cardsIn(won)[0]), new RegExp('반천장 · ' + odds + '/' + (100 - odds)));
     assert.match(textIn(statsIn(won)), new RegExp('반천 성공률 100\\.0%.*성공 1 / 1회 기대 ' + odds + '\\.0%'));
-    const lost = display(banner_type, kind, false);
+    const lost = display(banner_type, kind, false, true);
     assert.match(textIn(cardsIn(lost)[0]), /픽뚫.*확천 · 픽업 확정/);
     assert.doesNotMatch(cardsIn(lost)[0], /character-win|aria-label="반천장 성공"/);
     assert.match(textIn(statsIn(lost)), /반천 성공률 0\.0%.*성공 0 \/ 1회/);
-    const unknown = display(banner_type, kind);
+    const unknown = display(banner_type, kind, undefined);
     assert.match(textIn(cardsIn(unknown)[0]), /픽업 보장 미확인/);
     assert.doesNotMatch(cardsIn(unknown)[0], /character-win|aria-label="반천장 성공"|픽뚫/);
     assert.match(textIn(statsIn(unknown)), /반천 성공률 — .*성공 0 \/ 0회/);

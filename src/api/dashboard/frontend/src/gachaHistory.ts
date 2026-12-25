@@ -150,7 +150,7 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
     'game:2': ['beginner', '초보자 워프', 50],
   },
 };
-// 회차(banner_id)마다 따로 쌓이는 유형. 소녀전선2 선택형 배너다.
+// 회차(banner_id)마다 따로 쌓이고 회차의 첫 최고 등급이 픽업 확정인 유형. 소녀전선2 선택형 배너다.
 const roundTypes: Record<GachaAccount['game'], string[]> = { wuwa: [], zzz: [], hsr: [], gfl2: ['6', '7'] };
 // 첫 최고 등급 보장을 소진해도 이 횟수까지 이용하는 초보자 배너.
 const beginnerTotal: Partial<Record<GachaAccount['game'], number>> = { hsr: 50, gfl2: 50 };
@@ -223,14 +223,14 @@ function featured(game: GachaAccount['game'], row: Pull): boolean | null {
   return evidence;
 }
 
-function resultFor(row: Pull, target: boolean | null, prior: boolean | null | undefined,
+// prior는 직전 최고 등급의 픽업 여부다. 사슬의 첫 획득은 저장 시작점의 상태를 받는다.
+function resultFor(row: Pull, target: boolean | null, prior: boolean | null,
                    pickup: BannerType[3], knownInterval: boolean): Pity['result'] {
   if (row.group === 'other') return 'unknown';
   if (!pickup || pickup === 100) return null;
   if (!knownInterval || target === null) return 'unknown';
   if (!target) return 'loss';
-  // 유형별 저장 시작점은 반천으로 가정한다. 개별 회차 변경으로 보장을 재설정하지 않는다.
-  return prior === null ? 'unknown' : prior === false ? 'guaranteed' : 'win';
+  return prior === null ? 'unknown' : prior ? 'win' : 'guaranteed';
 }
 
 // 배너와 무관하게 품목 번호로 구분한다. 같은 상시 배너에도 캐릭터와 무기가 섞인다.
@@ -288,7 +288,7 @@ type StackRules = Partial<Record<number, { soft: number | null; mean: number }>>
 const stackRules: Record<GachaAccount['game'], StackRules> = {
   wuwa: { 50: firstFifty(0.008), 80: { soft: 66, mean: 1 / 0.018 } },
   zzz: { 50: hoyo50, 80: { soft: 65, mean: 1 / 0.02 }, 90: hoyo90 },
-  // 한국판 군비 강화는 50회, 지정·일반 발주는 58회 연속 미획득한 다음 회부터 확률이 오른다.
+  // 한국판 군비 강화·선택 무기는 50회, 지정·일반 발주·선택 인형은 58회 연속 미획득한 다음 회부터 확률이 오른다.
   gfl2: { 70: { soft: 51, mean: 1 / 0.0218 }, 80: { soft: 59, mean: 1 / 0.0189 } },
   hsr: { 50: hoyo50, 80: { soft: 66, mean: 1 / 0.0187 }, 90: hoyo90 },
 };
@@ -320,9 +320,9 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
       intervals++;
       total += segment.length;
       const limit = stackLimit(game, row.group, typeOf(game, row.pool)?.[2] ?? null, !previous);
-      // 초보자 추가 획득과 종합 확률이 확인되지 않은 소녀전선2 선택형도 실제 평균에는 포함한다.
+      // 초보자 추가 획득과 소녀전선2 초보자 발주처럼 기댓값 규칙이 없는 구간도 실제 평균에는 포함한다.
       const rule = limit && stackRules[game][limit];
-      if (rule && (game !== 'gfl2' || ['1', '3', '4'].includes(row.banner_type))) {
+      if (rule) {
         stackCount++;
         stackTotal += segment.length;
         stackExpected += rule.mean;
@@ -434,7 +434,10 @@ export function buildHistory(account: GachaAccount) {
     for (let i = 0; i < targets.length - 1; i++) {
       if (targets[i] === false && targets[i + 1] === false) targets[i] = null;
     }
-    const target = targets[0] ?? null;
+    // 사슬 끝에 저장 시작점의 상태를 둔다. 회차별 유형은 회차의 첫 최고 등급이 픽업 확정이라 픽뚫 직후와 같고,
+    // 그 밖의 유형은 반천으로 가정한다. 같은 유형의 회차가 바뀌어도 보장을 재설정하지 않는다.
+    targets.push(!roundTypes[game].includes(pulls[0].banner_type));
+    const target = targets[0];
     // 초행길 워프·소전2 초보자 발주는 5성 보장을 소진해도 총 횟수까지 이용할 수 있다.
     const departure = group === 'beginner' && beginnerTotal[game];
     const ended = departure ? pulls.length >= departure
@@ -452,7 +455,7 @@ export function buildHistory(account: GachaAccount) {
       : spent ? '추가 보장 없음'
       : pickup === 100 ? (group === 'bangboo' || group === 'standard' ? '선택 대상 확정' : '픽업 확정')
       : !pickup ? (game === 'zzz' && group === 'standard' && !latest ? '최초 50회 내 S급' : '')
-      : reason || (latest && target === null) ? (game === 'hsr' ? `기본 ${pickup}/${100 - pickup} · 보장 미상` : '픽업 보장 미확인')
+      : reason || target === null ? (game === 'hsr' ? `기본 ${pickup}/${100 - pickup} · 보장 미상` : '픽업 보장 미확인')
       : target === false ? '확천 · 픽업 확정' : `반천장 · ${pickup}/${100 - pickup}`;
     banners.push({
       key, group, label, total: pulls.length, latest,
