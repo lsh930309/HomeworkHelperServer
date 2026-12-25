@@ -758,7 +758,7 @@ def test_explicit_quit_returns_gui_loop_and_stops_owned_child(tmp_path, state, e
         node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'start_main_application')
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), 'homework_helper.pyw', 'exec'), namespace)
         try:
-            namespace['start_main_application'](manager)
+            namespace['start_main_application'](manager, None)
         except SystemExit as result:
             print('QUIT_RESULT ' + json.dumps({'loop_exit': result.code, 'api_stopped': not child.is_alive(),
                                               'shutdown_signalled': shutdown.is_set(), 'observed': observed}))
@@ -2204,6 +2204,7 @@ def test_restore_suspends_runtime_timers_and_monitor_cache():
     timer_registry.register("ui_refresh", ui_timer, interval_ms=1000)
     window = types.SimpleNamespace(
         _beholder_restore_runtime_suspended=False,
+        _gfl2_runtime=None,
         _lifecycle_shutdown_event=threading.Event(),
         _stop_media_center=lambda *_args: True,
         process_monitor=process_monitor,

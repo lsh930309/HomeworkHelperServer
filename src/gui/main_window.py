@@ -216,12 +216,12 @@ class MainWindow(QMainWindow):
         self._lifecycle_shutdown_event = threading.Event()
         # 게임별 수집 일정. 한 게임의 일정 교체가 다른 게임의 진행 중 작업을 폐기하지 않게 나눈다.
         self._gacha_schedules: dict[str, tuple] = {}
-        # 소녀전선2 캡처·시스템 프록시 수명주기를 소유한 런타임. 주입되면 그 reader를 저장 파이프라인에 공급하고
-        # 시작 시 이전 실행의 시스템 프록시 설정을 복원한다. 테스트는 주입하지 않으므로 None을 유지한다.
+        # 소녀전선2 캡처·시스템 프록시 수명주기를 소유한 런타임. 주입되면 그 reader를 저장 파이프라인에 공급한다.
+        # 이전 실행이 남긴 시스템 프록시는 진입점이 로컬 API를 부르기 전에 이미 되돌렸다.
+        # 테스트는 주입하지 않으므로 None을 유지한다.
         self._gfl2_runtime = gfl2_runtime
         if gfl2_runtime is not None and read_gfl2_history is None:
             read_gfl2_history = gfl2_runtime.reader
-            gfl2_runtime.start()
         self._read_gfl2_history = read_gfl2_history
         # 명조 로그의 실행별 읽은 위치. 메인 창이 하나만 소유한다.
         self._wuwa_log_tail = WuwaLogTail()
@@ -1037,6 +1037,9 @@ class MainWindow(QMainWindow):
         if not self._beholder_restore_runtime_suspended:
             self._beholder_restore_runtime_suspended = True
             self.process_monitor.active_monitored_processes.clear()
+            # 감시를 멈추는 동안에는 캡처 프록시를 켜 두지 않는다. 다시 켜는 것은 heartbeat 응답 경로뿐이다.
+            if self._gfl2_runtime is not None:
+                self._gfl2_runtime.sync(running=False)
             self._timer_registry.suspend("database_restore", ("startup_reconcile", "monitor", "scheduler", "heartbeat"))
             self._work_coordinator.invalidate_telemetry()
         self._lifecycle_shutdown_event.set()

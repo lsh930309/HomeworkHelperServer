@@ -7,6 +7,7 @@
    켜는 것은 수집 동의를 다시 확인한 heartbeat 응답 뒤에만 한다.
 2. 창 활성화가 돌고 있는 타이머의 남은 시간을 처음으로 되돌리지 않는다.
 3. 시스템 프록시가 잡혀 있어도 앱의 백그라운드 전송이 자기 로컬 API로 보내는 요청은 그 프록시를 거치지 않는다.
+4. DB 복원 준비로 등록 게임 감시를 멈추는 동안에는 캡처 프록시를 켜 둔 채로 두지 않는다.
 
 실제 레지스트리·시스템 프록시·인증서 저장소·게임·API 서버에는 닿지 않는다. 메인 창과 `Gfl2Runtime`은
 실제 코드를 쓰고, 캡처·프록시·백엔드는 `test_gfl2_runtime`의 가짜 객체, HTTP는 전송 한 곳에서 막는다.
@@ -43,7 +44,7 @@ CAPTURE_PORT = 51515  # test_gfl2_runtime.FakeCapture가 돌려주는 포트
 
 
 def forbidden(*_args, **_kwargs):
-    raise AssertionError("실제 네트워크·오디오·Windows 접근은 허용하지 않는다")
+    raise AssertionError("실제 네트워크·미디어·Windows 접근은 허용하지 않는다")
 
 
 def registration(process_id: str, executable: str, preset: str | None = None) -> ManagedProcess:
@@ -73,14 +74,17 @@ def open_host(app, monkeypatch, tmp_path, caplog):
     """기동이 끝난 실제 메인 창과 실제 수집 런타임을 가짜 캡처·프록시 위에 올린다."""
     opened = []
 
-    def open_(*extra_registrations):
+    def open_(*extra_registrations, with_runtime: bool = True):
         monkeypatch.setattr(requests.Session, "request", forbidden)
         module = _patch_main_window_deps(monkeypatch, tmp_path)
         monkeypatch.setattr(module, "MediaCenterRuntime", forbidden)
+        # 게임 시작을 감지하면 창이 기본 음량·음소거를 적용한다. 실제 오디오 대신 아무 일도 하지 않게 둔다.
         for name in ("get_app_volume", "is_muted", "set_app_volume", "set_mute"):
-            monkeypatch.setattr(module.audio_control, name, forbidden)
+            monkeypatch.setattr(module.audio_control, name, lambda *_args, **_kwargs: None)
         caplog.set_level(logging.INFO, logger=RUNTIME_LOGGER)
         runtime, capture, proxy, _backend = build_runtime(tmp_path / "runtime")
+        if not with_runtime:
+            runtime = None
         registrations = [registration("dolls", "gf2_exilium.exe"), registration("other", "other_game.exe"),
                          *extra_registrations]
         view = module.MainWindow(_FakeApiClient(registrations), gfl2_runtime=runtime)
@@ -356,19 +360,108 @@ def test_late_results_after_quit_do_not_restore_twice_or_reenable(host, monkeypa
     assert h.capture.started == 1 and h.proxy.enabled_ports == [CAPTURE_PORT]
 
 
-def test_late_results_while_restore_suspended_never_enable_or_restore_twice(host):
+# --- F. DB 복원 준비 중에는 캡처 프록시를 켜 두지 않는다 ---------------------------------------
+# 복원 준비는 실행 목록을 비우고 감시·heartbeat를 멈춘다. 그 뒤에는 앱이 소녀전선2 종료를 볼 수 없다.
+
+
+def runtime_warnings(host) -> list[logging.LogRecord]:
+    return [record for record in host.caplog.records
+            if record.name == RUNTIME_LOGGER and record.levelno >= logging.WARNING]
+
+
+def test_restore_preparation_turns_capture_off(host):
+    h = host
+    turn_on(h, DOLLS)
+
+    assert h.view.prepare_database_restore()
+
+    assert not h.proxy.active and not h.capture.running
+    assert restored(h) == (1, 1, 1)
+    assert runtime_warnings(h) == []
+
+
+@pytest.mark.parametrize("state", ["nothing_running", "no_consent", "gfl2_not_running"])
+def test_restore_preparation_while_capture_is_off_restores_nothing(host, state):
+    h = host
+    if state == "no_consent":
+        scan(h, DOLLS)
+        heartbeat_response(h, consent=False)
+    elif state == "gfl2_not_running":
+        scan(h, OTHER)
+        heartbeat_response(h)
+    assert not h.proxy.active and h.capture.started == 0
+
+    assert h.view.prepare_database_restore()
+
+    assert restored(h) == (0, 0, 0)
+    assert h.capture.started == 0 and h.proxy.enabled_ports == []
+    assert runtime_warnings(h) == []
+
+
+def test_late_results_after_restore_preparation_never_reenable(host):
     h = host
     turn_on(h, DOLLS)
     assert h.view.prepare_database_restore()
+    assert restored(h) == (1, 1, 1)
 
-    scan(h)                # 중단 뒤에 도착한 스캔: 등록 프로세스가 실행 중이 아니다.
-    heartbeat_response(h)  # 중단 뒤에 도착한 heartbeat 응답
+    scan(h)                # 준비 뒤에 도착한 스캔: 등록 프로세스가 실행 중이 아니다.
+    scan(h, DOLLS)         # 준비 뒤에 도착한 스캔: 소녀전선2가 아직 실행 중이다.
+    heartbeat_response(h)  # 준비 뒤에 도착한 heartbeat 응답
+    h.view._send_runtime_heartbeat()
+    heartbeat_response(h)
 
+    assert not h.proxy.active and not h.capture.running
     assert h.capture.started == 1 and h.proxy.enabled_ports == [CAPTURE_PORT]
-    disabled, stopped, logged = restored(h)
-    assert disabled <= 1 and stopped <= 1 and logged <= 1
-    # 프록시와 캡처는 함께 켜져 있거나 함께 꺼져 있다.
-    assert h.proxy.active == h.capture.running
+    assert restored(h) == (1, 1, 1)
+
+
+def test_repeated_restore_preparation_restores_once(host):
+    h = host
+    turn_on(h, DOLLS)
+    assert h.view.prepare_database_restore()
+    assert h.view.prepare_database_restore()
+    assert restored(h) == (1, 1, 1)
+
+
+def test_quit_after_restore_preparation_does_not_restore_again(host, monkeypatch):
+    h = host
+    turn_on(h, DOLLS)
+    assert h.view.prepare_database_restore()
+    monkeypatch.setattr(h.app, "exit", lambda *_args: None)  # 검사 프로세스의 Qt 앱은 살려 둔다.
+
+    h.view.initiate_quit_sequence()
+
+    assert restored(h) == (1, 1, 1)
+    assert not h.proxy.active and not h.capture.running
+
+
+def test_restore_preparation_without_runtime_is_unchanged(open_host):
+    h = open_host(with_runtime=False)
+    scan(h, DOLLS)
+    heartbeat_response(h)
+
+    assert h.view.prepare_database_restore()
+
+    assert h.view.process_monitor.active_monitored_processes == {}
+    assert not h.view.monitor_timer.isActive() and not h.view.runtime_heartbeat_timer.isActive()
+    assert restored(h) == (0, 0, 0)
+
+
+def test_proxy_restore_failure_does_not_block_restore_preparation(host):
+    h = host
+    turn_on(h, DOLLS)
+
+    def broken_restore():
+        raise OSError("격리된 레지스트리 쓰기 실패")
+
+    h.proxy.disable = broken_restore
+
+    assert h.view.prepare_database_restore()  # 프록시는 DB writer가 아니다. 준비 결과를 막지 않는다.
+
+    assert len(runtime_records(h, logging.WARNING, "복원")) == 1
+    assert not h.capture.running and h.capture.stopped == 1
+    assert h.view.process_monitor.active_monitored_processes == {}
+    assert not h.view.monitor_timer.isActive() and not h.view.runtime_heartbeat_timer.isActive()
 
 
 # --- B. 복원 실패 -----------------------------------------------------------------------------

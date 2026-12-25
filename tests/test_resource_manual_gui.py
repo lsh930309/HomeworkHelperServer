@@ -259,6 +259,7 @@ def test_restore_admission_requires_all_writer_owners_drained(failed_owner, monk
 
     window = SimpleNamespace(
         _beholder_restore_runtime_suspended=False,
+        _gfl2_runtime=None,
         process_monitor=SimpleNamespace(active_monitored_processes={"game": {"session_id": 1}}),
         _timer_registry=SimpleNamespace(suspend=lambda *args: calls.append(("timers", args))),
         _work_coordinator=Owner("work"),
@@ -364,6 +365,7 @@ def test_delayed_resource_lifecycle_and_checkin_finish_before_restore_is_admitte
     request.addfinalizer(cleanup_workers)
     window = SimpleNamespace(
         _beholder_restore_runtime_suspended=False,
+        _gfl2_runtime=None,
         process_monitor=monitor,
         _timer_registry=SimpleNamespace(suspend=lambda *args: None),
         _work_coordinator=work,

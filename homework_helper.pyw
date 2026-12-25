@@ -2479,7 +2479,7 @@ def _prepare_gui_database(instance_manager: SingleInstanceApplication) -> bool:
             return False
 
 
-def start_main_application(instance_manager: SingleInstanceApplication):
+def start_main_application(instance_manager: SingleInstanceApplication, gfl2_runtime):
     """메인 애플리케이션을 설정하고 실행합니다."""
     # DPI 스케일링 설정은 파일 상단에서 환경 변수로 처리됨 (앱 시작 전에 설정 필요)
     
@@ -2515,12 +2515,7 @@ def start_main_application(instance_manager: SingleInstanceApplication):
         sys.exit(0)
     api_client_instance = ApiClient()
 
-    # 소녀전선2 발주 기록 자동 수집 런타임. 캡처 프록시·시스템 프록시 수명주기를 소유하며 reader를
-    # MainWindow에 주입한다. 비 Windows에서는 생성 시 조용히 비활성화된다.
-    from src.core.gfl2_runtime import Gfl2Runtime
-    gfl2_runtime = Gfl2Runtime()
-
-    # 메인 윈도우 생성 (인스턴스 매니저 전달)
+    # 메인 윈도우 생성 (인스턴스 매니저와 소녀전선2 수집 런타임 전달)
     main_window = MainWindow(api_client_instance, instance_manager=instance_manager, gfl2_runtime=gfl2_runtime)
 
     # === Graceful Shutdown: signal 및 atexit 핸들러 등록 ===
@@ -2602,10 +2597,17 @@ if __name__ == "__main__":
 
     # 단일 인스턴스 실행 확인 로직을 통해 애플리케이션 시작
     def start_primary_application(instance_manager: SingleInstanceApplication):
-        # 보조 인스턴스는 기존 창만 활성화해야 하며 API 서버를 건드리면 안 됩니다.
+        # 보조 인스턴스는 기존 창만 활성화해야 하며 API 서버와 시스템 프록시를 건드리면 안 됩니다.
+        # 소녀전선2 발주 기록 자동 수집 런타임. 캡처 프록시·시스템 프록시 수명주기를 소유하며 reader를
+        # MainWindow에 주입한다. 비 Windows에서는 생성 시 조용히 비활성화된다.
+        # 이전 실행이 남긴 시스템 프록시는 로컬 API를 처음 부르기 전에 되돌린다. 남아 있으면 서버 확인
+        # 요청이 닫힌 프록시로 향해 앱이 시작하지 못하고 프록시도 복원되지 않는다.
+        from src.core.gfl2_runtime import Gfl2Runtime
+        gfl2_runtime = Gfl2Runtime()
+        gfl2_runtime.start()
         if not start_api_server():
             sys.exit(1)
-        start_main_application(instance_manager)
+        start_main_application(instance_manager, gfl2_runtime)
 
     run_with_single_instance_check(
         application_name="숙제 관리자",

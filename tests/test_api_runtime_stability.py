@@ -62,7 +62,7 @@ def test_startup_defers_api_server_start_until_primary_instance():
     assert "def start_primary_application(instance_manager: SingleInstanceApplication):" in main_tail
     assert "main_app_start_callback=start_primary_application" in main_tail
     assert main_tail.index("def start_primary_application") < main_tail.index("run_with_single_instance_check")
-    assert main_tail.index("if not start_api_server():") < main_tail.index("start_main_application(instance_manager)")
+    assert main_tail.index("if not start_api_server():") < main_tail.index("start_main_application(instance_manager, gfl2_runtime)")
 
 
 @pytest.fixture
