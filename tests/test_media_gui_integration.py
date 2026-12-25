@@ -139,8 +139,8 @@ def test_bgm_button_saves_only_its_selection_and_restores_failed_click(window, m
     saved_requests = []
     accept = True
 
-    def patch(url, **kwargs):
-        assert url == "http://testserver/settings"
+    def patch(session, method, url, **kwargs):
+        assert (method, url) == ("PATCH", "http://testserver/settings")
         payload = kwargs["json"]
         assert set(payload) == {"media_auto_bgm"}
         assert kwargs["headers"]["X-HH-Beholder-Actor"] == "media_bgm_toggle"
@@ -158,7 +158,7 @@ def test_bgm_button_saves_only_its_selection_and_restores_failed_click(window, m
         view.data_manager.global_settings = api.global_settings
         return True
 
-    monkeypatch.setattr(requests, "patch", patch)
+    monkeypatch.setattr(requests.Session, "request", patch)
     monkeypatch.setattr(view.data_manager, "save_global_settings", save)
     initial = MediaOptions(auto_bgm=False, background_mute=True, auto_focus=False)
     assert view.configure_media_center(initial)

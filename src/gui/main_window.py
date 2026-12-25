@@ -36,7 +36,7 @@ from src.gui.tray_manager import TrayManager
 from src.gui.gui_notification_handler import GuiNotificationHandler
 from src.core.instance_manager import run_with_single_instance_check, SingleInstanceApplication
 from src.utils.common import get_bundle_resource_path
-from src.api.runtime_config import dashboard_url, resolve_local_api_base_url
+from src.api.runtime_config import dashboard_url, local_api_request, resolve_local_api_base_url
 import requests
 
 # --- 기타 로컬 유틸리티/데이터 모듈 임포트 ---
@@ -1240,7 +1240,7 @@ class MainWindow(QMainWindow):
         return f"{self._api_base_url()}/remote/pair/start"
 
     def _request_remote_pairing_code(self) -> dict:
-        response = requests.post(self._remote_pairing_endpoint(), timeout=5)
+        response = local_api_request("POST", self._remote_pairing_endpoint(), timeout=5)
         response.raise_for_status()
         return response.json()
 

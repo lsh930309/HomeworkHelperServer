@@ -15,6 +15,17 @@ from src.api.beholder_routes import router as beholder_router
 from src.data import beholder, crud, models, schemas
 
 
+def _local_api(method, fake):
+    """로컬 API 통로가 부르는 `requests.Session.request` 자리에 거는 대역이다.
+
+    메서드를 확인하고 나머지 인자는 `requests.<동사>`를 대신하던 기존 대역에 그대로 넘긴다.
+    """
+    def request(_session, actual, *args, **kwargs):
+        assert actual == method
+        return fake(*args, **kwargs)
+    return request
+
+
 def _write_minimal_app_db(path):
     conn = sqlite3.connect(path)
     try:
@@ -1116,7 +1127,7 @@ def test_resolving_delete_process_incident_refreshes_client_process_cache(monkey
             }
 
     import src.api.client as client_mod
-    monkeypatch.setattr(client_mod.requests, "post", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("POST", lambda *args, **kwargs: _Response()))
 
     result = client.resolve_beholder_incident(incident_id=1, action="close_sessions_and_delete_process")
 
@@ -1148,7 +1159,7 @@ def test_restoring_backup_refreshes_all_client_caches(monkeypatch):
             return {"ok": True}
 
     import src.api.client as client_mod
-    monkeypatch.setattr(client_mod.requests, "post", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("POST", lambda *args, **kwargs: _Response()))
 
     result = client.restore_beholder_backup(slot=1)
 
@@ -1185,7 +1196,7 @@ def test_settings_safe_save_keeps_unused_override_token(monkeypatch):
         seen_headers.append(kwargs.get("headers") or {})
         return _Response()
 
-    monkeypatch.setattr(client_mod.requests, "patch", _patch)
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("PATCH", _patch))
 
     assert client.save_global_settings(GlobalSettings(theme="dark"), actor="global_settings_dialog") is True
 
@@ -1220,7 +1231,7 @@ def test_dialog_settings_save_sends_only_actor_owned_fields(monkeypatch):
         seen_payloads.append(kwargs.get("json") or {})
         return _Response()
 
-    monkeypatch.setattr(client_mod.requests, "patch", _patch)
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("PATCH", _patch))
 
     settings = GlobalSettings(sidebar_mode="always", theme="dark")
     assert client.save_global_settings(settings, actor="sidebar_settings_dialog") is True
@@ -1286,7 +1297,7 @@ def test_sidebar_dialog_saves_through_real_settings_route_and_reloads(monkeypatc
         response.url = "http://testserver/settings"
         return response
 
-    monkeypatch.setattr(requests, "patch", patch)
+    monkeypatch.setattr(requests.Session, "request", _local_api("PATCH", patch))
     dialog = SidebarSettingsDialog(client.global_settings)
     try:
         dialog._auto_hide_spin.setValue(1200)
@@ -1342,7 +1353,7 @@ def test_remote_settings_dialog_can_save_only_remote_server_mode(monkeypatch):
         seen_payloads.append(kwargs.get("json") or {})
         return _Response()
 
-    monkeypatch.setattr(client_mod.requests, "patch", _patch)
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("PATCH", _patch))
 
     settings = GlobalSettings(remote_server_mode_enabled=True, theme="dark")
     assert client.save_global_settings(settings, actor="remote_settings_dialog") is True
@@ -1405,7 +1416,7 @@ def test_runtime_heartbeat_keeps_unused_override_token(monkeypatch):
             return {"ok": True}
 
     import src.api.client as client_mod
-    monkeypatch.setattr(client_mod.requests, "post", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("POST", lambda *args, **kwargs: _Response()))
 
     assert client.send_runtime_heartbeat() == {"ok": True}
     assert client._pending_beholder_overrides[("runtime_start", "process_monitor")] == "token"
@@ -1439,7 +1450,7 @@ def test_runtime_state_client_only_writes_last_played_timestamp(monkeypatch):
         payloads.append(kwargs["json"])
         return _Response()
 
-    monkeypatch.setattr(client_mod.requests, "patch", _patch)
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("PATCH", _patch))
     process = ManagedProcess(
         id="game-a",
         name="Game A",
@@ -1484,7 +1495,7 @@ def test_stamina_refresh_client_uses_hoyolab_specific_patch(monkeypatch):
         calls.append((args, kwargs))
         return _Response()
 
-    monkeypatch.setattr(client_mod.requests, "patch", _patch)
+    monkeypatch.setattr(client_mod.requests.Session, "request", _local_api("PATCH", _patch))
 
     assert client.update_process_stamina("game-a", 92, 240, 1778497000.0) is True
 

@@ -650,14 +650,14 @@ def test_obs_dialog_saves_only_app_choices_and_preserves_retired_db_values(tmp_p
         status_code=200
         def raise_for_status(self): pass
         def json(self): return self.data
-    def patch(_url,*,json,headers,timeout):
-        assert not (retired & set(json))
+    def patch(_session,method,_url,*,json,headers,timeout):
+        assert method=="PATCH" and not (retired & set(json))
         with sessions() as db:
             saved=crud.patch_settings(db,json,actor="sidebar_settings_dialog")
             response=Response()
             response.data=schemas.GlobalSettingsSchema(**{c.name:getattr(saved,c.name) for c in models.GlobalSettings.__table__.columns}).model_dump()
             return response
-    monkeypatch.setattr(client_module.requests,"patch",patch)
+    monkeypatch.setattr(client_module.requests.Session,"request",patch)
     assert client.save_global_settings(updated,actor="sidebar_settings_dialog")
     with sessions() as db:
         saved=crud.get_settings(db)

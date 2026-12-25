@@ -226,15 +226,18 @@ def test_api_client_uses_local_routes_and_does_not_print_errors(client, monkeypa
 
     api = ApiClient.__new__(ApiClient)
     api.base_url = str(client.base_url).rstrip("/")
-    monkeypatch.setattr(requests, "get", lambda url, params, timeout: client.get(url, params=params))
-    monkeypatch.setattr(requests, "post", lambda url, json, timeout: client.post(url, json=json))
+    routes = {
+        "GET": lambda url, params, timeout: client.get(url, params=params),
+        "POST": lambda url, json, timeout: client.post(url, json=json),
+    }
+    monkeypatch.setattr(requests.Session, "request", lambda session, method, url, **kwargs: routes[method](url, **kwargs))
     assert api.save_gacha_history(**ZZZ, data=signals("11")) == {"inserted": 1}
     assert api.get_gacha_history(**ZZZ)["records"][0]["record_id"] == "11"
 
     def fail(*args, **kwargs):
         raise requests.ConnectionError("uid=synthetic-private-id")
 
-    monkeypatch.setattr(requests, "get", fail)
+    monkeypatch.setattr(requests.Session, "request", fail)
     assert api.get_gacha_history(**{**ZZZ, "uid": "synthetic-private-id"}) is None
     out, err = capsys.readouterr()
     assert "synthetic-private-id" not in out + err + caplog.text

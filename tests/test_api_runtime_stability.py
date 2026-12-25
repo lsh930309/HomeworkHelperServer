@@ -44,7 +44,7 @@ def test_api_client_records_initial_connection_failures(monkeypatch):
     def fail_get(*_args, **_kwargs):
         raise requests.ConnectionError("backend unavailable")
 
-    monkeypatch.setattr(requests, "get", fail_get)
+    monkeypatch.setattr(requests.Session, "request", fail_get)
 
     client = ApiClient(base_url="http://127.0.0.1:65500")
 

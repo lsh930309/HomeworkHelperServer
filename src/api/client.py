@@ -4,7 +4,7 @@ import requests
 from dataclasses import dataclass
 from typing import Any, List, Optional
 import uuid
-from src.api.runtime_config import resolve_local_api_base_url
+from src.api.runtime_config import local_api_request, resolve_local_api_base_url
 from src.data import beholder
 from src.data.data_models import ManagedProcess, WebShortcut, GlobalSettings, ProcessSession
 
@@ -39,8 +39,8 @@ class BackgroundHttpResult:
 class BackgroundApiTransport:
     """Pure, cache-free HTTP transport intended for Qt worker threads.
 
-    A fresh Session is used per request so suspend/resume cannot leave a pooled
-    socket adapter wedged.  This class never mutates GUI-owned model caches.
+    Every request goes through `local_api_request`.  This class never mutates
+    GUI-owned model caches.
     """
 
     def __init__(self, base_url: str = "http://127.0.0.1:8000"):
@@ -59,37 +59,34 @@ class BackgroundApiTransport:
         import time
 
         started_at = time.monotonic()
-        with requests.Session() as session:
-            # 로컬 API 요청은 시스템 프록시를 거치지 않는다. 소전2 캡처 프록시가 닫혀도 실패하지 않는다.
-            session.trust_env = False
-            response = session.request(
-                method,
-                f"{self.base_url}{path}",
-                params=params,
-                json=json_body,
-                headers=headers,
-                timeout=max(0.001, float(timeout)),
-            )
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = None
-            code = payload.get("code") if isinstance(payload, dict) else None
-            if response.status_code == 503 and code == "database_maintenance":
-                retry_after = payload.get("retry_after_seconds", 2)
-                raise DatabaseMaintenanceResponse(response, int(retry_after or 2))
-            if response.status_code == 503 and code == "database_faulted":
-                raise DatabaseFaultedResponse("database_faulted", response=response)
-            if response.status_code == 409 and isinstance(payload, dict):
-                incident = payload.get("beholder_incident")
-                if isinstance(incident, dict):
-                    raise BeholderIncidentRequired(response, incident)
-            response.raise_for_status()
-            return BackgroundHttpResult(
-                status_code=response.status_code,
-                payload=payload,
-                elapsed_seconds=time.monotonic() - started_at,
-            )
+        response = local_api_request(
+            method,
+            f"{self.base_url}{path}",
+            params=params,
+            json=json_body,
+            headers=headers,
+            timeout=max(0.001, float(timeout)),
+        )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        code = payload.get("code") if isinstance(payload, dict) else None
+        if response.status_code == 503 and code == "database_maintenance":
+            retry_after = payload.get("retry_after_seconds", 2)
+            raise DatabaseMaintenanceResponse(response, int(retry_after or 2))
+        if response.status_code == 503 and code == "database_faulted":
+            raise DatabaseFaultedResponse("database_faulted", response=response)
+        if response.status_code == 409 and isinstance(payload, dict):
+            incident = payload.get("beholder_incident")
+            if isinstance(incident, dict):
+                raise BeholderIncidentRequired(response, incident)
+        response.raise_for_status()
+        return BackgroundHttpResult(
+            status_code=response.status_code,
+            payload=payload,
+            elapsed_seconds=time.monotonic() - started_at,
+        )
 
     def get_json(self, path: str, *, timeout: float = 10.0) -> BackgroundHttpResult:
         return self.request_json("GET", path, timeout=timeout)
@@ -373,7 +370,7 @@ class ApiClient:
 
     def get_active_beholder_incidents(self) -> list[dict[str, Any]]:
         try:
-            response = requests.get(f"{self.base_url}/api/beholder/incidents/active", timeout=5)
+            response = local_api_request("GET", f"{self.base_url}/api/beholder/incidents/active", timeout=5)
             self._raise_for_status(response)
             return response.json().get("incidents", [])
         except requests.RequestException as e:
@@ -382,7 +379,8 @@ class ApiClient:
 
     def resolve_beholder_incident(self, incident_id: int, action: str) -> dict[str, Any] | None:
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/api/beholder/incidents/{incident_id}/resolve",
                 json={"action": action},
                 timeout=10,
@@ -399,7 +397,8 @@ class ApiClient:
 
     def send_runtime_heartbeat(self, *, shutdown: bool = False, runtime_kind: str = "pyside6") -> dict[str, Any] | None:
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/api/beholder/runtime/heartbeat",
                 json={"app_instance_id": self.app_instance_id, "runtime_kind": runtime_kind, "shutdown": shutdown},
                 timeout=5,
@@ -412,7 +411,8 @@ class ApiClient:
 
     def reconcile_open_sessions(self, running_process_ids: list[str]) -> list[dict[str, Any]]:
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/api/beholder/open-sessions/reconcile",
                 json={"running_process_ids": running_process_ids},
                 timeout=10,
@@ -426,7 +426,7 @@ class ApiClient:
 
     def get_beholder_backups(self) -> list[dict[str, Any]]:
         try:
-            response = requests.get(f"{self.base_url}/api/beholder/backups", timeout=5)
+            response = local_api_request("GET", f"{self.base_url}/api/beholder/backups", timeout=5)
             self._raise_for_status(response)
             return response.json().get("backups", [])
         except requests.RequestException as e:
@@ -435,7 +435,8 @@ class ApiClient:
 
     def restore_beholder_backup(self, slot: int) -> dict[str, Any] | None:
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/api/beholder/backups/restore",
                 json={"slot": slot},
                 timeout=20,
@@ -454,7 +455,7 @@ class ApiClient:
     def _fetch_all_processes(self) -> List[ManagedProcess]:
         """서버에서 모든 프로세스 목록을 가져옵니다."""
         try:
-            response = requests.get(f"{self.base_url}/processes", timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/processes", timeout=10)
             self._raise_for_status(response)  # 200번대 상태 코드가 아니면 에러 발생
             processes_data = response.json()
             # JSON 딕셔너리 리스트를 ManagedProcess 객체 리스트로 변환
@@ -475,7 +476,8 @@ class ApiClient:
                 del data_to_send['id']
 
             actor, operation = "process_editor", "process_create"
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/processes",
                 json=data_to_send,
                 headers=self._beholder_headers(actor, operation),
@@ -494,7 +496,8 @@ class ApiClient:
         """ID로 프로세스를 서버에서 삭제합니다."""
         try:
             actor, operation = "process_editor", "process_delete"
-            response = requests.delete(
+            response = local_api_request(
+                "DELETE",
                 f"{self.base_url}/processes/{process_id}",
                 headers=self._beholder_headers(actor, operation),
                 timeout=10,
@@ -517,7 +520,8 @@ class ApiClient:
                 del data_to_send['id'] # id는 경로로 전달하므로 본문에서는 제외
 
             actor, operation = "process_editor", "process_update"
-            response = requests.put(
+            response = local_api_request(
+                "PUT",
                 f"{self.base_url}/processes/{updated_process.id}",
                 json=data_to_send,
                 headers=self._beholder_headers(actor, operation),
@@ -536,7 +540,8 @@ class ApiClient:
     def update_wuwa_link(self, selected_resource_key: str | None) -> bool:
         """계정 선택과 해당 제공자의 게임 정규화를 한 API writer에 맡긴다."""
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/resource-providers/wuwa/link",
                 json={"selected_resource_key": selected_resource_key}, timeout=10,
             )
@@ -550,7 +555,7 @@ class ApiClient:
     def migrate_wuwa_link(self) -> bool:
         """앱 초기화의 명시적 쓰기 단계에서만 구버전 계정 선택을 이동한다."""
         try:
-            response = requests.post(f"{self.base_url}/resource-providers/wuwa/migrate-link", timeout=10)
+            response = local_api_request("POST", f"{self.base_url}/resource-providers/wuwa/migrate-link", timeout=10)
             self._raise_for_status(response)
             self.managed_processes = self._fetch_all_processes()
             return True
@@ -568,7 +573,8 @@ class ApiClient:
             return True
         try:
             for payload in payloads:
-                response = requests.patch(
+                response = local_api_request(
+                    "PATCH",
                     f"{self.base_url}/processes/{updated_process.id}/runtime-state",
                     json=payload,
                     headers=self._beholder_headers(actor, operation),
@@ -591,7 +597,8 @@ class ApiClient:
     ) -> bool:
         """Persist only HoYoLab stamina fields after slow follow-up reconciliation."""
         try:
-            response = requests.patch(
+            response = local_api_request(
+                "PATCH",
                 f"{self.base_url}/processes/{process_id}/stamina",
                 json={
                     "stamina_current": stamina_current,
@@ -619,7 +626,8 @@ class ApiClient:
     ) -> bool:
         """Persist only generic external resource fields."""
         try:
-            response = requests.patch(
+            response = local_api_request(
+                "PATCH",
                 f"{self.base_url}/processes/{process_id}/resource",
                 json={
                     "resource_percent": resource_percent,
@@ -644,7 +652,7 @@ class ApiClient:
             url = f"{self.base_url}/provider-health"
             if provider:
                 url = f"{url}/{provider}"
-            response = requests.get(url, timeout=10)
+            response = local_api_request("GET", url, timeout=10)
             if response.status_code == 404 and provider:
                 return None
             self._raise_for_status(response)
@@ -667,7 +675,8 @@ class ApiClient:
     ) -> dict[str, Any] | None:
         """Persist the last observed cookie/token health for a provider."""
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/provider-health/{provider}",
                 json={
                     "provider": provider,
@@ -690,7 +699,8 @@ class ApiClient:
     def get_gacha_history(self, *, game: str, server: str, uid: str) -> dict[str, Any] | None:
         """저장된 계정별 기록을 읽는다. 조회 실패는 빈 이력과 구별한다."""
         try:
-            response = requests.get(
+            response = local_api_request(
+                "GET",
                 f"{self.base_url}/api/gacha-history",
                 params={"game": game, "server": server, "uid": uid},
                 timeout=10,
@@ -706,7 +716,8 @@ class ApiClient:
     ) -> dict[str, int] | None:
         """판독 및 저장을 호스트에 맡기고 신규 건수를 돌려받는다."""
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/api/gacha-history",
                 json={"game": game, "server": server, "uid": uid, "data": data},
                 timeout=10,
@@ -719,7 +730,7 @@ class ApiClient:
     def get_daily_checkin_games(self) -> list[dict[str, Any]]:
         """Return registered games that support API-first daily check-in."""
         try:
-            response = requests.get(f"{self.base_url}/daily-checkin/games", timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/daily-checkin/games", timeout=10)
             self._raise_for_status(response)
             payload = response.json()
             return payload if isinstance(payload, list) else []
@@ -730,7 +741,8 @@ class ApiClient:
     def set_daily_checkin_enabled(self, process_id: str, enabled: bool, game_id: str | None = None) -> dict[str, Any] | None:
         """Persist per-registered-game check-in opt-in state."""
         try:
-            response = requests.patch(
+            response = local_api_request(
+                "PATCH",
                 f"{self.base_url}/daily-checkin/settings/{process_id}",
                 json={"enabled": enabled, "game_id": game_id},
                 timeout=10,
@@ -755,7 +767,7 @@ class ApiClient:
         if game_id:
             params["game_id"] = game_id
         try:
-            response = requests.get(f"{self.base_url}/daily-checkin/logs", params=params, timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/daily-checkin/logs", params=params, timeout=10)
             self._raise_for_status(response)
             payload = response.json()
             return payload if isinstance(payload, list) else []
@@ -772,7 +784,8 @@ class ApiClient:
     ) -> dict[str, Any] | None:
         """Run a single registered game's check-in immediately."""
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/daily-checkin/run",
                 json={"process_id": process_id, "game_id": game_id, "trigger": trigger},
                 timeout=35,
@@ -791,7 +804,8 @@ class ApiClient:
     ) -> dict[str, Any] | None:
         """Read a single registered game's check-in status without claiming."""
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/daily-checkin/status",
                 json={"process_id": process_id, "game_id": game_id},
                 timeout=35,
@@ -805,7 +819,8 @@ class ApiClient:
     def run_due_daily_checkins(self, *, trigger: str = "periodic") -> dict[str, Any] | None:
         """Ask the local API process to execute all due opt-in check-ins."""
         try:
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/daily-checkin/run-due",
                 json={"trigger": trigger},
                 timeout=65,
@@ -828,7 +843,7 @@ class ApiClient:
     def _fetch_all_web_shortcuts(self) -> List[WebShortcut]:
         """서버에서 모든 웹 바로 가기 목록을 가져옵니다."""
         try:
-            response = requests.get(f"{self.base_url}/shortcuts", timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/shortcuts", timeout=10)
             self._raise_for_status(response)
             shortcuts_data = response.json()
             return [WebShortcut.from_dict(sc) for sc in shortcuts_data]
@@ -845,7 +860,8 @@ class ApiClient:
                 del data_to_send['id']
 
             actor, operation = "web_shortcut_editor", "shortcut_create"
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/shortcuts",
                 json=data_to_send,
                 headers=self._beholder_headers(actor, operation),
@@ -865,7 +881,8 @@ class ApiClient:
         """ID로 웹 바로 가기를 서버에서 삭제합니다."""
         try:
             actor, operation = "web_shortcut_editor", "shortcut_delete"
-            response = requests.delete(
+            response = local_api_request(
+                "DELETE",
                 f"{self.base_url}/shortcuts/{shortcut_id}",
                 headers=self._beholder_headers(actor, operation),
                 timeout=10,
@@ -888,7 +905,8 @@ class ApiClient:
                 del data_to_send['id']
 
             actor, operation = "web_shortcut_editor", "shortcut_update"
-            response = requests.put(
+            response = local_api_request(
+                "PUT",
                 f"{self.base_url}/shortcuts/{updated_shortcut.id}",
                 json=data_to_send,
                 headers=self._beholder_headers(actor, operation),
@@ -908,7 +926,8 @@ class ApiClient:
         """웹 바로가기 클릭 완료 시각을 런타임 경로로 저장합니다."""
         try:
             actor, operation = "web_shortcut_runtime", "shortcut_opened"
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/shortcuts/{shortcut_id}/opened",
                 headers=self._beholder_headers(actor, operation),
                 timeout=10,
@@ -933,7 +952,7 @@ class ApiClient:
     def _fetch_global_settings(self) -> GlobalSettings:
         """서버에서 전역 설정을 가져옵니다."""
         try:
-            response = requests.get(f"{self.base_url}/settings", timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/settings", timeout=10)
             self._raise_for_status(response)
             return GlobalSettings.from_dict(response.json())
         except requests.RequestException as e:
@@ -947,12 +966,13 @@ class ApiClient:
             payload = updated_settings.to_dict()
             # 수집 계정은 로컬 전용 경로에서만 변경한다.
             payload.pop("gacha_history_targets", None)
-            request = requests.put
+            method = "PUT"
             if actor in {"sidebar_settings_dialog", "global_settings_dialog", "remote_settings_dialog", "media_bgm_toggle"}:
                 owned_fields = beholder.allowed_settings_fields_for_actor(actor)
                 payload = {key: value for key, value in payload.items() if key in owned_fields}
-                request = requests.patch
-            response = request(
+                method = "PATCH"
+            response = local_api_request(
+                method,
                 f"{self.base_url}/settings",
                 json=payload,
                 headers=self._beholder_headers(actor, "settings_update"),
@@ -999,7 +1019,8 @@ class ApiClient:
                     "process_create_time": create_time,
                 },
             }
-            response = requests.post(
+            response = local_api_request(
+                "POST",
                 f"{self.base_url}/sessions",
                 json=data,
                 headers=self._beholder_headers("process_monitor", "runtime_start"),
@@ -1029,7 +1050,8 @@ class ApiClient:
                 data["stamina_at_end"] = stamina_at_end
             if resource_percent_at_end is not None:
                 data["resource_percent_at_end"] = resource_percent_at_end
-            response = requests.put(
+            response = local_api_request(
+                "PUT",
                 f"{self.base_url}/sessions/{session_id}/end",
                 json=data,
                 headers=self._beholder_headers("process_monitor", "runtime_stop"),
@@ -1045,7 +1067,7 @@ class ApiClient:
     def get_active_session(self, process_id: str) -> Optional[ProcessSession]:
         """특정 프로세스의 현재 활성 세션 조회"""
         try:
-            response = requests.get(f"{self.base_url}/sessions/process/{process_id}/active", timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/sessions/process/{process_id}/active", timeout=10)
             self._raise_for_status(response)
             data = response.json()
             return ProcessSession.from_dict(data) if data else None
@@ -1056,7 +1078,8 @@ class ApiClient:
     def get_sessions_by_process(self, process_id: str, skip: int = 0, limit: int = 100) -> List[ProcessSession]:
         """특정 프로세스의 세션 이력 조회"""
         try:
-            response = requests.get(
+            response = local_api_request(
+                "GET",
                 f"{self.base_url}/sessions/process/{process_id}",
                 params={"skip": skip, "limit": limit},
                 timeout=10
@@ -1071,7 +1094,8 @@ class ApiClient:
     def get_all_sessions(self, skip: int = 0, limit: int = 100) -> List[ProcessSession]:
         """모든 세션 조회"""
         try:
-            response = requests.get(
+            response = local_api_request(
+                "GET",
                 f"{self.base_url}/sessions",
                 params={"skip": skip, "limit": limit},
                 timeout=10
@@ -1086,7 +1110,7 @@ class ApiClient:
     def get_last_session(self, process_id: str) -> Optional[ProcessSession]:
         """특정 프로세스의 가장 최근 완료된 세션 조회"""
         try:
-            response = requests.get(f"{self.base_url}/sessions/process/{process_id}/last", timeout=10)
+            response = local_api_request("GET", f"{self.base_url}/sessions/process/{process_id}/last", timeout=10)
             if response.status_code == 404:
                 return None
             self._raise_for_status(response)

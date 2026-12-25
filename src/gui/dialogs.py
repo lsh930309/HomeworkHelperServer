@@ -32,7 +32,7 @@ from src.utils.resource_tracking import (
 )
 from src.gui.qt_runtime import is_qobject_valid
 import requests
-from src.api.runtime_config import resolve_api_port, resolve_local_api_base_url
+from src.api.runtime_config import local_api_request, resolve_api_port, resolve_local_api_base_url
 
 
 def _query_wuwa_account(resource_key=None):
@@ -344,7 +344,7 @@ class RemoteSettingsDialog(QDialog):
     def _refresh_remote_logging_config(self):
         self.server_status_label.setText("원격 로그 설정을 불러오는 중...")
         def task():
-            response = requests.get(f"{self.base_url}/remote/logging/config", timeout=5)
+            response = local_api_request("GET", f"{self.base_url}/remote/logging/config", timeout=5)
             response.raise_for_status()
             return response.json()
         self._start_worker("logging", task)
@@ -355,7 +355,8 @@ class RemoteSettingsDialog(QDialog):
 
     def _save_remote_logging_config(self):
         try:
-            response = requests.put(
+            response = local_api_request(
+                "PUT",
                 f"{self.base_url}/remote/logging/config",
                 json={"enabled": self.remote_desktop_log_checkbox.isChecked()},
                 timeout=5,
@@ -383,7 +384,7 @@ class RemoteSettingsDialog(QDialog):
 
     def _issue_pairing_code(self):
         try:
-            response = requests.post(f"{self.base_url}/remote/pair/start", timeout=5)
+            response = local_api_request("POST", f"{self.base_url}/remote/pair/start", timeout=5)
             response.raise_for_status()
             payload = response.json()
             self.pairing_code_edit.setText(str(payload.get("code") or ""))
@@ -395,7 +396,7 @@ class RemoteSettingsDialog(QDialog):
     def _refresh_devices(self):
         self.pairing_status_label.setText("페어링된 기기 목록을 불러오는 중...")
         def task():
-            response = requests.get(f"{self.base_url}/remote/devices", timeout=5)
+            response = local_api_request("GET", f"{self.base_url}/remote/devices", timeout=5)
             response.raise_for_status()
             return response.json().get("devices", [])
         self._start_worker("devices", task)
@@ -463,7 +464,7 @@ class RemoteSettingsDialog(QDialog):
         if not device_id:
             return
         try:
-            response = requests.delete(f"{self.base_url}/remote/devices/{device_id}", timeout=5)
+            response = local_api_request("DELETE", f"{self.base_url}/remote/devices/{device_id}", timeout=5)
             response.raise_for_status()
             self._refresh_devices()
         except requests.RequestException as exc:
@@ -471,7 +472,7 @@ class RemoteSettingsDialog(QDialog):
 
     def _purge_revoked_devices(self):
         try:
-            response = requests.delete(f"{self.base_url}/remote/devices/revoked", timeout=5)
+            response = local_api_request("DELETE", f"{self.base_url}/remote/devices/revoked", timeout=5)
             response.raise_for_status()
             removed = response.json().get("removed", 0)
             self.pairing_status_label.setText(f"폐기된 기기 {removed}개를 정리했습니다.")
@@ -483,7 +484,7 @@ class RemoteSettingsDialog(QDialog):
         self.tailscale_summary_label.setText("Tailscale: 확인 중...")
         self.tailscale_health_text.setPlainText("Tailscale 상태를 불러오는 중...")
         def task():
-            response = requests.get(f"{self.base_url}/remote/readiness", timeout=5)
+            response = local_api_request("GET", f"{self.base_url}/remote/readiness", timeout=5)
             response.raise_for_status()
             return response.json().get("tailscale_readiness", {})
         self._start_worker("tailscale", task)
@@ -508,7 +509,7 @@ class RemoteSettingsDialog(QDialog):
         self.tailscale_summary_label.setText("Tailscale: 설치/실행 확인 중...")
         self.tailscale_health_text.setPlainText("설치/실행 확인은 시간이 걸릴 수 있습니다. 창은 계속 사용할 수 있습니다.")
         def task():
-            response = requests.post(f"{self.base_url}/remote/tailscale/ensure", timeout=30)
+            response = local_api_request("POST", f"{self.base_url}/remote/tailscale/ensure", timeout=30)
             response.raise_for_status()
             return response.json()
         self._start_worker("tailscale_ensure", task)
@@ -521,7 +522,7 @@ class RemoteSettingsDialog(QDialog):
         self.tailscale_summary_label.setText("Tailscale: 활성화 중...")
         self.tailscale_health_text.setPlainText("설치된 Tailscale CLI 경로를 찾아 tailscale up --accept-routes를 실행합니다.")
         def task():
-            response = requests.post(f"{self.base_url}/remote/tailscale/up", timeout=45)
+            response = local_api_request("POST", f"{self.base_url}/remote/tailscale/up", timeout=45)
             response.raise_for_status()
             return response.json()
         self._start_worker("tailscale_up", task)
@@ -530,7 +531,7 @@ class RemoteSettingsDialog(QDialog):
         self.tailscale_summary_label.setText("Tailscale: 비활성화 중...")
         self.tailscale_health_text.setPlainText("호스트 로컬에서 tailscale down을 실행해 Tailscale 네트워크만 비활성화합니다. 설치 제거는 하지 않습니다.")
         def task():
-            response = requests.post(f"{self.base_url}/remote/tailscale/down", timeout=30)
+            response = local_api_request("POST", f"{self.base_url}/remote/tailscale/down", timeout=30)
             response.raise_for_status()
             return response.json()
         self._start_worker("tailscale_down", task)
@@ -545,7 +546,7 @@ class RemoteSettingsDialog(QDialog):
         self.power_status_label.setText("전원 준비: 확인 중...")
         self.power_setup_text.setPlainText("호스트 전원 준비 상태를 불러오는 중...")
         def task():
-            response = requests.get(f"{self.base_url}/remote/power/setup", timeout=5)
+            response = local_api_request("GET", f"{self.base_url}/remote/power/setup", timeout=5)
             response.raise_for_status()
             return response.json()
         self._start_worker("power", task)

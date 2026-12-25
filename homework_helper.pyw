@@ -161,10 +161,10 @@ def cleanup_old_mei_folders():
 
 def _server_health_payload(base_url: str | None = None, timeout: float = 0.5) -> dict[str, Any] | None:
     """Return the local API health payload when a compatible server responds."""
-    import requests
+    from src.api.runtime_config import local_api_request
 
     try:
-        response = requests.get(gui_health_url(base_url), timeout=timeout)
+        response = local_api_request("GET", gui_health_url(base_url), timeout=timeout)
         if response.status_code != 200:
             return None
         payload = response.json()
@@ -175,9 +175,10 @@ def _server_health_payload(base_url: str | None = None, timeout: float = 0.5) ->
 
 def _is_existing_server_alive(base_url: str | None = None) -> bool:
     import requests
+    from src.api.runtime_config import local_api_request
 
     try:
-        response = requests.get(f"{resolve_local_api_base_url(base_url)}/api/gui/ping", timeout=0.7)
+        response = local_api_request("GET", f"{resolve_local_api_base_url(base_url)}/api/gui/ping", timeout=0.7)
         return response.status_code == 200 and response.json().get("ok") is True
     except (requests.RequestException, ValueError, AttributeError):
         return False
@@ -187,12 +188,13 @@ def wait_for_server_ready(max_wait_seconds: int = 10, base_url: str | None = Non
     """Wait for server liveness; DB readiness is checked before GUI initialization."""
     print("API 서버 응답 대기 중...")
     import requests
+    from src.api.runtime_config import local_api_request
     base_url = resolve_local_api_base_url(base_url)
     iterations = int(max_wait_seconds / 0.2)
 
     for i in range(iterations):
         try:
-            response = requests.get(f"{base_url}/api/gui/ping", timeout=0.5)
+            response = local_api_request("GET", f"{base_url}/api/gui/ping", timeout=0.5)
             if response.status_code == 200 and response.json().get("ok") is True:
                 print(f"API 서버 응답 확인. ({i * 0.2:.1f}초 소요)")
                 return True

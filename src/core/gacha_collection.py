@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import logging
 
-from src.api.runtime_config import resolve_local_api_base_url
+from src.api.runtime_config import local_api_request, resolve_local_api_base_url
 from src.core.gacha_history import GFL2_PULL_FIELDS
 from src.core.wuwa_log import WuwaLogTail, find_log_files
 
@@ -15,21 +15,17 @@ Gfl2HistoryReader = Callable[[dict, Callable[[], bool]], dict | None]
 
 def request_history(path: str, payload: dict | None = None) -> dict:
     """가챠 자료는 프록시·리디렉션 없이 호스트의 루프백 주소에서만 교환한다."""
-    import requests
-
-    with requests.Session() as session:
-        session.trust_env = False
-        url = resolve_local_api_base_url() + path
-        if payload is None:
-            response = session.get(url, timeout=5, allow_redirects=False)
-        else:
-            response = session.post(url, json=payload, timeout=30, allow_redirects=False)
-        if response.status_code != 200:
-            raise ValueError
-        result = response.json()
-        if not isinstance(result, dict):
-            raise ValueError
-        return result
+    url = resolve_local_api_base_url() + path
+    if payload is None:
+        response = local_api_request("GET", url, timeout=5, allow_redirects=False)
+    else:
+        response = local_api_request("POST", url, json=payload, timeout=30, allow_redirects=False)
+    if response.status_code != 200:
+        raise ValueError
+    result = response.json()
+    if not isinstance(result, dict):
+        raise ValueError
+    return result
 
 
 def collect_gacha_history(

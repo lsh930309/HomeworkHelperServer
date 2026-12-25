@@ -534,11 +534,12 @@ def test_full_settings_client_omits_history_account(monkeypatch):
     settings = GlobalSettings(gacha_history_targets={"zzz": ACCOUNT}, theme="dark")
     sent = []
 
-    def put(url, *, json, headers, timeout):
+    def put(session, method, url, *, json, headers, timeout):
+        assert method == "PUT"
         sent.append(json)
         return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=settings.to_dict)
 
-    monkeypatch.setattr(requests, "put", put)
+    monkeypatch.setattr(requests.Session, "request", put)
     assert api.save_global_settings(settings)
     assert sent[0]["theme"] == "dark"
     assert "gacha_history_targets" not in sent[0] and ACCOUNT["uid"] not in str(sent[0])
