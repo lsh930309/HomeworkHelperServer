@@ -122,6 +122,15 @@ _GUI_CLEANUP_DEADLINE_SECONDS = 2.0
 _RESOURCE_MONITORING_TIMEZONE = datetime.timezone(datetime.timedelta(hours=9), "KST")
 
 
+def _gfl2_capture_wanted(manager: ApiClient, active: Mapping[str, Any]) -> bool:
+    """수집 동의가 있고 등록된 소전2 프로세스가 실제로 실행 중일 때만 캡처 프록시를 켜 둔다."""
+    target = manager.global_settings.gacha_history_targets.get("gfl2") or {}
+    return bool(target.get("server")) and bool(target.get("uid")) and any(
+        process.id in active and gacha_history_preset(process) == GACHA_HISTORY_PRESETS["gfl2"]
+        for process in manager.managed_processes
+    )
+
+
 class IconDownloader(QThread):
     """
     별도 스레드에서 URL로부터 아이콘을 다운로드하는 클래스.
@@ -931,10 +940,9 @@ class MainWindow(QMainWindow):
             if game == "gfl2":
                 runtime = getattr(self, "_gfl2_runtime", None)
                 if runtime is not None:
-                    # 수집 동의가 있고 등록된 소전2 프로세스가 실제로 실행 중일 때만 캡처 프록시를 켠다.
-                    running = bool(server) and bool(uid) and bool(
-                        registered.keys() & self.process_monitor.active_monitored_processes.keys())
-                    runtime.sync(running=running)
+                    # 켜는 것은 호스트가 수집 허용을 다시 확인한 이 경로에서만 한다.
+                    runtime.sync(running=_gfl2_capture_wanted(
+                        manager, self.process_monitor.active_monitored_processes))
             if not registered or not server or not uid or (game == "gfl2" and reader is None):
                 schedules.pop(game, None)
                 continue
@@ -1141,8 +1149,8 @@ class MainWindow(QMainWindow):
             logger.warning(f"ui_refresh_timer 실행 시간 초과: {execution_time:.1f}ms")
 
     def _ensure_timers_running(self):
-        """등록된 정상 실행 의도만 복원합니다."""
-        self._timer_registry.restart_desired()
+        """등록된 정상 실행 의도만 복원합니다. 돌고 있는 타이머의 남은 시간은 건드리지 않습니다."""
+        self._timer_registry.restart_desired(rearm_running=False)
 
     def _restore_window_state(self):
         """절전 복귀 후 레이아웃과 고정 피팅 크기를 다시 적용합니다."""
@@ -1672,6 +1680,10 @@ class MainWindow(QMainWindow):
             changed = True
 
         if changed:
+            # 등록된 소전2 실행이 사라지면 다음 heartbeat 응답을 기다리지 않고 시스템 프록시를 되돌린다.
+            # 이번 스캔을 모두 반영한 실행 목록으로 판단하므로 같은 스캔에서 교체된 실행은 끄지 않는다.
+            if self._gfl2_runtime is not None and not _gfl2_capture_wanted(self.data_manager, active):
+                self._gfl2_runtime.sync(running=False)
             self._record_status_event("프로세스 상태 변경 감지됨.", 2000)
             self.update_process_statuses_only()
             controller = getattr(self, "_sidebar_controller", None)

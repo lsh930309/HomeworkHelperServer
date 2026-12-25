@@ -60,6 +60,8 @@ class BackgroundApiTransport:
 
         started_at = time.monotonic()
         with requests.Session() as session:
+            # 로컬 API 요청은 시스템 프록시를 거치지 않는다. 소전2 캡처 프록시가 닫혀도 실패하지 않는다.
+            session.trust_env = False
             response = session.request(
                 method,
                 f"{self.base_url}{path}",

@@ -528,6 +528,7 @@ def test_open_sidebar_tracks_another_game_start_pid_replacement_and_stop(sidebar
         _check_and_toggle_game_mode=lambda: None, _publish_media_targets=lambda: None,
         _media_startup_pending=False, _persist_lifecycle_command=lambda *_args: None,
         _work_coordinator=SimpleNamespace(submit_lifecycle=lambda *_args: None),
+        _gfl2_runtime=None,
     )
     monkeypatch.setattr(MainWindow, "INSTANCE", window)
     focus_calls = []

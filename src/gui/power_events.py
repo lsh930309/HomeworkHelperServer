@@ -128,11 +128,17 @@ class DesiredTimerRegistry:
         else:
             entry.timer.stop()
 
-    def restart_desired(self) -> None:
+    def restart_desired(self, *, rearm_running: bool = True) -> None:
+        """돌아야 하는 타이머를 시작하고 멈춰야 하는 타이머를 멈춘다.
+
+        `rearm_running=False`면 이미 돌고 있는 타이머의 남은 시간을 초기화하지 않고 멈춘 타이머만 시작한다.
+        """
         for entry in self._entries.values():
+            active = entry.timer.isActive()
             if entry.enabled and not entry.suspension_owners and not self._shutdown:
-                entry.timer.start(entry.interval_ms)
-            elif entry.timer.isActive():
+                if rearm_running or not active:
+                    entry.timer.start(entry.interval_ms)
+            elif active:
                 entry.timer.stop()
 
     def shutdown(self) -> None:
