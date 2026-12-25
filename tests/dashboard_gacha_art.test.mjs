@@ -30,7 +30,7 @@ const { output } = await build({
         export { Dashboard, renderToStaticMarkup };
         export { default as App } from './src/App';
         import { TransferDialog } from './src/GachaTransfer';
-        export { ExiliumTransfer, ZzzTransfer, TransferDialog, postTransfer } from './src/GachaTransfer';
+        export { ZzzTransfer, TransferDialog, postTransfer } from './src/GachaTransfer';
         export { default as React } from 'react';
         export const render = (accounts, initialGame, initialAccount) =>
           renderToStaticMarkup(createElement(Dashboard, { accounts, initialAccount: { game: initialGame, ...initialAccount } }));
@@ -48,7 +48,7 @@ const { output } = await build({
 const code = output.find(file => file.isEntry).code + '\n//# sourceURL=gacha-test-entry.js';
 const { gameLogo, itemArt, catalogArt, watchCatalog, withItemNames, buildHistory, filterHistory,
   render, dialog, postTransfer, React, App, Dashboard, renderToStaticMarkup,
-  TransferDialog, ExiliumTransfer, ZzzTransfer } = await import(
+  TransferDialog, ZzzTransfer } = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 );
 const account = (game, records) => ({ game, records, server: 'asia', uid_masked: '••••', collection_enabled: false });
@@ -172,38 +172,36 @@ test('젠존제는 두 방향 모두 rng.moe를 기본으로 열고 명조에는
   assert.equal(requests.mock.callCount(), 0);
 });
 
-test('소녀전선2는 첫 기록이 없어도 가져올 수 있고 등록 후 두 방향을 모두 연다', t => {
+test('소녀전선2는 계정 유무와 관계없이 수집 대상과 새로고침만 두고 가져오기·내보내기 진입점이 없다', t => {
   t.mock.method(globalThis, 'fetch', () => assert.fail('첫 화면은 외부 요청을 하지 않는다'));
   const another = account('wuwa', [pull('1404')]);
   const source = { ...account('gfl2', [pull('1066', { banner_type: '3', rank: '5' })]),
     server: 'haoplay-kr', uid_masked: '••••3456' };
-  const buttons = html => dialogButtons(html, 'record-actions');
-  for (const html of [render([]), render([another], 'gfl2')]) {
-    assert.match(textIn(html), /소녀전선\s*2/);
+  const empty = [render([]), render([another], 'gfl2')];
+  for (const html of empty) {
+    assert.match(textIn(html), /아직 소녀전선2 기록이 없습니다/);
     assert.match(textIn(html), /등록된 계정 없음/);
-    assert.match(textIn(html), /새로고침/);
-    assert.equal(buttons(html).length, 2);
+    assert.match(textIn(html), /수집 대상 등록/);
     assertTargetButton(html);
-    const [up, down] = buttons(html);
-    assert.match(up, /disabled/);
-    assert.doesNotMatch(down, /disabled/);
-    assert.match(down, /가져오기/);
   }
   const registered = render([another, source], 'gfl2');
   assert.match(textIn(registered), /haoplay-kr · ••••3456/);
   assert.match(textIn(registered), /자동 수집 꺼짐/);
+  assert.doesNotMatch(registered, /등록된 계정 없음/);
+  assertTargetButton(registered);
   const enabled = { ...source, collection_enabled: true };
   // 수집을 허용했어도 호스트 CA 신뢰 전에는 '자동 수집 켜기' 버튼, 신뢰 뒤에는 켜짐 상태를 표시한다.
-  assert.match(textIn(render([enabled], 'gfl2')), /자동 수집 켜기/);
-  assert.match(textIn(render([{ ...enabled, capture_trusted: true }], 'gfl2')), /자동 수집 켜짐/);
+  const untrusted = render([enabled], 'gfl2');
+  assert.match(textIn(untrusted), /자동 수집 켜기/);
+  const trusted = render([{ ...enabled, capture_trusted: true }], 'gfl2');
+  assert.match(textIn(trusted), /자동 수집 켜짐/);
   const waiting = render([{ ...enabled, records: [] }], 'gfl2');
-  assert.match(textIn(waiting), /수집 대상/);
-  assert.match(buttons(waiting)[0], /disabled/);
-  assert.doesNotMatch(buttons(waiting)[1], /disabled/);
-  assert.doesNotMatch(registered, /등록된 계정 없음|<dialog/);
-  assert.equal(buttons(registered)?.length, 2);
-  for (const button of buttons(registered)) assert.doesNotMatch(button, /disabled/);
-  assert.doesNotMatch(registered, /type="file"|exilium\.xyz|JSON 선택/);
+  assert.match(textIn(waiting), /수집 대상으로 등록되어 있습니다/);
+  for (const html of [...empty, registered, untrusted, trusted, waiting]) {
+    assert.match(textIn(html), /새로고침/);
+    assert.equal(dialogButtons(html, 'record-actions').length, 0);
+    assert.doesNotMatch(html, /transfer-open|<dialog|type="file"|JSON 선택|exilium|가져오|내보내|복원/i);
+  }
 });
 
 test('소녀전선2의 발주 구분과 도감은 다른 게임의 재화나 확률을 표시하지 않는다', () => {
@@ -326,8 +324,7 @@ function syncControls(t, owner, onSynced = () => assert.fail('예상하지 않�
   })));
   function view() {
     index = 0;
-    const Component = owner?.game === 'zzz' ? ZzzTransfer : ExiliumTransfer;
-    const tree = Component({ account: owner, onSynced });
+    const tree = ZzzTransfer({ account: owner, onSynced });
     const buttons = [], text = [];
     let file;
     function inspect(node) {
@@ -526,70 +523,6 @@ test('젠존제 재조회에서 계정이 사라지거나 기록이 부족하면
   await current.props.onSynced(zzzReceipt, signal);
   assert.deepEqual(panel().props.accounts, updated);
   assert.deepEqual(transfer().props.account, updated[1]);
-});
-
-const synced = { server: 'haoplay-kr', uid_masked: '••••3456', changed: 2, matched: 0 };
-
-test('소전2 첫 ↓ 한 번으로 저장하고 대시보드 재조회까지 기다린다', async t => {
-  const loaded = [];
-  const { view, requests, tick } = syncControls(t, undefined,
-    (receipt, signal) => new Promise(resolve => loaded.push({ receipt, signal, resolve })));
-  const [up, down] = view().buttons;
-  up.onClick();
-  assert.equal(requests.length, 0);
-  const pending = down.onClick();
-  down.onClick();
-  assert.equal(requests.length, 1);
-  assert.ok(view().buttons.every(btn => btn.disabled));
-  const [{ url, body, options, reply }] = requests;
-  assert.equal(url, '/api/gacha-history/exilium/sync');
-  assert.equal(options.method, 'POST');
-  assert.equal(options.cache, 'no-store');
-  assert.equal(options.redirect, 'error');
-  assert.deepEqual(body, { direction: 'import' });
-  reply(synced);
-  await tick();
-  assert.equal(loaded.length, 1);
-  assert.deepEqual(loaded[0].receipt, synced);
-  assert.doesNotMatch(view().text, /저장했어요/);
-  loaded[0].resolve();
-  await pending;
-  assert.match(view().text, /호스트에 저장했어요/);
-  assert.equal(requests.length, 1);
-});
-
-test('소전2 ↑는 선택한 서버·마스킹 번호만 보내며 미확인 오류는 재시도하지 않는다', async t => {
-  const owner = { ...account('gfl2', [pull('1066')]), ...synced };
-  const { view, requests } = syncControls(t, owner);
-  const pending = view().buttons[0].onClick();
-  assert.equal(requests[0].url, '/api/gacha-history/exilium/sync');
-  assert.deepEqual(requests[0].body, { direction: 'export', server: synced.server, uid_masked: synced.uid_masked });
-  requests[0].reply({ detail: 'EXILIUM 처리 결과를 확인할 수 없습니다.' }, 502);
-  await pending;
-  assert.match(view().text, /확인할 수 없/);
-  assert.doesNotMatch(view().text, /반영을 확인했어요/);
-  const connection = view().buttons.find(b => b.children === 'Firefox 연결').onClick();
-  assert.equal(requests[1].url, '/api/gacha-history/exilium/connect');
-  assert.deepEqual(requests[1].body, {});
-  requests[1].reply({ connected: true });
-  await connection;
-  assert.doesNotMatch(view().text, /반영을 확인했어요/);
-  assert.equal(requests.length, 2);
-});
-
-test('소전2 ↑ 완료는 확인한 결과만 보여 주며 닫은 화면의 응답을 무시한다', async t => {
-  const { view, requests, unmount } = syncControls(t, { ...account('gfl2', []), ...synced });
-  const start = () => view().buttons[0].onClick();
-  const first = start();
-  requests[0].reply(synced);
-  await first;
-  assert.match(view().text, /EXILIUM 반영을 확인했어요/);
-  view().buttons.at(-1).onClick();
-  const second = start();
-  unmount();
-  requests[1].reply({ ...synced, changed: 0, matched: 2 });
-  await second;
-  assert.doesNotMatch(view().text, /최신 기록/);
 });
 
 test('늦은 파일 응답을 무시하고 새로 선택한 원본과 확인한 미리보기만 저장한다', async t => {
@@ -913,22 +846,32 @@ test('소녀전선2는 인형·무기의 그림이 없어도 이름과 5성 스�
   assert.deepEqual(source, snapshot);
 });
 
-test('소녀전선2 일반 발주는 명시된 반천 승리의 왕관과 인형 이름 강조를 구분한다', () => {
-  const display = (kind, wonStatus) => render([{
-    ...account('gfl2', [pull('1066', { banner_type: '1', rank: '5', wonStatus })]),
+test('소녀전선2 선택 발주는 호스트 판정대로 왕관·픽뚫·미확인을 가르고 일반 발주에는 반천 평가를 붙이지 않는다', () => {
+  const display = (banner_type, kind, featured) => render([{
+    ...account('gfl2', [pull('1066', { banner_type, banner_id: '61', rank: '5', featured })]),
     catalog: { 1066: { name: '선택 대상', kind, rank: '5', hero: false, icon: false } },
   }]);
-  for (const kind of ['character', 'weapon']) {
-    const html = display(kind, 'win');
-    const [card] = cardsIn(html);
-    assert.match(card, /aria-label="반천장 성공"/);
-    assert.equal(card.includes('character-win'), kind === 'character');
-    assert.match(textIn(statsIn(html)), /성공 1 \/ 1회/);
+  for (const [banner_type, kind, odds] of [['6', 'character', '50'], ['7', 'weapon', '75']]) {
+    const won = display(banner_type, kind, true);
+    assert.match(cardsIn(won)[0], /aria-label="반천장 성공"/);
+    assert.equal(cardsIn(won)[0].includes('character-win'), kind === 'character');
+    assert.match(textIn(cardsIn(won)[0]), new RegExp('반천장 · ' + odds + '/' + (100 - odds)));
+    assert.match(textIn(statsIn(won)), new RegExp('반천 성공률 100\\.0%.*성공 1 / 1회 기대 ' + odds + '\\.0%'));
+    const lost = display(banner_type, kind, false);
+    assert.match(textIn(cardsIn(lost)[0]), /픽뚫.*확천 · 픽업 확정/);
+    assert.doesNotMatch(cardsIn(lost)[0], /character-win|aria-label="반천장 성공"/);
+    assert.match(textIn(statsIn(lost)), /반천 성공률 0\.0%.*성공 0 \/ 1회/);
+    const unknown = display(banner_type, kind);
+    assert.match(textIn(cardsIn(unknown)[0]), /픽업 보장 미확인/);
+    assert.doesNotMatch(cardsIn(unknown)[0], /character-win|aria-label="반천장 성공"|픽뚫/);
+    assert.match(textIn(statsIn(unknown)), /반천 성공률 — .*성공 0 \/ 0회/);
   }
-  const unknown = display('character');
-  assert.doesNotMatch(cardsIn(unknown)[0], /character-win|aria-label="반천장 성공"/);
-  assert.match(textIn(statsIn(unknown)), /반천 판정 자료 없음/);
-  assert.doesNotMatch(textIn(statsIn(unknown)), /성공 0 \/ 0회/);
+  // 일반 발주는 호스트 판정이 붙어 있어도 상시 배너처럼 스택만 보여 준다.
+  const standard = display('1', 'character', true);
+  assert.match(textIn(cardsIn(standard)[0]), /선택 대상.*1회/);
+  assert.doesNotMatch(cardsIn(standard)[0], /character-win|aria-label="반천장 성공"|픽뚫|확천|반천장|미확인/);
+  assert.match(textIn(statsIn(standard)), /평균 스택 1\.0회.*반천 성공률 해당 없음/);
+  assert.doesNotMatch(textIn(statsIn(standard)), /성공 \d|자료 없음/);
 });
 
 test('열린 기록에서 빠진 도감만 한 번씩 읽고 일시 장애에서 회복하면 조회를 끝낸다', async t => {

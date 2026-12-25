@@ -680,7 +680,7 @@ test('소녀전선2는 확정된 규칙 표로 명조·젠존제와 같은 스�
     gfl2('2026-05-04', '5', { banner_type: '1', item_id: '1080' }),
     gfl2('2026-05-03', '5', { banner_type: '6', banner_id: '61', item_id: '1090' }),
     gfl2('2026-05-02', '4', { banner_type: '6', banner_id: null }),
-    gfl2('2026-05-01', '5', { banner_type: '4', featured: false, item_id: '10002' }),
+    gfl2('2026-05-01', '5', { banner_type: '4', banner_id: '401', featured: false, item_id: '10002' }),
   ], 'gfl2');
   const card = key => data.banners.find(b => b.key === key);
   // 지정 발주는 회차와 관계없이 한 카운터이고 80회 천장, 50/50이다.
@@ -690,13 +690,15 @@ test('소녀전선2는 확정된 규칙 표로 명조·젠존제와 같은 스�
   const results = data.milestones.filter(m => m.row.pool === 'game:3').map(m => m.row.pity.result);
   // 최신순: 픽뚫 직후 픽업은 확천, 그 앞의 픽업은 첫 구간이라 반천장 성공이다.
   assert.deepEqual(results, ['guaranteed', 'loss', 'win']);
-  // 군비 강화는 70회 천장, 75/25이고 픽뚫 뒤 다음 5성이 확정이다.
+  // 군비 강화도 회차와 관계없이 한 카운터이고 70회 천장, 75/25이며 픽뚫 뒤 다음 5성이 확정이다.
   assert.equal(card('game:4').cap, 70);
   assert.equal(card('game:4').next, '확천 · 픽업 확정');
-  // 일반 발주는 고른 대상을 알 수 없어 픽업 판정이 미상이다.
-  assert.equal(data.milestones.find(m => m.row.pool === 'game:1').row.pity.result, 'unknown');
-  // 선택형은 banner_id가 있으면 회차별, 없으면 유형 단위로 묶는다.
-  assert.ok(card('game:6:61'));
+  // 일반 발주는 상시 배너라 80회 천장만 세고 픽업 경쟁과 다음 보장 안내가 없다.
+  assert.equal(data.milestones.find(m => m.row.pool === 'game:1').row.pity.result, null);
+  assert.deepEqual([card('game:1').cap, card('game:1').next], [80, '']);
+  // 선택형은 banner_id가 있으면 회차별, 없으면 유형 단위로 묶는다. 호스트 판정이 없는 5성은 미상이다.
+  assert.equal(data.milestones.find(m => m.row.pool === 'game:6:61').row.pity.result, 'unknown');
+  assert.equal(card('game:6:61').next, '픽업 보장 미확인');
   assert.equal(card('game:6').total, 1);
   assert.equal(card('game:6').cap, 80);
   // 선택형 인형은 실측 평균에만 들어가고 지정 발주의 이론 비교에 섞이지 않는다.
@@ -742,20 +744,48 @@ test('소녀전선2는 150개, 초보자만 120개로 계산하며 선택한 발
   }
 });
 
-test('소녀전선2 개인 선택형은 원본의 승패만 세고 확정 획득과 미상은 반천 분모에서 뺀다', () => {
-  for (const banner_type of ['1', '6', '7']) {
-    const data = (...results) => history(results.map((wonStatus, i) =>
-      pull('2026-02-0' + (8 - i), '5', { banner_type, banner_id: '61', wonStatus })), 'gfl2');
-    const saved = data('guarantee', 'lose', 'win', undefined);
-    assert.deepEqual(saved.rows.map(r => r.pity.result), ['guaranteed', 'loss', 'win', 'unknown']);
-    const model = singleModel(saved, 'gfl2');
-    assert.deepEqual([model.attempts, model.wins, model.winRate], [2, 1, 50]);
-    assert.equal(model.pickupLuck.deltaPp, banner_type === '7' ? -25 : 0);
-    assert.match(data('lose').banners[0].next, /확천/);
-    assert.equal(data('win', 'lose').rows[0].pity.result, 'unknown');
-    assert.equal(data('lose', 'lose').rows[0].pity.result, 'unknown');
-    assert.equal(data(undefined, 'lose').rows[0].pity.result, 'unknown');
+test('소녀전선2 선택형은 호스트의 상시 품목 대조로 회차마다 반천과 확천을 세고 판정이 없으면 보류한다', () => {
+  for (const banner_type of ['6', '7']) {
+    const data = (banner_id, ...results) => history(results.map((featured, i) =>
+      pull('2026-02-0' + (8 - i), '5', { banner_type, banner_id, featured })), 'gfl2');
+    // 회차 ID가 없는 기록은 유형 단위로 같은 규칙을 쓴다.
+    for (const banner_id of ['61', null]) {
+      // 최신순: 픽뚫 직후의 픽업은 확천, 상시 품목은 픽뚫, 첫 픽업은 반천 성공이다.
+      const saved = data(banner_id, true, false, true);
+      assert.deepEqual(saved.banners.map(b => b.key), ['game:' + banner_type + (banner_id ? ':61' : '')]);
+      assert.deepEqual(saved.rows.map(r => r.pity.result), ['guaranteed', 'loss', 'win']);
+      const model = singleModel(saved, 'gfl2');
+      assert.deepEqual([model.competing, model.attempts, model.wins, model.winRate], [true, 2, 1, 50]);
+      assert.equal(model.pickupLuck.deltaPp, banner_type === '7' ? -25 : 0);
+      assert.match(saved.banners[0].next, /반천장/);
+      assert.match(data(banner_id, false).banners[0].next, /확천/);
+      // 판정이 없는 5성과 그 직후의 픽업, 연속된 픽뚫은 승패를 정하지 않는다.
+      const pending = data(banner_id, true, undefined);
+      assert.deepEqual(pending.rows.map(r => r.pity.result), ['unknown', 'unknown']);
+      assert.equal(singleModel(pending, 'gfl2').attempts, 0);
+      assert.match(data(banner_id, undefined).banners[0].next, /미확인/);
+      assert.equal(data(banner_id, false, false).rows[0].pity.result, 'unknown');
+    }
+    // 다른 회차의 픽뚫은 이 회차의 확천으로 이어지지 않는다.
+    const rounds = history([
+      pull('2026-02-02', '5', { banner_type, banner_id: '62', featured: true }),
+      pull('2026-02-01', '5', { banner_type, banner_id: '61', featured: false }),
+    ], 'gfl2');
+    assert.deepEqual(rounds.rows.map(r => [r.pool, r.pity.result]),
+      [['game:' + banner_type + ':62', 'win'], ['game:' + banner_type + ':61', 'loss']]);
   }
+});
+
+test('소녀전선2 일반 발주는 상시 배너로 다루어 호스트 판정이 있어도 반천·확천 없이 스택만 센다', () => {
+  const data = history([true, false, undefined].map((featured, i) =>
+    pull('2026-02-0' + (3 - i), '5', { banner_type: '1', banner_id: '11', featured })), 'gfl2');
+  assert.deepEqual(data.rows.map(r => [r.pool, r.pity.result, r.pity.count]),
+    [['game:1', null, 1], ['game:1', null, 1], ['game:1', null, 1]]);
+  const [card] = data.banners;
+  assert.deepEqual([card.group, card.cap, card.after, card.next, card.reason], ['standard', 80, 0, '', '']);
+  const model = singleModel(data, 'gfl2');
+  assert.deepEqual([model.competing, model.attempts, model.winRate, model.pickupLuck], [false, 0, null, null]);
+  assert.deepEqual([model.intervals, model.average, model.stackLuck.n], [3, 1, 3]);
 });
 
 test('소녀전선2 초보자 발주는 첫 5성 뒤에도 총 50회까지 열려 있다', () => {

@@ -143,11 +143,14 @@ def read_gfl2_history(auth: str, active: dict, is_current: Callable[[], bool]) -
                 for record in records:
                     if not isinstance(record, dict) or any(key not in record for key in _REQUIRED):
                         raise ValueError
-                    item = record["item"]
-                    if type(item) not in (int, str):
+                    item, pool_id = record["item"], record["pool_id"]
+                    if type(item) not in (int, str) or type(pool_id) not in (int, str, type(None)):
                         raise ValueError
+                    # 회차가 없는 발주는 pool_id가 0이나 빈 값으로 온다. 숫자 형식은 저장 단계가 검사한다.
+                    pool_id = "" if pool_id is None else str(pool_id)
                     rows.append({
-                        "poolType": pool, "itemId": str(item), "name": None, "rarity": None,
+                        "poolType": pool, "poolId": pool_id if pool_id.strip("0") else None,
+                        "itemId": str(item), "name": None, "rarity": None,
                         "time": _convert_time(record["time"]), "raw_order": order,
                     })
                     order += 1

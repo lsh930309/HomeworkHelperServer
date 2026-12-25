@@ -7,10 +7,8 @@ export type GachaRecord = {
   item_id: string | null;
   name: string | null;
   rank: string | null;
-  // 호스트가 획득 시점의 공개 일정과 대조한 결과. 생략은 추가 근거 없음, null은 판정 보류다.
+  // 호스트가 획득 시점의 공개 일정이나 게임의 상시 품목 표와 대조한 결과. 생략은 추가 근거 없음, null은 판정 보류다.
   featured?: boolean | null;
-  // 소녀전선2 일반·선택 발주의 EXILIUM 원본에 명시된 5성 결과.
-  wonStatus?: 'win' | 'lose' | 'guarantee';
 };
 type CatalogItem = { name: string; kind: 'character' | 'weapon'; rank: string; hero: boolean; icon?: false };
 export type GachaAccount = {
@@ -131,10 +129,11 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
     'game:5': ['bangboo', '방부 채널', 80, 100],
   },
   // 호스트 GachaData 표와 실제 기록 대조로 확정한 값이다. 의상(9·10)은 천장 통계에서 제외한다.
+  // 일반 발주는 픽업 대상이 없는 상시 배너다.
   gfl2: {
     'game:3': ['character', '지정 발주', 80, 50],
     'game:4': ['weapon', '군비 강화', 70, 75],
-    'game:1': ['standard', '일반 발주', 80, 50],
+    'game:1': ['standard', '일반 발주', 80],
     'game:5': ['beginner', '초보자 발주', 50],
     'game:6': ['character', '선택 인형', 80, 50],
     'game:7': ['weapon', '선택 무기', 70, 75],
@@ -155,9 +154,10 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
 const roundTypes: Record<GachaAccount['game'], string[]> = { wuwa: [], zzz: [], hsr: [], gfl2: ['6', '7'] };
 // 첫 최고 등급 보장을 소진해도 이 횟수까지 이용하는 초보자 배너.
 const beginnerTotal: Partial<Record<GachaAccount['game'], number>> = { hsr: 50, gfl2: 50 };
-// 회차 키(game:6:<banner_id>)도 유형 키의 규칙을 쓴다.
+// 회차 키(game:6:<banner_id>)도 유형 키(game:6)의 규칙을 쓴다.
+const typeKey = (key: string) => key.split(':', 2).join(':');
 const typeOf = (game: GachaAccount['game'], key: string): BannerType | undefined =>
-  bannerTypes[game][key.split(':', 2).join(':')];
+  bannerTypes[game][typeKey(key)];
 const zzzBackup: Record<string, string> = {
   1001: 'game:1', 2001: 'game:2', 3001: 'game:3', 5001: 'game:5', 12001: 'game:102', 13001: 'game:103',
 };
@@ -187,9 +187,10 @@ const standardCharacters = new Set(['1003', '1004', '1101', '1104', '1107', '120
 const standardCones = new Set(['23000', '23002', '23003', '23004', '23005', '23012', '23013']);
 const eventCharacters = new Set(['1005', '1308', '1310']);
 
-// 호스트가 공개 일정·게임 표와 대조해 featured를 붙이는 유형이다. 선택형 배너는 고른 대상을 알 수 없다.
+// 호스트가 공개 일정·게임 표와 대조해 featured를 붙이는 유형이다.
+// 소녀전선2 한정 발주는 상시 품목이 나오면 false, 그 밖의 5성은 true다.
 const featuredEvidence: Record<GachaAccount['game'], string[]> = {
-  wuwa: ['game:1'], zzz: ['game:2', 'game:3'], gfl2: ['game:3', 'game:4'], hsr: [],
+  wuwa: ['game:1'], zzz: ['game:2', 'game:3'], gfl2: ['game:3', 'game:4', 'game:6', 'game:7'], hsr: [],
 };
 
 function featured(game: GachaAccount['game'], row: Pull): boolean | null {
@@ -200,7 +201,7 @@ function featured(game: GachaAccount['game'], row: Pull): boolean | null {
     if (row.pool === 'game:12') return standardCones.has(id) ? false : id === '23001' ? true : null;
     return null;
   }
-  const evidence = featuredEvidence[game].includes(row.pool) ? row.featured : undefined;
+  const evidence = featuredEvidence[game].includes(typeKey(row.pool)) ? row.featured : undefined;
   let known: boolean | null = null;
   if (game === 'wuwa') {
     known = standardResonators.has(id) ? false : eventResonators.has(id) ? true : null;
@@ -223,12 +224,11 @@ function featured(game: GachaAccount['game'], row: Pull): boolean | null {
 }
 
 function resultFor(row: Pull, target: boolean | null, prior: boolean | null | undefined,
-                   pickup: BannerType[3], knownInterval: boolean, reported?: GachaRecord['wonStatus']): Pity['result'] {
+                   pickup: BannerType[3], knownInterval: boolean): Pity['result'] {
   if (row.group === 'other') return 'unknown';
   if (!pickup || pickup === 100) return null;
   if (!knownInterval || target === null) return 'unknown';
   if (!target) return 'loss';
-  if (reported) return reported === 'guarantee' ? 'guaranteed' : 'win';
   // 유형별 저장 시작점은 반천으로 가정한다. 개별 회차 변경으로 보장을 재설정하지 않는다.
   return prior === null ? 'unknown' : prior === false ? 'guaranteed' : 'win';
 }
@@ -429,17 +429,10 @@ export function buildHistory(account: GachaAccount) {
     const latest = pulls[hits[0]] ?? null;
     const currentCap = latest ? cap : firstCap;
     const after = hits[0] ?? pulls.length;
-    const personal = game === 'gfl2' && ['1', '6', '7'].includes(pulls[0].banner_type);
-    const targets = hits.map(i => {
-      if (!personal) return pickup && pickup !== 100 ? featured(game, pulls[i]) : null;
-      const status = pulls[i].wonStatus;
-      return status === 'lose' ? false : status === 'win' || status === 'guarantee' ? true : null;
-    });
-    // 최신순에서 바로 다음 행이 직전 획득이다. 픽뚫 직후의 반천 성공·실패는 확정 보장과 모순된다.
+    const targets = hits.map(i => pickup && pickup !== 100 ? featured(game, pulls[i]) : null);
+    // 최신순에서 바로 다음 행이 직전 획득이다. 픽뚫 직후의 비픽업은 확정 보장과 모순된다.
     for (let i = 0; i < targets.length - 1; i++) {
-      if (targets[i + 1] === false && (targets[i] === false || (personal && pulls[hits[i]].wonStatus === 'win'))) {
-        targets[i] = null;
-      }
+      if (targets[i] === false && targets[i + 1] === false) targets[i] = null;
     }
     const target = targets[0] ?? null;
     // 초행길 워프·소전2 초보자 발주는 5성 보장을 소진해도 총 횟수까지 이용할 수 있다.
@@ -484,7 +477,7 @@ export function buildHistory(account: GachaAccount) {
         tone,
         label: !tone ? null : segment.length === limit ? '천장'
           : tone === 'early' ? '비틱' : tone === 'middle' ? '확률업' : '천장급',
-        result: resultFor(row, targets[i], targets[i + 1], pickup, !reason, personal ? row.wonStatus : undefined),
+        result: resultFor(row, targets[i], targets[i + 1], pickup, !reason),
       };
       milestones.push({
         row, offset, previous: reason ? null : previous, segment: reason ? null : segment, reason,
@@ -494,7 +487,7 @@ export function buildHistory(account: GachaAccount) {
 
   // 새 획득이 추가되어도 기존 배너 간의 카드 순서는 유지한다.
   const keys = Object.keys(bannerTypes[game]);
-  const priority = (b: Banner) => b.group === 'other' ? keys.length : keys.indexOf(b.key.split(':', 2).join(':'));
+  const priority = (b: Banner) => b.group === 'other' ? keys.length : keys.indexOf(typeKey(b.key));
   banners.sort((a, b) => priority(a) - priority(b) || a.key.localeCompare(b.key, 'en', { numeric: true }) || a.key.localeCompare(b.key));
   const groups = Object.entries(groupNames).map(([key, label]) => ({
     key, label, total: banners.reduce((sum, b) => b.group === key ? sum + b.total : sum, 0),

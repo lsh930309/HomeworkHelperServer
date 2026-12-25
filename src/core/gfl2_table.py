@@ -17,7 +17,8 @@ _ICON_KEY = re.compile(r"[A-Za-z0-9_]+")
 _WEAPON_KEY = re.compile(r"Weapon_[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*")
 _cache = None  # ((ItemData mtime, Lang mtime, 표 폴더), 품목 표)
 _banner_cache = None  # ((GachaData mtime, 표 폴더), 발주 회차)
-# 한정 인형(3)·무기(4) 발주의 픽업 필드와 상시 발주(1001)의 전체 후보 필드.
+# 지정(3)·군비 강화(4) 발주의 픽업 필드. 맞춤·복각(6·7)은 이 필드가 자리 표시 값이고
+# 판정에 상시 발주(1001)의 5성 후보만 쓰므로 회차를 읽지 않는다.
 _PICKUPS = {3: 27, 4: 29}
 _STANDARD_POOL = 1001
 

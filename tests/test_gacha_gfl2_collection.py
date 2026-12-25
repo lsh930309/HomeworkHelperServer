@@ -3,13 +3,17 @@ from datetime import datetime, timezone
 
 import pytest
 
-from test_dashboard_exilium import FIRST, ITEMS, OTHER, OWNER, STAMP, backup, row, site, sync
 from test_dashboard_gacha_history import DASHBOARD, dashboard
 from test_gacha_history_collection import both_games, finish, hoyo, scheduler
 from test_gacha_history_storage import PATH, WUWA, client, records
+from test_gfl2_history import auth, item as response_row, ok, server
 
 
 pytestmark = pytest.mark.usefixtures("resource_test_isolation")
+OWNER = dict(game="gfl2", server="haoplay-kr", uid="123456")
+OTHER = dict(OWNER, uid="983456")
+STAMP = 1733625317
+ITEMS = [10012, 1038, 10012, 10012, 10013, 10011, 10014, 10012, 10012, 1066]
 ACTIVE = PATH + "/active/gfl2"
 COLLECT = PATH + "/collect"
 GAME = r"C:\fixture\GF2_Exilium.exe"
@@ -21,6 +25,16 @@ def pull(item=10012, *, order=0, **fields):
         "poolType": 3, "poolId": 142001, "itemId": str(item), "name": None,
         "rarity": 5 if item == 1066 else 3, "time": STAMP_UTC, "raw_order": order, **fields,
     }
+
+
+def collected(item=10012, *, order=0, pool_id="142001", **fields):
+    """실제 수집기가 내는 행이다. 이름과 등급은 비어 있고 회차 ID는 문자열이거나 None이다."""
+    return pull(item, order=order, poolId=pool_id, rarity=None, **fields)
+
+
+def legacy(*rows):
+    """회차 ID를 넘기지 않던 예전 수집기의 행으로 바꾼다."""
+    return [{key: value for key, value in row.items() if key != "poolId"} for row in rows]
 
 
 def result(*rows):
@@ -105,7 +119,6 @@ def test_automatic_result_reaches_dashboard_and_only_new_records_are_appended(
     stored = [r for r in records(dashboard, OWNER) if r["banner_type"] == "3"]
     assert [int(r["item_id"]) for r in stored] == ITEMS
     assert [r["group"] for r in stored] == list(range(1, 11))
-    assert all(r.get("pull_number") is None for r in stored)
     response = dashboard.get(DASHBOARD)
     assert OWNER["uid"] not in response.text and active["runtime_token"] not in response.text
     account, = response.json()["accounts"]
@@ -199,84 +212,108 @@ def test_payload_cannot_bypass_owner_or_collection_boundary(client, active):
     data = result(pull())
     for path in (PATH, PATH + "/preview"):
         assert client.post(path, json=dict(OWNER, data=data)).status_code == 422
-    for invalid in (dict(data, uid=OTHER["uid"]), dict(data, server="other"), backup(row())):
+    for invalid in (dict(data, uid=OTHER["uid"]), dict(data, server="other"), dict(data, state={})):
         assert client.post(COLLECT, json=dict(active, data=invalid)).status_code == 422
     assert not records(client, OWNER)
 
 
-@pytest.mark.parametrize("backup_first", [True, False])
-def test_same_records_match_earlier_backup_in_either_direction(dashboard, active, site, backup_first):
-    site.data = backup(*(row(item, pull_number=i) for i, item in enumerate(ITEMS, 1)))
-    data = result(*(pull(item, order=i) for i, item in enumerate(reversed(ITEMS))))
-    if backup_first:
-        assert sync(dashboard)["changed"] == 10
-    submit(dashboard, active, data, 0 if backup_first else 10)
-    before = records(dashboard, OWNER)
-    assert len(before) == 10 and sync(dashboard)["matched"] == 10
-    assert records(dashboard, OWNER) == before
-    if backup_first:
-        assert [r["pull_number"] for r in before] == list(range(1, 11))
+def test_history_is_only_collected_never_imported_or_synced(client, active):
+    # 소녀전선2는 호스트 수집만 받는다. 사이트 백업 형식과 수집 형식 모두 저장·미리보기·가져오기로는 들어오지 않는다.
+    site_backup = {"version": 1, "state": {"profilesData": {"first": {"pulls": {"3": [{
+        "uid": OWNER["uid"], "server": OWNER["server"], "type_id": 3, "pool_id": 142001,
+        "item": 10012, "time": STAMP, "rarity": 3,
+    }]}}}}}
+    for data in (site_backup, result(collected())):
+        for path, extra in ((PATH, {}), (PATH + "/preview", {}), (PATH + "/import", {"expected": {}})):
+            assert client.post(path, json=dict(OWNER, data=data, **extra)).status_code == 422
+    for action in ("connect", "sync"):
+        response = client.post(f"{PATH}/exilium/{action}", json={}, headers={"Origin": "http://testserver"})
+        assert response.status_code == 404
+    assert not records(client, OWNER)
 
 
-@pytest.mark.parametrize("backup_first", [True, False])
-def test_unranked_overlap_preserves_source_and_appends_new_record(dashboard, active, site, backup_first):
-    # 게임은 등급을 제공하지 않는다. 양쪽에 같은 열 건이 있고 나중에 합치는 쪽에만 새 발주가 있다.
-    archive = [row(item, pull_number=i) for i, item in enumerate(ITEMS, 1)]
-    direct = [pull(item, order=i, rarity=None) for i, item in enumerate(reversed(ITEMS))]
-    extra = row(1066, type_id=6, pool_id=24001, wonStatus="win")
-    site.data = backup(*archive)
-    if backup_first:
-        assert sync(dashboard)["changed"] == 10
-    else:
-        submit(dashboard, active, result(*direct), 10)
-    before = records(dashboard, OWNER)
-    assert [int(r["item_id"]) for r in before] == ITEMS
-    assert before[-1]["rank"] == ("5" if backup_first else None)
-    if backup_first:
-        submit(dashboard, active, result(*direct, pull(1066, poolType=6, poolId=24001, rarity=None)), 1)
-    else:
-        site.data = backup(*archive, extra)
-        update = sync(dashboard)
-        assert (update["matched"], update["changed"]) == (10, 1)
-    after = records(dashboard, OWNER)
-    assert [r for r in after if r["banner_type"] == "3"] == before
-    assert [r["item_id"] for r in after if r["banner_type"] == "6"] == ["1066"]
-    assert records(dashboard, OTHER) == []
-    assert sync(dashboard)["changed"] == 0
-    assert records(dashboard, OWNER) == after
+def stored_rows():
+    """내부 ID·묶음 키·순번까지 포함한 저장 행 전체. 채우기가 다른 열을 건드리지 않는지 볼 때 쓴다."""
+    from src.data import database, models
+
+    with database.SessionLocal() as db:
+        rows = db.query(models.GachaHistory).order_by(models.GachaHistory.id)
+        return [(r.id, r.uid, r.source_key, r.position, dict(r.record)) for r in rows]
 
 
-def test_backup_projects_only_explicit_compatible_top_results_on_personal_banners(dashboard, site):
-    site.data = backup(
-        row(1066, type_id=1, wonStatus="win"),
-        row(1066, type_id=6, wonStatus="lose", isFirstGuarantee=False),
-        row(10002, type_id=7, rarity=5, wonStatus="guarantee", isFirstGuarantee=True),
-        row(1066, type_id=3, wonStatus="lose"),
-        row(10002, type_id=4, rarity=5, wonStatus="win"),
-        row(1038, type_id=6, rarity=4, wonStatus="win", time=STAMP + 1),
-        row(1067, type_id=6, rarity=5, wonStatus="win", isFirstGuarantee=True, time=STAMP + 2),
-        row(1068, type_id=6, rarity=5, wonStatus="lose", isFirstGuarantee=True, time=STAMP + 3),
-        row(1069, type_id=6, rarity=5, isFirstGuarantee=False, time=STAMP + 4),
-    )
-    assert sync(dashboard, first=True)["changed"] == 9
-    before = records(dashboard, OWNER)
+def without_round(rows):
+    return [(*row[:4], {k: v for k, v in row[4].items() if k != "banner_id"}) for row in rows]
+
+
+def test_collector_output_keeps_the_round_id_until_the_dashboard(dashboard, active, server, monkeypatch):
+    # 가짜 수집 행이 아니라 실제 수집기가 게임 서버 응답에서 만든 결과를 그대로 저장 경로에 넣는다.
+    from src.core import gfl2_history
+    from src.core.gacha_history import GFL2_PULL_FIELDS
+
+    monkeypatch.setattr(gfl2_history, "_INTERVAL", 0)
+    server.pages = {
+        3: [ok([dict(response_row(1066, STAMP), pool_id=142001), dict(response_row(10012, STAMP), pool_id=142001)])],
+        1: [ok([dict(response_row(10013, STAMP), pool_id=0)])],
+    }
+    data = gfl2_history.read_gfl2_history(auth(), OWNER, lambda: True)
+    assert all(row.keys() == GFL2_PULL_FIELDS for row in data["pulls"])
+    assert [row["poolId"] for row in data["pulls"]] == [None, "142001", "142001"]
+    submit(dashboard, active, data, 3)
+    submit(dashboard, active, data, 0)
+    assert {r["banner_type"]: r["banner_id"] for r in records(dashboard, OWNER)} == {"1": None, "3": "142001"}
     account, = dashboard.get(DASHBOARD).json()["accounts"]
-    shown = sorted((r["banner_type"], r["item_id"], r["wonStatus"])
-                   for r in account["records"] if "wonStatus" in r)
-    assert shown == [("1", "1066", "win"), ("6", "1066", "lose"), ("7", "10002", "guarantee")]
-    assert all("isFirstGuarantee" not in r for r in account["records"])
-    assert records(dashboard, OWNER) == before
+    assert sorted((r["banner_type"], r["banner_id"]) for r in account["records"]) == [
+        ("1", None), ("3", "142001"), ("3", "142001")]
+    assert all(r.keys() <= {"time", "banner_scheme", "banner_type", "banner_id", "item_id", "name", "rank",
+                            "order_known"} for r in account["records"])
 
 
-def test_unknown_round_and_rarity_are_not_invented_for_export(dashboard, active, site):
-    site.data = backup(FIRST)
-    unknown = pull(1066, poolType=6, rarity=None)
-    del unknown["poolId"]
-    submit(dashboard, active, result(unknown), 1)
-    record, = records(dashboard, OWNER)
-    assert record["banner_id"] is None and record["rank"] is None
-    sync(dashboard, "export", status=409)
-    assert not site.writes
+def test_empty_round_id_of_stored_records_is_filled_from_the_next_collection(client, active):
+    # 예전 수집기가 회차 ID 없이 저장한 10연차와 선택 발주 한 건이 있다.
+    ten = [collected(item, order=i) for i, item in enumerate(reversed(ITEMS))]
+    custom = collected(1066, poolType=6, pool_id="61002")
+    submit(client, active, result(*legacy(*ten, custom)), 11)
+    before = stored_rows()
+    assert all(row[4]["banner_id"] is None and row[4]["rank"] is None for row in before)
+
+    # 같은 기록을 회차 ID와 함께 다시 읽으면 새 행은 없고 빈 회차 ID만 채워진다. 새로 뽑은 한 건은 추가된다.
+    newer = collected(10011, time=datetime.fromtimestamp(STAMP + 60, timezone.utc).isoformat())
+    data = result(newer, *(dict(row, raw_order=row["raw_order"] + 1) for row in ten), custom)
+    submit(client, active, data, 1)
+    after = stored_rows()
+    assert without_round(after[:11]) == without_round(before)
+    assert [row[4]["banner_id"] for row in after] == ["142001"] * 10 + ["61002", "142001"]
+
+    # 반복 수집과 예전 형태의 재제출 모두 저장분을 바꾸지 않는다. 채운 값은 지워지지 않는다.
+    submit(client, active, data, 0)
+    submit(client, active, result(*legacy(*ten, custom)), 0)
+    assert stored_rows() == after
+
+
+def test_only_empty_rows_of_a_batch_are_filled_and_other_accounts_are_untouched(client, active):
+    mixed = [collected(101), *legacy(collected(102, order=1)), collected(103, order=2, pool_id=None)]
+    submit(client, active, result(*mixed), 3)
+    target(client, OTHER)
+    other = dict(active, uid=OTHER["uid"])
+    submit(client, other, dict(result(*legacy(collected(101))), uid=OTHER["uid"]), 1)
+    target(client, OWNER)
+    before = stored_rows()
+
+    filled = [collected(101), collected(102, order=1), collected(103, order=2)]
+    submit(client, active, result(*filled), 0)
+    after = stored_rows()
+    assert without_round(after) == without_round(before)
+    assert [(row[1], row[4]["banner_id"]) for row in after] == [
+        (OWNER["uid"], "142001")] * 3 + [(OTHER["uid"], None)]
+
+
+def test_different_round_id_blocks_fills_and_additions_of_the_same_request(client, active):
+    first = collected(101, time=datetime.fromtimestamp(STAMP - 60, timezone.utc).isoformat())
+    submit(client, active, result(*legacy(first), collected(102, order=1)), 2)
+    before = stored_rows()
+    data = result(collected(103, poolType=4, pool_id="24001"), first, collected(102, order=1, pool_id="142002"))
+    assert client.post(COLLECT, json=dict(active, data=data)).status_code == 409
+    assert stored_rows() == before
 
 
 @pytest.mark.parametrize("conflict", ["order", "size", "round", "item", "rank"])

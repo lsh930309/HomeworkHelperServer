@@ -3,8 +3,8 @@ import { connectSite, syncSite, type Receipt, type ZzzSite } from './gachaSync';
 import type { GachaAccount } from './gachaHistory';
 
 const actions = [
-  { direction: 'export', gfl2: '호스트 기록을 EXILIUM에 반영하기', wuwa: 'WuWa Tracker 복원 파일 만들기', arrow: 'M12 15V3 M7 8l5-5 5 5' },
-  { direction: 'import', gfl2: 'EXILIUM 발주 기록을 호스트에 가져오기', wuwa: 'WuWa Tracker 백업을 호스트에 가져오기', arrow: 'M12 3v12 M7 10l5 5 5-5' },
+  { direction: 'export', wuwa: 'WuWa Tracker 복원 파일 만들기', arrow: 'M12 15V3 M7 8l5-5 5 5' },
+  { direction: 'import', wuwa: 'WuWa Tracker 백업을 호스트에 가져오기', arrow: 'M12 3v12 M7 10l5 5 5-5' },
 ] as const;
 const sites = ['rngmoe', 'stardb'] as const;
 const siteNames = { rngmoe: 'rng.moe', stardb: 'StarDB' };
@@ -63,20 +63,18 @@ function downloadBackup(backup: string, site?: ZzzSite) {
   }
 }
 
+// 명조는 파일 대화상자를, 젠존제는 선택한 사이트와의 동기화를 시작한다.
 function TransferButtons({ account, start, busy = false, site = 'rngmoe' }: {
-  account?: GachaAccount; start: (direction: Direction) => void; busy?: boolean; site?: ZzzSite;
+  account: GachaAccount; start: (direction: Direction) => void; busy?: boolean; site?: ZzzSite;
 }) {
-  const game = account?.game ?? 'gfl2';
-  if (game === 'hsr') return null;
   return <>
-    {actions.map(({ direction, arrow, ...labels }) => {
-      const label = game !== 'zzz' ? labels[game] : direction === 'import'
+    {actions.map(({ direction, arrow, wuwa }) => {
+      const label = account.game !== 'zzz' ? wuwa : direction === 'import'
         ? siteNames[site] + ' 기록을 호스트에 가져오기'
         : site === 'rngmoe' ? '전용 Firefox의 rng.moe 전체 백업 복원하기 · 연결된 Google Drive에 영향을 줄 수 있어요'
           : 'StarDB에 기록 제출하기 · 계정 ID와 기록이 공개될 수 있어요';
       return <button className="transfer-open" key={direction} title={label} aria-label={label}
-        disabled={busy || (direction === 'export' && game === 'gfl2' && !account?.records.length)}
-        aria-haspopup="dialog" onClick={() => start(direction)}>
+        disabled={busy} aria-haspopup="dialog" onClick={() => start(direction)}>
         <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <path d={arrow}/><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>
@@ -87,14 +85,14 @@ function TransferButtons({ account, start, busy = false, site = 'rngmoe' }: {
 }
 
 type OnSynced = (receipt: Receipt, signal: AbortSignal) => Promise<void>;
-type SyncResult = { direction?: Direction; site?: ZzzSite } & (
+type SyncResult = { direction?: Direction; site: ZzzSite } & (
   | { stage: 'choose' | 'syncing' | 'refreshing' | 'connecting' | 'connected' }
-  | { stage: 'file'; direction: Direction; site: ZzzSite }
+  | { stage: 'file'; direction: Direction }
   | { stage: 'done'; receipt: Receipt }
   | { stage: 'error'; message: string }
 );
 
-function useBrowserSync(account: GachaAccount | undefined, onSynced: OnSynced) {
+function useBrowserSync(account: GachaAccount, onSynced: OnSynced) {
   const dialog = React.useRef<HTMLDialogElement>(null);
   const pending = React.useRef<AbortController | null>(null);
   const [result, setResult] = React.useState<SyncResult | null>(null);
@@ -110,10 +108,9 @@ function useBrowserSync(account: GachaAccount | undefined, onSynced: OnSynced) {
   }, [open]);
 
   // 외부 쓰기는 클릭에서만 한 번 시작한다. 재렌더링과 재조회에서 다시 실행하지 않는다.
-  async function start(action: Direction | 'connect', site?: ZzzSite) {
-    if (pending.current || (account?.game === 'zzz') !== !!site) return;
+  async function start(action: Direction | 'connect', site: ZzzSite) {
+    if (pending.current) return;
     if (action === 'connect' ? !result || !['choose', 'connected', 'error'].includes(result.stage) : !!result) return;
-    if (!account && action === 'export') return;
     const target = { direction: action === 'connect' ? result?.direction : action, site };
     const operation = pending.current = new AbortController();
     try {
@@ -126,7 +123,7 @@ function useBrowserSync(account: GachaAccount | undefined, onSynced: OnSynced) {
       setResult({ ...target, stage: 'syncing' });
       const receipt = await syncSite(action, account, site);
       if (operation.signal.aborted) return;
-      if (account && (receipt.server !== account.server || receipt.uid_masked !== account.uid_masked)) {
+      if (receipt.server !== account.server || receipt.uid_masked !== account.uid_masked) {
         throw new Error('선택한 계정의 반영 결과를 확인하지 못했어요. 두 곳의 기록을 확인하세요.');
       }
       if (action === 'import') {
@@ -144,48 +141,6 @@ function useBrowserSync(account: GachaAccount | undefined, onSynced: OnSynced) {
   }
 
   return { dialog, busy, result, setResult, start };
-}
-
-export function ExiliumTransfer({ account, onSynced }: { account?: GachaAccount; onSynced: OnSynced }) {
-  const { dialog, busy, result, setResult, start } = useBrowserSync(account, onSynced);
-  const importing = result?.direction === 'import';
-  return <>
-    <TransferButtons account={account} start={start} busy={busy}/>
-    {result && <dialog className="gacha-transfer" ref={dialog} aria-labelledby="sync-title"
-      onCancel={event => { event.preventDefault(); if (!busy) setResult(null); }}>
-      <div className="transfer-heading">
-        <small>소녀전선2 · {importing ? 'EXILIUM → 호스트' : '호스트 → EXILIUM'}</small>
-        <h2 id="sync-title">{result.stage === 'connecting' ? 'Windows 호스트에서 Firefox를 확인하세요'
-          : result.stage === 'connected' ? '연결 창을 닫았어요'
-          : result.stage === 'error' ? account ? '발주 기록을 확인해 주세요' : 'EXILIUM 연결을 확인해 주세요'
-          : result.stage !== 'done' ? '발주 기록 동기화 중'
-          : !result.receipt.changed ? '이미 최신 기록이에요'
-          : importing ? '호스트에 저장했어요' : 'EXILIUM 반영을 확인했어요'}</h2>
-      </div>
-      <div className="transfer-feedback" role="status">
-        {result.stage === 'syncing' && <p>EXILIUM과 호스트의 발주 기록을 대조하고 있어요.</p>}
-        {result.stage === 'refreshing' && <p>호스트에 저장된 기록을 다시 확인하고 있어요.</p>}
-        {result.stage === 'connecting' && <p>전용 Firefox 창에서 EXILIUM에 로그인하고 기존 기록을 동기화한 뒤 창을 닫으세요.</p>}
-        {result.stage === 'connected' && <p>창을 닫은 뒤 {importing ? '↓' : '↑'} 버튼을 눌러 발주 기록을 동기화하세요.</p>}
-        {result.stage === 'error' && <>
-          <p className={account ? 'transfer-warning' : undefined}>{result.message}</p>
-          <p>처음 연결하거나 로그인이 만료됐다면 ‘Firefox 연결’을 누르세요. Windows 호스트의 전용 창에서
-            EXILIUM에 로그인하고 기존 기록을 동기화한 뒤 창을 닫으세요.</p>
-        </>}
-        {result.stage === 'done' && <>
-          <p>{result.receipt.server} · {result.receipt.uid_masked}</p>
-          <dl className="sync-counts">
-            <div><dt>추가</dt><dd>{result.receipt.changed.toLocaleString('ko-KR')}건</dd></div>
-            <div><dt>이미 일치</dt><dd>{result.receipt.matched.toLocaleString('ko-KR')}건</dd></div>
-          </dl>
-        </>}
-      </div>
-      {!busy && <div className="transfer-actions">
-        {result.stage === 'error' && <button onClick={() => start('connect')}>Firefox 연결</button>}
-        <button className="primary" onClick={() => setResult(null)}>닫기</button>
-      </div>}
-    </dialog>}
-  </>;
 }
 
 export function ZzzTransfer({ account, onSynced, onImported }: Props & { onSynced: OnSynced }) {
@@ -256,7 +211,7 @@ export function ZzzTransfer({ account, onSynced, onImported }: Props & { onSynce
             <dl>
               <div><dt>추가</dt><dd>{done.changed.toLocaleString('ko-KR')}건</dd></div>
               <div><dt>{importing ? '중복' : '일치'}</dt><dd>{done.matched.toLocaleString('ko-KR')}건</dd></div>
-              <div><dt>보류</dt><dd>{done.held?.toLocaleString('ko-KR')}건</dd></div>
+              <div><dt>보류</dt><dd>{done.held.toLocaleString('ko-KR')}건</dd></div>
             </dl>
             <p>{!done.changed ? '추가한 기록이 없어요.' : importing ? '호스트에 저장했어요.'
               : site === 'stardb' ? 'StarDB 반영을 확인했어요.' : '전용 Firefox의 rng.moe 기록에 반영됐어요.'}</p>

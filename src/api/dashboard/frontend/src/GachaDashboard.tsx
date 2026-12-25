@@ -1,5 +1,5 @@
 import React from 'react';
-import GachaTransfer, { ExiliumTransfer, ZzzTransfer } from './GachaTransfer';
+import GachaTransfer, { ZzzTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
   autoCollectStatus, buildHistory, currencyNames, filterHistory, gachaTargetPayload, gachaTargetServers, gameNames, isGachaTargetGame,
@@ -54,8 +54,7 @@ function WinIcon() {
 }
 
 function ItemName({ row, showCopy = true }: { row: Pull; showCopy?: boolean }) {
-  const win = row.pity?.result === 'win'
-    && (row.group === 'character' || (row.group === 'standard' && row.catalogItem?.kind === 'character'));
+  const win = row.group === 'character' && row.pity?.result === 'win';
   return <span>
     <b className={win ? 'item-name character-win' : 'item-name'}>{item(row)}</b>
     {showCopy && row.copy && <span className="copy">{row.copy}</span>}
@@ -430,14 +429,13 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   const account = accounts.find(a => a.game === activeGame && a.server === server && a.uid_masked === uid_masked)
     ?? preferred(activeGame);
   const accountIndex = account ? accounts.indexOf(account) : -1;
-  const onSynced: React.ComponentProps<typeof ExiliumTransfer>['onSynced'] = async (receipt, signal) => {
+  const onSynced = (before: GachaAccount): React.ComponentProps<typeof ZzzTransfer>['onSynced'] => async (receipt, signal) => {
     try {
       await reload(signal, updated => {
         const stored = updated.find(a => a.game === activeGame && a.server === receipt.server
           && a.uid_masked === receipt.uid_masked);
-        // 젠존제 중복 건수에는 같은 입력의 반복 행도 포함된다.
-        const existing = account?.game === 'zzz' ? account.records.length : receipt.matched;
-        if (!stored || stored.records.length < receipt.changed + existing) throw new Error();
+        // 젠존제 중복 건수에는 같은 입력의 반복 행도 포함되므로 동기화 전의 건수와 비교한다.
+        if (!stored || stored.records.length < receipt.changed + before.records.length) throw new Error();
         select({ game: activeGame, server: stored.server, uid_masked: stored.uid_masked });
       });
     } catch {
@@ -499,9 +497,8 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
         </div>
         <div className="record-actions">
           {refreshButton}
-          {activeGame === 'gfl2' ? <ExiliumTransfer account={account} onSynced={onSynced}/>
-            : account?.game === 'zzz' ? <ZzzTransfer key={JSON.stringify([account.server, account.uid_masked])}
-              account={account} onSynced={onSynced} onImported={() => refresh(account)}/>
+          {account?.game === 'zzz' ? <ZzzTransfer key={JSON.stringify([account.server, account.uid_masked])}
+            account={account} onSynced={onSynced(account)} onImported={() => refresh(account)}/>
             : account && <GachaTransfer key={accountIndex} account={account} onImported={() => refresh(account)}/>}
         </div>
       </div>
@@ -510,7 +507,6 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
       account={account}/> : <div className="wrap blank" role="status">
       <h2>아직 {gameNames[activeGame]} 기록이 없습니다.</h2>
       <p>위의 ‘수집 대상 등록’에서 서버와 UID를 등록하면 게임을 실행할 때 기록을 자동으로 모읍니다.</p>
-      {activeGame === 'gfl2' && <p>EXILIUM에 저장한 발주 기록이 있다면 오른쪽 위의 ↓ 버튼으로 가져올 수 있습니다.</p>}
     </div>}
   </main>;
 }
@@ -566,10 +562,10 @@ function BannerStats({ stats, game, scope }: {
                 <LuckBadge luck={pickupLuck}/>
               </> : <strong className="no-contest">해당 없음</strong>}
             </div>
-            {competing && (game === 'gfl2' && !attempts ? <small>반천 판정 자료 없음</small> : <dl>
+            {competing && <dl>
               <div><dt>성공</dt><dd>{count(wins)} / {count(attempts)}회</dd></div>
               <div><dt>기대</dt><dd>{pickupLuck ? (100 * pickupLuck.expected / pickupLuck.n).toFixed(1) + '%' : '—'}</dd></div>
-            </dl>)}
+            </dl>}
           </div>}
         </div>
       )}

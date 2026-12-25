@@ -6,7 +6,6 @@ from decimal import Decimal
 import json
 from pathlib import Path
 
-from src.core.gacha_exilium import exilium_records
 from src.core.star_rail_station import decompress_srs
 
 
@@ -72,7 +71,6 @@ def read_backup_file(path: Path, *, srs_profile: str | None = None, uid: str | N
             return _srs_profile(data, srs_profile, uid)
         if srs_profile is not None or not (
             data.keys() & {"pulls", "nap", "hkrpg", "list"} or data.get("game") == "zzz"
-            or (isinstance(data.get("state"), dict) and "profilesData" in data["state"])
         ):
             raise ValueError
         return data
@@ -401,12 +399,12 @@ def read_history(data: dict, *, game: str, server: str, uid: str, collecting: bo
     if not isinstance(data, dict) or data.get("game", game) != game:
         raise ValueError("지원하지 않는 게임 또는 입력 형식입니다.")
     if game == "gfl2":
+        # 소녀전선2는 호스트가 게임 서버에서 직접 읽은 발주만 받는다. 파일·사이트 가져오기는 없다.
         if not collecting:
-            _check_owner(data, server, uid)
+            raise ValueError("소녀전선2 발주는 호스트 수집으로만 저장합니다.")
         return {
-            "format": "gfl2" if collecting else "exilium", "game": game, "server": server, "uid": uid,
-            "lang": None, "server_verified": True,
-            "records": _gfl2_records(data, server, uid) if collecting else exilium_records(data, server, uid),
+            "game": game, "server": server, "uid": uid, "lang": None, "server_verified": True,
+            "records": _gfl2_records(data, server, uid),
         }
     if "data" in data:
         if game != "zzz":

@@ -803,11 +803,8 @@ def _dashboard_gacha_batch(game: str, batch: list[dict]) -> tuple[list[dict], bo
         if len(batch) == 10 and by_group.keys() == set(range(1, 11)):
             return [by_group[i] for i in range(10, 0, -1)], True
     elif game == "gfl2":
-        # 직접 수집의 묶음 내 순번과 EXILIUM의 누적 발주 번호는 모두 과거순이다.
+        # 수집한 발주의 묶음 내 순번은 과거순이다.
         if all(row.get("is_sorted") and row.get("group") == i for i, row in enumerate(batch, 1)):
-            return batch[::-1], True
-        first = batch[0].get("pull_number")
-        if first and all(row.get("pull_number") == first + i for i, row in enumerate(batch)):
             return batch[::-1], True
     else:
         # 기록 ID는 숫자 문자열이다. 선행 0만 다른 ID나 수동 입력이 섞이면 순서를 단정하지 않는다.
@@ -873,7 +870,7 @@ def get_dashboard_gacha_history(db: Session) -> dict:
             ordered, known = _dashboard_gacha_batch(game, batch)
             local_time = instant.astimezone().isoformat()
             for record in ordered:
-                row = {
+                records.append({
                     "time": local_time,
                     "banner_scheme": "rng.moe" if "timestamp_ms" in record else "game",
                     "banner_type": record["banner_type"],
@@ -882,13 +879,7 @@ def get_dashboard_gacha_history(db: Session) -> dict:
                     "name": record.get("name"),
                     "rank": record.get("rank"),
                     **({"order_known": True} if known else {}),
-                }
-                # 개인 선택을 알 수 없는 발주는 EXILIUM에 명시된 5성 결과만 전달한다.
-                if game == "gfl2" and row["banner_type"] in ("1", "6", "7") and row["rank"] == "5":
-                    status = record.get("wonStatus")
-                    if status == "guarantee" or (status in ("win", "lose") and not record.get("isFirstGuarantee")):
-                        row["wonStatus"] = status
-                records.append(row)
+                })
         accounts.append({
             "game": game,
             "server": server,
@@ -909,9 +900,9 @@ def _same_gacha_record(game: str, left: dict, right: dict, *, importing: bool) -
     if left["item_id"] != right["item_id"] or left["time"] != right["time"]:
         return False
     if game == "gfl2":
-        # 게임 기록의 빈 등급은 EXILIUM 등급과 모순되지 않는다. 저장한 원본은 보완하지 않는다.
-        return left["banner_id"] == right["banner_id"] and (
-            left["rank"] is None or right["rank"] is None or left["rank"] == right["rank"]
+        # 회차 ID는 양쪽 모두 값이 있을 때만 비교한다. 저장분만 비어 있으면 수집할 때 채운다.
+        return left["rank"] == right["rank"] and (
+            left["banner_id"] is None or right["banner_id"] is None or left["banner_id"] == right["banner_id"]
         )
     # rng.moe와 UIGF는 배너 유형 코드 체계가 다르다. 같은 형식이면 유형도 일치해야 한다.
     return (left["banner_type"] == right["banner_type"]
@@ -919,7 +910,10 @@ def _same_gacha_record(game: str, left: dict, right: dict, *, importing: bool) -
 
 
 def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, mode: str, site: str | None = None):
-    """직접 저장과 백업 미리보기 모두 같은 소유자·묶음 단위로 판정한다."""
+    """직접 저장과 백업 미리보기 모두 같은 소유자·묶음 단위로 판정한다.
+
+    추가할 기록과 함께, 회차 ID만 비어 있어 채워야 하는 저장 행(소녀전선2 수집)을 돌려준다.
+    """
     parsed = read_history(data, **owner, collecting=mode == "collect")
     if type(confirm_server) is not bool:
         raise ValueError("서버 확인 값이 올바르지 않습니다.")
@@ -960,6 +954,7 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
 
     history = models.GachaHistory
     stored: dict[str, list] = {}
+    stored_rows: dict[str, list] = {}
     keys = list(groups)
     for start in range(0, len(keys), 500):
         rows = db.query(history).filter_by(**owner).filter(
@@ -969,8 +964,10 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
             stored.setdefault(row.source_key, []).append(
                 {**row.record, "time": gacha_instant(row.record), "offset_minutes": 0}
             )
+            stored_rows.setdefault(row.source_key, []).append(row)
 
     new_keys = set()
+    fills = []
     duplicates = 0
     time_shifted = 0
     for key, group in groups.items():
@@ -998,6 +995,13 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
                     reasons.add("conflict")
                     continue
             duplicates += len(group)
+            if game == "gfl2":
+                # 소녀전선2는 수집으로만 들어온다. 같은 발주인데 저장분의 회차 ID만 비어 있으면
+                # 게임 서버가 준 값으로 채운다. 저장분에 값이 있으면 건드리지 않는다.
+                fills += [
+                    (row, record["banner_id"]) for record, row in zip(group, stored_rows[key])
+                    if row.record["banner_id"] is None and record["banner_id"] is not None
+                ]
         else:
             new_keys.add(key)
             if not grouped:
@@ -1013,11 +1017,12 @@ def _gacha_plan(db: Session, owner: dict, data: dict, *, confirm_server: bool, m
     }
     if time_shifted:
         preview["time_shifted"] = time_shifted
-    return preview, additions
+    return preview, additions, fills
 
 
-def _append_gacha_history(db: Session, owner: dict, additions: list) -> int:
-    if not additions:
+def _append_gacha_history(db: Session, owner: dict, additions: list, fills: list = ()) -> int:
+    """새 기록 추가와 빈 회차 ID 채우기를 한 번에 커밋한다. 추가한 건수를 돌려준다."""
+    if not additions and not fills:
         return 0
     try:
         fields = {"game", "server", "uid", "source_key", "position", "record"}
@@ -1029,6 +1034,8 @@ def _append_gacha_history(db: Session, owner: dict, additions: list) -> int:
             models.GachaHistory(**owner, source_key=key, position=position, record=record)
             for key, position, record in additions
         ])
+        for row, banner_id in fills:
+            row.record = {**row.record, "banner_id": banner_id}
         db.commit()
         return len(additions)
     except Exception:
@@ -1039,7 +1046,7 @@ def _append_gacha_history(db: Session, owner: dict, additions: list) -> int:
 def save_gacha_history(db: Session, *, game: str, server: str, uid: str, data: dict) -> dict:
     """직접 저장은 입력의 서버 근거가 필요하고 기존 기록의 모든 필드를 대조한다."""
     owner = {"game": game, "server": server, "uid": uid}
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=False, mode="save")
+    preview, additions, _ = _gacha_plan(db, owner, data, confirm_server=False, mode="save")
     if "conflict" in preview["reasons"]:
         raise GachaHistoryConflict("저장된 가챠 기록과 내용 또는 횟수가 다릅니다.")
     if preview["reasons"]:
@@ -1053,7 +1060,7 @@ def import_gacha_history(
 ) -> dict:
     """미리보기는 읽기 전용이다. 사용자가 확인한 집계가 여전히 맞을 때만 반영한다."""
     owner = {"game": game, "server": server, "uid": uid}
-    preview, additions = _gacha_plan(db, owner, data, confirm_server=confirm_server, mode="import", site=site)
+    preview, additions, _ = _gacha_plan(db, owner, data, confirm_server=confirm_server, mode="import", site=site)
     if expected is None:
         return preview
     if preview["reasons"] or expected != preview:
@@ -1088,10 +1095,10 @@ def collect_gacha_history(
             **owner, "process_id": process_id, "session_id": session_id, "runtime_token": runtime_token,
         }:
             raise GachaHistoryConflict("게임 실행 또는 가챠 수집 대상이 변경됐습니다.")
-        preview, additions = _gacha_plan(db, owner, data, confirm_server=False, mode="collect")
+        preview, additions, fills = _gacha_plan(db, owner, data, confirm_server=False, mode="collect")
         if preview["reasons"]:
             raise GachaHistoryConflict("확정할 수 없는 가챠 기록이 있습니다.")
-        return {"inserted": _append_gacha_history(db, owner, additions)}
+        return {"inserted": _append_gacha_history(db, owner, additions, fills)}
 
 
 def _settings_to_dict(settings: models.GlobalSettings) -> dict[str, Any]:

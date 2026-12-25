@@ -98,9 +98,20 @@ def test_all_pools_and_pages_are_read_in_order(server):
     pulls = result["pulls"]
     assert [(p["poolType"], p["itemId"], p["raw_order"]) for p in pulls] == [
         (1, "11", 0), (1, "12", 1), (1, "13", 2), (3, "31", 0), (10, "101", 0)]
-    assert all(p["name"] is None and p["rarity"] is None for p in pulls)
+    assert all(p["name"] is None and p["rarity"] is None and p["poolId"] == "9" for p in pulls)
     assert pulls[0]["time"] == "2023-11-14T22:13:20+00:00"
     assert pulls[3]["time"] == "2023-11-14T22:13:21+00:00"
+
+
+@pytest.mark.parametrize("pool_id,expected", [
+    (142001, "142001"), ("142001", "142001"), (0, None), ("0", None), ("", None), (None, None),
+])
+def test_round_id_is_passed_on_and_empty_values_become_none(server, pool_id, expected):
+    from src.core.gacha_history import GFL2_PULL_FIELDS
+
+    server.pages = {3: [ok([{**item(31), "pool_id": pool_id}])]}
+    pull, = gfl2_history.read_gfl2_history(auth(), ACTIVE, lambda: True)["pulls"]
+    assert pull.keys() == GFL2_PULL_FIELDS and pull["poolId"] == expected
 
 
 @pytest.mark.parametrize("url", [
@@ -200,6 +211,9 @@ def test_stops_when_no_longer_current(server):
     ok([{"item": 1, "pool_id": 1}]),
     ok([{"item": 1, "time": 1}]),
     ok([{**item(1), "item": None}]),
+    ok([{**item(1), "pool_id": True}]),
+    ok([{**item(1), "pool_id": 1.5}]),
+    ok([{**item(1), "pool_id": [1]}]),
     ok([item(1, "2026-01-02 03:04:05")]),
     ok([item(1, 1_700_000_000_123_000_000)]),
     ok([item(1, 1.5)]),

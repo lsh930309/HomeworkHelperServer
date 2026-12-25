@@ -7,25 +7,12 @@ import re
 import sys
 import threading
 
-from src.core.gacha_history import MAX_BACKUP_BYTES, parse_backup_json
+from src.core.gacha_history import MAX_BACKUP_BYTES
 from src.utils.app_paths import DEFAULT_APP_NAME, is_testbench_mode
 
 
 _PROFILE_LOCK = threading.Lock()
-_TAB = "button[role=tab][id$='-trigger-sync_backup']"
-_PANEL = "div[role=tabpanel][id$='-content-sync_backup'][data-state=active]"
 _STARDB_POST_LIMIT = 5 * 1024 * 1024
-
-
-def _check_backup(raw: bytes) -> str:
-    if len(raw) > MAX_BACKUP_BYTES:
-        raise ValueError
-    text = raw.decode("utf-8-sig")
-    data = parse_backup_json(text)
-    if (data.get("version") != 2 or not isinstance(data.get("data"), str)
-            or not data["data"] or type(data.get("timestamp")) is not int):
-        raise ValueError
-    return text
 
 
 class _BackupPage:
@@ -56,42 +43,6 @@ class _BackupPage:
             return raw
         finally:
             download.delete()
-
-
-class _ExiliumPage(_BackupPage):
-    url = "https://exilium.xyz/ko/settings"
-
-    def panel(self):
-        self._check_page()
-        panel = self.page.locator(_PANEL)
-        if not panel.is_visible():
-            self.page.locator(_TAB).click()
-        panel.wait_for(state="visible")
-        self._check_page()
-        return panel
-
-    def read(self) -> str:
-        button = self.panel().locator(
-            "button:has(+ form input#backup-file)", has_text=re.compile(r"^\s*Export Backup\s*$", re.I),
-        )
-        return _check_backup(self._download(button, "blob:https://exilium.xyz/", r"exilium-xyz-[^/\\]+\.json"))
-
-    def apply(self, backup: str) -> None:
-        if self.applied:
-            raise OSError
-        raw = backup.encode("utf-8")
-        _check_backup(raw)
-        field = self.panel().locator("form input#backup-file")
-        status = self.page.get_by_text(re.compile(r"^(Backup imported successfully|Failed to import backup)$"))
-        status.wait_for(state="hidden")
-        self._check_page()
-        # 파일 선택 직후 복원이 시작된다. 응답을 잃어도 이 작업에서 재전송하지 않는다.
-        self.applied = True
-        field.set_input_files({"name": "exilium-xyz-host.json", "mimeType": "application/json", "buffer": raw})
-        status.wait_for(state="visible", timeout=30_000)
-        self._check_page()
-        if status.inner_text().strip() != "Backup imported successfully":
-            raise OSError
 
 
 class _StarDBPage(_BackupPage):
@@ -196,10 +147,6 @@ class _RngMoePage(_BackupPage):
         self.page.evaluate("() => new Promise(resolve => setTimeout(resolve, 0))")
 
 
-def exilium_browser(*, setup=False):
-    return _firefox(_ExiliumPage, setup)
-
-
 def zzz_browser(site, *, setup=False):
     if site == "stardb":
         return _firefox(_StarDBPage, setup)
@@ -217,6 +164,7 @@ def _firefox(page_type, setup):
         if os.name != "nt" or is_testbench_mode() or "PYTEST_CURRENT_TEST" in os.environ:
             raise FileNotFoundError
         root = Path(os.environ.get("LOCALAPPDATA", ""))
+        # 폴더 이름만 과거 이름이다. 젠존제 사이트의 로그인이 들어 있어 바꾸지 않는다.
         profile = root / DEFAULT_APP_NAME / "exilium-firefox"
         if (not root.is_absolute() or (not setup and not profile.is_dir())
                 or any(p.is_symlink() or p.is_junction() for p in (profile.parent, profile))):
@@ -239,14 +187,11 @@ def _firefox(page_type, setup):
                     page = pages[0] if pages and pages[0].url == "about:blank" else context.new_page()
                     page.set_default_timeout(15_000)
                     page.goto(page_type.url, wait_until="domcontentloaded", timeout=30_000)
-                    browser = page_type(page)
                     if setup:
-                        if page_type is _ExiliumPage:
-                            browser.panel()
                         page.wait_for_event("close", timeout=600_000)
                         yield None
                     else:
-                        yield browser
+                        yield page_type(page)
                 finally:
                     context.close()
         except PlaywrightError:

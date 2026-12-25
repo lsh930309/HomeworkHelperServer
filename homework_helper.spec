@@ -22,7 +22,7 @@ if sys.platform == 'win32':
     with sync_playwright() as pw:
         firefox = Path(pw.firefox.executable_path)
     if not firefox.is_file():
-        raise RuntimeError('EXILIUM용 Firefox 실행 파일이 없습니다.')
+        raise RuntimeError('가챠 동기화용 Firefox 실행 파일이 없습니다.')
     firefox_entry = firefox.relative_to(Path(playwright.__file__).parent.parent)
     browser_root = next(path for path in firefox_entry.parents if path.name == '.local-browsers')
     firefox_tree = browser_root / firefox_entry.relative_to(browser_root).parts[0]
@@ -130,7 +130,7 @@ if sys.platform == 'win32':
             or Path(entry[0]).is_relative_to(firefox_tree)
         ]
     if not any(Path(entry[0]) == firefox_entry for entry in (*a.datas, *a.binaries)):
-        raise RuntimeError('EXILIUM용 Firefox가 패키지에 포함되지 않았습니다.')
+        raise RuntimeError('가챠 동기화용 Firefox가 패키지에 포함되지 않았습니다.')
 
 pyz = PYZ(a.pure)
 

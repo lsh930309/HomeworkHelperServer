@@ -1,7 +1,9 @@
 """합성 사이트와 격리 DB로 젠존제 동기화의 계정·쓰기·재조회 경계를 확인한다."""
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import partial
 import json
+import sys
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -388,3 +390,45 @@ def test_rng_page_checks_download_source_and_reopens_after_one_restore(resource_
     assert browser.read() == text
     assert page.reload.called
     assert download.delete.call_count == 3
+
+
+@pytest.mark.parametrize("name,url", [
+    ("stardb", "https://stardb.gg/ko/account"),
+    ("rngmoe", "https://zzz.rng.moe/en/settings"),
+])
+def test_gacha_setup_waits_for_the_designated_window_and_reuses_only_it(
+    resource_test_isolation, monkeypatch, tmp_path, name, url,
+):
+    service = gacha_firefox
+    # 모듈에 실제 실행 파일·환경·Playwright를 노출하지 않고 전용 창 수명만 검사한다.
+    fx = MagicMock()
+    fx.executable_path = str(tmp_path / "fake-browser")
+    (tmp_path / "fake-browser").touch()
+    context = fx.launch_persistent_context.return_value
+    page = MagicMock(url="about:blank")
+    page.goto.side_effect = lambda url, **_: setattr(page, "url", url)
+    context.pages = [page]
+    playwright = MagicMock()
+    playwright.return_value.__enter__.return_value.firefox = fx
+    fake = SimpleNamespace(sync_playwright=playwright, Error=RuntimeError)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake)
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="nt", environ={"LOCALAPPDATA": str(tmp_path)}))
+    monkeypatch.setattr(service, "is_testbench_mode", lambda: False)
+    expected = tmp_path / service.DEFAULT_APP_NAME / "exilium-firefox"
+    open_browser = partial(service.zzz_browser, name)
+    with pytest.raises(FileNotFoundError), open_browser():
+        pytest.fail("최초 연결 전 다른 프로필을 사용했습니다.")
+    fx.launch_persistent_context.assert_not_called()
+    with open_browser(setup=True):
+        assert page.wait_for_event.call_args.args == ("close",)
+        assert page.goto.call_args.args == (url,)
+        context.new_page.assert_not_called()
+        with pytest.raises(BlockingIOError), open_browser(setup=True):
+            pytest.fail("전용 프로필 동시 진입")
+    expected.mkdir(parents=True, exist_ok=True)
+    with open_browser():
+        pass
+    first, second = fx.launch_persistent_context.call_args_list
+    assert first.args == second.args == (expected,)
+    assert first.kwargs["headless"] is False and second.kwargs["headless"] is True
+    assert context.close.call_count == 2

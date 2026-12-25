@@ -378,7 +378,11 @@ def attach_catalog(accounts: list[dict]) -> None:
 
 
 def attach_featured(accounts: list[dict], schedules: dict[str, list[dict]]) -> None:
-    """획득 시점에 공개 픽업임이 확인된 품목만 대시보드 응답에 표시한다."""
+    """대시보드 응답의 최고 등급 행에 픽업 여부(`featured`)를 붙인다.
+
+    명조·젠레스 존 제로는 획득 시점의 공개 일정으로 확인된 픽업만 true로 표시한다.
+    소녀전선2는 `attach_catalog`가 붙인 도감 등급을 쓰므로 그 뒤에 호출한다.
+    """
     pools = {
         ("wuwa", "game", "1"): "1",
         ("zzz", "game", "2"): "2", ("zzz", "game", "3"): "3",
@@ -391,7 +395,7 @@ def attach_featured(accounts: list[dict], schedules: dict[str, list[dict]]) -> N
             continue
         if game == "gfl2":
             if server == "haoplay-kr":
-                _attach_gfl2_featured(account["records"], windows)
+                _attach_gfl2_featured(account, windows)
             continue
         if game == "wuwa" and server in ("asia", "sea", "hmt"):
             rank, margin = "5", 0
@@ -431,17 +435,21 @@ def attach_featured(accounts: list[dict], schedules: dict[str, list[dict]]) -> N
                 row["featured"] = True
 
 
-def _attach_gfl2_featured(records: list[dict], windows: list[dict]) -> None:
-    """한국판 발주 표로 한정 인형(3)·무기(4) 발주의 5성을 판정한다.
+def _attach_gfl2_featured(account: dict, windows: list[dict]) -> None:
+    """한국판 발주 표로 한정 발주(지정 3·군비 강화 4·맞춤·복각 인형 6·무기 7)의 5성을 판정한다.
 
-    한 회차에 같은 유형의 배너가 여러 개 열리므로 획득 시각에 열린 같은 유형 배너의 픽업 5성 합집합에 있으면
-    `featured: true`, 그 밖에 상시 발주 5성이면 `featured: false`다. 둘 다 아니면 붙이지 않는다.
-    선택형(6·7) 등 다른 유형은 개인의 선택을 알 수 없어 판정하지 않는다.
+    상시 발주 5성이면 `featured: false`(반천 실패), 그 밖의 5성이면 `featured: true`다.
+    지정·군비 강화는 상시 5성이 픽업인 회차가 있고 같은 유형의 배너가 동시에 여러 개 열리므로,
+    획득 시각에 열린 같은 유형 배너의 픽업 5성 합집합에 있으면 상시 5성이어도 true다.
+    맞춤·복각은 고를 수 있는 후보가 상시 5성과 겹치지 않아 회차 없이 상시 목록만으로 판정한다.
+    저장된 등급이 비어 있으면 화면과 같이 `attach_catalog`가 먼저 붙인 도감 등급으로 5성을 가린다.
     """
     standard = {item for window in windows if window["type"] == "1" for item in window["items"]}
-    for row in records:
-        kind = row.get("banner_type")
-        if kind not in ("3", "4") or row.get("banner_scheme") != "game" or row.get("rank") not in (None, "5"):
+    catalog = account.get("catalog", {})
+    for row in account["records"]:
+        kind, item_id = row.get("banner_type"), row.get("item_id")
+        rank = row.get("rank") or catalog.get(item_id, {}).get("rank")
+        if kind not in ("3", "4", "6", "7") or row.get("banner_scheme") != "game" or rank != "5":
             continue
         try:
             instant = datetime.fromisoformat(row.get("time"))
@@ -450,8 +458,6 @@ def _attach_gfl2_featured(records: list[dict], windows: list[dict]) -> None:
         if instant.tzinfo is None:
             continue
         stamp = instant.timestamp()
-        item_id = row.get("item_id")
-        if any(w["type"] == kind and w["start"] <= stamp < w["end"] + 1 and item_id in w["items"] for w in windows):
-            row["featured"] = True
-        elif item_id in standard:
-            row["featured"] = False
+        row["featured"] = item_id not in standard or any(
+            w["type"] == kind and w["start"] <= stamp < w["end"] + 1 and item_id in w["items"] for w in windows
+        )
