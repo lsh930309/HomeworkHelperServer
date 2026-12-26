@@ -2,7 +2,7 @@ import React from 'react';
 import GachaTransfer, { ZzzTransfer } from './GachaTransfer';
 import { catalogArt, gameLogo, itemArt, watchCatalog, withItemNames } from './gachaArt';
 import {
-  autoCollectStatus, buildHistory, currencyNames, filterHistory, gachaTargetPayload, gachaTargetServers, gameNames, isGachaTargetGame,
+  autoCollectStatus, buildHistory, filterHistory, gachaTargetPayload, gachaTargetServers, gameNames, isGachaTargetGame,
   matchesPool, periodRange, selectionStats, summarize, type GachaTargetGame,
   type Banner, type GachaAccount, type GachaFilters, type GachaPeriod, type Luck, type Milestone, type Pull,
 } from './gachaHistory';
@@ -511,75 +511,78 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
   </main>;
 }
 
-function LuckBadge({ luck }: { luck: Luck | null }) {
-  if (!luck) return null;
+function LuckBadge({ luck }: { luck: Luck }) {
+  // 한 번의 결과로 운을 평가하지 않는다.
+  if (luck.n < 2) return null;
   if ('deltaPulls' in luck) {
     const diff = luck.deltaPulls;
-    if (!diff) return <span className="luck-delta neutral"><b>기대와 같음</b></span>;
-    return <span className={'luck-delta ' + (diff < 0 ? 'positive' : 'negative')}>
-      <span>기대보다</span> <b>{Math.abs(diff).toFixed(1)}회 {diff < 0 ? '적게 · 운 좋음' : '더 · 운 나쁨'}</b>
-    </span>;
+    if (!diff) return <b className="luck-delta neutral">기대와 같음</b>;
+    return <b className={'luck-delta ' + (diff < 0 ? 'positive' : 'negative')}>
+      {Math.abs(diff).toFixed(1)}회 {diff < 0 ? '적게 · 운 좋음' : '더 · 운 나쁨'}
+    </b>;
   }
   const magnitude = Math.abs(luck.deltaPp).toFixed(2);
   const [tone, sign, assessment] = magnitude === '0.00' ? ['neutral', '', '기대 수준']
     : luck.deltaPp > 0 ? ['positive', '+', '운 좋음'] : ['negative', '−', '운 나쁨'];
-  return <span className={'luck-delta ' + tone}>
-    <b>{sign}{magnitude}%p · {assessment}</b>
-  </span>;
+  return <b className={'luck-delta ' + tone}>{sign}{magnitude}%p · {assessment}</b>;
 }
+
+// 실측값 바로 옆에 같은 단위의 기댓값을 두고 둘의 차이를 이어 붙인다.
+function StatValue({ value, luck, worst }: { value: string | null; luck: Luck | null; worst?: React.ReactNode }) {
+  return <div className="stat-value">
+    <strong>{value ?? '—'}</strong>
+    {(luck || worst) && <div className="stat-reference">
+      {luck && <span>기대 <b>{'deltaPulls' in luck ? (luck.expected / luck.n).toFixed(1) + '회'
+        : (100 * luck.expected / luck.n).toFixed(1) + '%'}</b></span>}
+      {luck && <LuckBadge luck={luck}/>}
+      {worst}
+    </div>}
+  </div>;
+}
+
+const statTitles = ['최고 등급 평균 스택', '반천 성공률', '픽업 획득 평균'];
+const noContest = <div className="stat-value"><strong className="no-contest">해당 없음</strong></div>;
 
 function BannerStats({ stats, game, scope }: {
   stats: ReturnType<typeof selectionStats>; game: GachaAccount['game']; scope: string;
 }) {
-  const { models, pricedPulls, currency, won } = stats;
-  const currencyName = currencyNames[game];
+  const { models, won } = stats;
   const paired = models.length === 2 && models.every(model => !model.competing);
+  const cells = models.map(({ key, label, average, intervals, stackLuck, competing, winRate, pickupLuck, pickupCost, pickupWorst }) => ({
+    key, label,
+    // 초보자 추가 구간이 섞인 평균은 첫 보장의 기댓값과 기준이 달라 나란히 두지 않는다.
+    stack: <StatValue value={average === null ? null : average.toFixed(1) + '회'}
+      luck={stackLuck?.n === intervals ? stackLuck : null}/>,
+    rate: competing ? <StatValue value={winRate === null ? null : winRate.toFixed(1) + '%'} luck={pickupLuck}/> : noContest,
+    worst: pickupWorst && <span className="stat-worst">
+      최악 {pickupWorst.min < pickupWorst.max && pickupWorst.min + '~'}{pickupWorst.max}회
+    </span>,
+    cost: (worst?: React.ReactNode) => competing ? <StatValue luck={pickupCost} worst={worst}
+      value={pickupCost && (pickupCost.observed / pickupCost.n).toFixed(1) + '회'}/> : noContest,
+  }));
   return <section className="account-stats" aria-label={scope + ' 통계'}>
-    <h3>{scope} <span>· 전체 기간{paired && ' · 반천 성공률 해당 없음'}</span></h3>
-    <div className={'stat-panels' + (paired ? ' paired' : models.length > 1 ? ' combined' : '')}>
-      {models.map(({ key, label, average, intervals, stackLuck, competing, winRate, wins, attempts, pickupLuck }) =>
-        <div className="stat-model" key={key}>
-          {models.length > 1 && !paired && <h4>{label}</h4>}
-          <div className="stat-panel stack-stat">
-            <div className="stat-main">
-              <span>{paired ? label : '최고 등급'} 평균 스택</span>
-              <strong>{average === null ? '—' : average.toFixed(1) + '회'}</strong>
-              <LuckBadge luck={stackLuck}/>
-            </div>
-            <dl>
-              <div><dt>완결 구간</dt><dd>{count(intervals)}개</dd></div>
-              {stackLuck && stackLuck.n !== intervals && <div>
-                <dt>{count(stackLuck.n)}개 구간 기준</dt><dd>{(stackLuck.observed / stackLuck.n).toFixed(1)}회</dd>
-              </div>}
-              <div><dt>기대</dt><dd>{stackLuck ? (stackLuck.expected / stackLuck.n).toFixed(1) + '회' : '—'}</dd></div>
-            </dl>
-          </div>
-          {!paired && <div className="stat-panel pickup-stat">
-            <div className="stat-main">
-              <span>반천 성공률</span>
-              {competing ? <>
-                <strong>{winRate === null ? '—' : winRate.toFixed(1) + '%'}</strong>
-                <LuckBadge luck={pickupLuck}/>
-              </> : <strong className="no-contest">해당 없음</strong>}
-            </div>
-            {competing && <dl>
-              <div><dt>성공</dt><dd>{count(wins)} / {count(attempts)}회</dd></div>
-              <div><dt>기대</dt><dd>{pickupLuck ? (100 * pickupLuck.expected / pickupLuck.n).toFixed(1) + '%' : '—'}</dd></div>
-            </dl>}
-          </div>}
-        </div>
-      )}
+    <h3>{scope} <span>· 전체 기간{paired && ' · 반천 성공률·픽업 획득 평균 해당 없음'}</span></h3>
+    <div className={'stat-panels' + (paired ? ' paired' : '')}>
+      {paired ? cells.map(({ key, label, stack }) =>
+        <div className="stat-panel" key={key}><span>{label} 평균 스택</span>{stack}</div>
+      ) : cells.length > 1 ? <div className="stat-panel stat-table"><table>
+        <thead><tr><td/>{statTitles.map(title => <th key={title} scope="col">{title}</th>)}</tr></thead>
+        <tbody>{cells.map(({ key, label, stack, rate, worst, cost }) => <tr key={key}>
+          <th scope="row">{label}</th>
+          {[stack, rate, cost(worst)].map((cell, i) => <td key={i} data-title={statTitles[i]}>{cell}</td>)}
+        </tr>)}</tbody>
+      </table></div> : cells.map(({ key, stack, rate, worst, cost }) => <React.Fragment key={key}>
+        <div className="stat-panel"><span>{statTitles[0]}</span>{stack}</div>
+        <div className="stat-panel"><span>{statTitles[1]}</span>{rate}</div>
+        <div className="stat-panel"><span>{statTitles[2]}</span>{worst}{cost()}</div>
+      </React.Fragment>)}
       {!models.length && <p>스택·반천 집계 대상 없음</p>}
       <div className="stat-panel cost-stat">
-        <div className="stat-main">
-          <span>누적 원화 환산</span>
+        <span>누적 원화 환산</span>
+        <div className="stat-value">
           <strong>{won === null ? '—' : count(won) + '원'}</strong>
           {won !== null && <small>{game === 'gfl2' ? '추정액 · ' : ''}무료 재화 포함</small>}
         </div>
-        <dl>
-          <div><dt>환산</dt><dd>{count(pricedPulls)}회</dd></div>
-          <div><dt>{currencyName}</dt><dd>{count(currency)}개</dd></div>
-        </dl>
       </div>
     </div>
   </section>;

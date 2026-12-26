@@ -490,8 +490,8 @@ test('젠존제 계정 전체와 개별 선택 모두 캐릭터 50%와 무기 75
   })).reverse();
   const data = history(records, 'zzz');
   const select = pool => statsFor(data, 'zzz', pool);
-  const { models, pricedPulls } = select('');
-  assert.equal(pricedPulls, 11);
+  const { models, won } = select('');
+  assert.equal(won, 25921);
   assert.deepEqual(models.map(m => m.key), ['character', 'weapon', 'game:1']);
   const [character, weapon, standard] = models;
   // 캐릭터 1·2·1·1회 중 한 번은 픽뚫 뒤 확정이므로 반천 3전만 비교한다.
@@ -507,11 +507,11 @@ test('젠존제 계정 전체와 개별 선택 모두 캐릭터 50%와 무기 75
   assert.deepEqual([standard.intervals, standard.average, standard.competing, standard.pickupLuck], [2, 1, false, null]);
   close(standard.stackLuck.expected, 105.80848206);
   assert.equal(standard.stackLuck.deltaPulls, -51.9);
-  for (const [pool, group, model, count] of [
-    ['game:2', 'character', character, 5], ['game:3', 'weapon', weapon, 4],
+  for (const [pool, group, model, won] of [
+    ['game:2', 'character', character, 11782], ['game:3', 'weapon', weapon, 9426],
   ]) {
     const card = select(pool);
-    assert.equal(card.pricedPulls, count);
+    assert.equal(card.won, won);
     assert.equal(card.models.length, 1);
     assert.equal(card.models[0].key, pool);
     assert.equal(card.models[0].competing, true);
@@ -536,14 +536,14 @@ test('분류로 돌아오면 같은 모델의 복각·콜라보를 합치고 진
     pull('2026-01-01', '3', { banner_type: '8' }),
   ]);
   const select = pool => statsFor(data, 'wuwa', pool);
-  for (const [pool, count, mean, rate, won] of [
-    ['game:1', 2, 1, 0, 4713], ['game:12', 3, 3, 100, 7069], ['game:2', 1, 1, null, 2356],
-    ['game:8', 1, null, null, 2356], ['character', 7, 5 / 3, 200 / 3, 16495],
+  for (const [pool, mean, rate, won] of [
+    ['game:1', 1, 0, 4713], ['game:12', 3, 100, 7069], ['game:2', 1, null, 2356],
+    ['game:8', null, null, 2356], ['character', 5 / 3, 200 / 3, 16495],
   ]) {
-    const { models, pricedPulls, currency, won: cost } = select(pool);
+    const { models, won: cost } = select(pool);
     assert.equal(models.length, 1);
     assert.deepEqual([models[0].key, models[0].average, models[0].winRate], [pool, mean, rate]);
-    assert.deepEqual([pricedPulls, currency, cost], [count, count * 160, won]);
+    assert.equal(cost, won);
   }
   assert.deepEqual(select('').models.map(m => [m.key, m.intervals, m.competing]),
     [['character', 3, true], ['weapon', 1, false]]);
@@ -560,7 +560,7 @@ test('상시 공명자와 상시 무기는 같은 분류에서도 별개로 비�
   const stats = statsFor(data, 'wuwa', 'standard');
   assert.deepEqual(stats.models.map(m => [m.label, m.average, m.competing, m.pickupLuck]),
     [['상시 공명자', 1, false, null], ['상시 무기', 2, false, null]]);
-  assert.equal(stats.pricedPulls, 3);
+  assert.equal(stats.won, 7069);
   assert.deepEqual(statsFor(data, 'wuwa', 'game:4').models, [stats.models[1]]);
 });
 
@@ -629,10 +629,10 @@ test('원화는 일반 충전 기준으로 계정 합산 뒤 한 번만 반올�
   const cost = (game, types) => statsFor(history(types.map(banner_type => pull('2026-01-01', '3', { banner_type })), game), game);
   for (const [game, discounted, regular] of [['wuwa', '5', '6'], ['hsr', '2', '1']]) {
     const stats = cost(game, [...Array(10).fill(discounted), regular, '999']);
-    assert.deepEqual([stats.pricedPulls, stats.currency, stats.won], [11, 1440, 21208]);
+    assert.equal(stats.won, 21208);
   }
   const zzz = cost('zzz', [...Array(10).fill('1'), '5']);
-  assert.deepEqual([zzz.pricedPulls, zzz.currency, zzz.won], [10, 1600, 23564]);
+  assert.equal(zzz.won, 23564);
   assert.equal(cost('wuwa', ['7']).won, null);
   assert.equal(cost('zzz', ['5']).won, null);
   assert.equal(cost('hsr', []).won, null);
@@ -765,12 +765,10 @@ test('소녀전선2는 인형만 배너를 넘어서 획득 차수를 세며 동
 test('소녀전선2는 150개, 초보자만 120개로 계산하며 선택한 발주만 한국 일반 충전 가치로 환산한다', () => {
   const types = ['1', '3', '4', '6', '7', ...Array(10).fill('5'), '8', '9', '10', '999'];
   const data = history(types.map(banner_type => pull('2026-01-01', '3', { banner_type, banner_id: '42' })), 'gfl2');
-  for (const [key, count, units, won] of [
-    ['', 15, 1950, 31374], ['character', 2, 300, 4827], ['game:7:42', 1, 150, 2413],
-    ['game:5', 10, 1200, 19307], ['other', 0, 0, null],
+  for (const [key, won] of [
+    ['', 31374], ['character', 4827], ['game:7:42', 2413], ['game:5', 19307], ['other', null],
   ]) {
-    const stats = statsFor(data, 'gfl2', key);
-    assert.deepEqual([stats.pricedPulls, stats.currency, stats.won], [count, units, won], key);
+    assert.equal(statsFor(data, 'gfl2', key).won, won, key);
   }
 });
 
@@ -852,4 +850,156 @@ test('소녀전선2 초보자 발주는 첫 5성 뒤에도 총 50회까지 열�
   const full = history(Array.from({ length: 50 }, (_, i) => pull('2026-05-' + String(i % 28 + 1).padStart(2, '0'), i ? '3' : '5',
     { banner_type: '5' })), 'gfl2').banners[0];
   assert.equal(full.reason, '배너 종료');
+});
+
+// 오래된 순서의 구간 목록을 최신순 기록으로 만든다. n회째가 최고 등급이며 open이면 아직 얻지 못한 뽑기 n회다.
+const timeline = (segments, top = '5') => segments.flatMap(({ n, open, ...hit }) =>
+  Array.from({ length: n }, (_, i) => !open && i === n - 1 ? { ...hit, rank: top }
+    : { banner_type: hit.banner_type, banner_id: hit.banner_id, rank: '3' }))
+  .map(({ rank, ...fields }, i) => pull('', rank, {
+    ...fields, time: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+  })).reverse();
+const won = (n, fields) => ({ n, item_id: '1404', banner_type: '1', ...fields });
+const lost = (n, fields) => won(n, { item_id: '1104', ...fields });
+const unsure = (n, fields) => won(n, { item_id: '88888', ...fields });
+const open = (n, fields) => won(n, { open: true, ...fields });
+const costOf = (segments, game) =>
+  singleModel(history(timeline(segments, game === 'zzz' ? '4' : '5'), game), game).pickupCost;
+function sameCost(actual, n, observed, expected, deltaPulls) {
+  assert.ok(actual, '픽업 획득 평균이 있어야 한다');
+  assert.deepEqual([actual.n, actual.observed, actual.deltaPulls], [n, observed, deltaPulls]);
+  close(actual.expected, expected);
+}
+
+test('픽업 획득 평균은 직전 픽업 다음부터 이번 픽업까지 픽뚫과 확천을 합산하고 기존 통계는 바꾸지 않는다', () => {
+  // 명조 기대 = 1 ÷ 1.8% × 1.5 = 83.3333회.
+  sameCost(costOf([won(5), won(10), won(20)]), 2, 30, 166.66666667, -68.3);
+  const model = singleModel(history(timeline([won(1), lost(30), won(70)])));
+  sameCost(model.pickupCost, 1, 100, 83.33333333, 16.7);
+  close(model.average, 101 / 3);
+  assert.deepEqual([model.intervals, model.wins, model.attempts], [3, 1, 2]);
+  assert.deepEqual([model.stackLuck.n, model.stackLuck.observed, model.stackLuck.deltaPulls], [3, 101, -21.9]);
+  close(model.stackLuck.expected, 166.66666667);
+});
+
+test('픽업 획득 평균은 저장 첫 구간과 픽업을 아직 얻지 못한 구간을 빼고 완결 구간이 없으면 비운다', () => {
+  for (const segments of [
+    [open(20)], [won(30)], [lost(30)], [lost(30), won(40)],
+    [won(1), open(20)], [won(1), lost(30)], [won(1), lost(30), open(20)],
+  ]) assert.equal(costOf(segments), null);
+  // 저장 전부터 이어졌을 수 있는 픽뚫·확천은 버리고 그 픽업 다음부터 센다.
+  sameCost(costOf([lost(30), won(40), won(7)]), 1, 7, 83.33333333, -76.3);
+  sameCost(costOf([won(1), won(10), lost(30), open(20)]), 1, 10, 83.33333333, -73.3);
+});
+
+test('픽업 획득 평균은 판정·횟수를 확정할 수 없는 구간만 빼고 픽업을 확인한 다음 구간부터 다시 센다', () => {
+  assert.equal(costOf([won(1), unsure(20)]), null);
+  assert.equal(costOf([won(1), unsure(20), won(30)]), null);
+  assert.equal(costOf([won(1), lost(5), unsure(20), won(30)]), null);
+  assert.equal(costOf([won(1), won(81)]), null);
+  sameCost(costOf([won(1), won(10), unsure(20), won(30), won(40), won(50)]), 3, 100, 250, -50);
+  // 확천이어야 할 자리의 픽뚫은 모순이라 다음 픽업까지 버린다.
+  sameCost(costOf([won(1), lost(5), lost(6), won(7), won(8)]), 1, 8, 83.33333333, -75.3);
+  // 판정 미상 뒤의 픽뚫은 직전 픽업을 모르므로 그 확천까지 버리고 다음 픽업부터 센다.
+  sameCost(costOf([won(1), unsure(20), lost(5), won(6), won(7)]), 1, 7, 83.33333333, -76.3);
+  // 구간 안에 등급을 모르는 뽑기가 있으면 횟수를 확정할 수 없다.
+  const records = timeline([won(1), won(10)]);
+  assert.equal(singleModel(history(records.with(4, { ...records[4], rank: null }))).pickupCost, null);
+});
+
+test('픽업 획득 기대는 배너의 종합 확률과 픽업 확률로 정하고 회차 ID가 바뀌어도 이어지는 배너는 합산한다', () => {
+  for (const [game, banner_type, pickup, miss, expected, deltaPulls, phases = []] of [
+    ['wuwa', '1', '1404', '1104', 83.33333333, -43.3],
+    ['wuwa', '12', '1404', '1104', 83.33333333, -43.3],
+    ['zzz', '2', '1191', '1211', 93.75, -53.8],
+    ['zzz', '102', '1401', '1211', 93.75, -53.8, ['2002001', '2002001']],
+    ['zzz', '3', '14119', '14110', 62.5, -22.5],
+    ['hsr', '11', '1308', '1104', 93.75, -53.8],
+    ['hsr', '12', '23001', '23002', 66.84491979, -26.8],
+    ['gfl2', '3', '1066', '1066', 79.36507937, -39.4, ['301', '302']],
+    ['gfl2', '4', '10002', '10002', 57.33944954, -17.3, ['401', '402']],
+  ]) {
+    const judged = featured => game === 'gfl2' ? { featured } : {};
+    const segment = (n, item_id, featured, banner_id = null) => ({ n, banner_type, item_id, banner_id, ...judged(featured) });
+    sameCost(costOf([
+      segment(1, pickup, true, phases[0]), segment(15, miss, false, phases[0]), segment(25, pickup, true, phases[1]),
+    ], game), 1, 40, expected, deltaPulls);
+  }
+});
+
+test('픽업 획득 평균은 픽업 100%·상시·초보자 배너에서 비운다', () => {
+  for (const [game, types] of [
+    ['wuwa', ['2', '3', '4', '5', '13']], ['zzz', ['1', '5']], ['hsr', ['1', '2']], ['gfl2', ['1', '5']],
+  ]) for (const banner_type of types) {
+    const hit = { banner_type, item_id: '21020015', featured: true };
+    const model = singleModel(history(timeline([won(3, hit), won(4, hit), won(5, hit)], game === 'zzz' ? '4' : '5'), game), game);
+    assert.deepEqual([model.intervals, model.pickupCost], [3, null], game + '/' + banner_type);
+  }
+});
+
+test('소녀전선2 선택 발주의 픽업 획득 평균은 회차 첫 구간을 확천 기대로 세고 회차끼리 잇지 않는다', () => {
+  for (const [banner_type, first, later, deltas] of [
+    ['6', 52.91005291, 79.36507937, [-42.9, -51.1, -55.6, -44.4]],
+    ['7', 45.87155963, 57.33944954, [-35.9, -36.6, -41.1, -37.4]],
+  ]) {
+    const at = (banner_id, featured) => ({ banner_type, banner_id, featured });
+    const cost = (...segments) => costOf(segments, 'gfl2');
+    const [a, miss, b] = [at('61', true), at('61', false), at('62', true)];
+    assert.equal(cost(open(10, a)), null);
+    sameCost(cost(won(10, a)), 1, 10, first, deltas[0]);
+    sameCost(cost(won(10, a), won(20, a)), 2, 30, first + later, deltas[1]);
+    sameCost(cost(won(10, a), won(5, miss), won(6, a)), 2, 21, first + later, deltas[2]);
+    // 앞 회차의 픽뚫과 남은 스택은 새 회차의 첫 구간에 더하지 않는다.
+    sameCost(cost(won(10, a), won(5, miss), open(3, a), won(7, b)), 2, 17, first * 2, deltas[3]);
+    // 회차 첫 5성의 판정이 없으면 그 뒤에 확인한 픽업 다음부터 센다.
+    sameCost(cost(won(10, at('61')), won(5, a), won(6, a)), 1, 6, later, banner_type === '6' ? -73.4 : -51.3);
+  }
+});
+
+test('분류로 묶은 픽업 획득 평균은 시간이 섞인 두 배너를 각각의 구간으로 센다', () => {
+  const other = { banner_type: '12' };
+  const data = history(timeline([
+    won(1), won(1, other), open(4), lost(10, other), won(3), won(20, other),
+    lost(2), won(5, other), won(10), open(6, other),
+  ]));
+  const cost = pool => statsFor(data, 'wuwa', pool).models[0].pickupCost;
+  // 일반 한정은 4+3, 2+10회, 복각은 10+20, 5회다.
+  sameCost(cost('game:1'), 2, 19, 166.66666667, -73.8);
+  sameCost(cost('game:12'), 2, 35, 166.66666667, -65.8);
+  for (const pool of ['character', '']) sameCost(cost(pool), 4, 54, 333.33333333, -69.8);
+});
+
+test('픽업 획득 최악 값은 반천 배너의 보장 상한 두 배이며 완결 구간이 없어도 보인다', () => {
+  for (const [game, banner_type, max, miss] of [
+    ['wuwa', '1', 160, '1104'], ['wuwa', '12', 160, '1104'],
+    ['zzz', '2', 180, '1211'], ['zzz', '3', 160, '14110'],
+    ['hsr', '11', 180, '1104'], ['hsr', '12', 160, '23002'],
+    ['gfl2', '3', 160, '1066'], ['gfl2', '4', 140, '10002'],
+  ]) {
+    const worst = segments => singleModel(history(timeline(segments, game === 'zzz' ? '4' : '5'), game), game).pickupWorst;
+    const hit = { banner_type, item_id: miss, featured: false };
+    for (const segments of [[open(3, hit)], [lost(3, hit)]]) {
+      assert.deepEqual(worst(segments), { min: max, max }, game + '/' + banner_type);
+    }
+  }
+  assert.deepEqual(singleModel(history(timeline([won(1), won(10)]))).pickupWorst, { min: 160, max: 160 });
+  // 픽업 경쟁이 없으면 최악 값도 없다.
+  assert.equal(singleModel(history(timeline([won(3, { banner_type: '2', item_id: '21020015' })]))).pickupWorst, null);
+});
+
+test('소녀전선2 선택 발주의 최악 값은 회차 첫 구간이 상한 한 번이고 분류로 묶으면 실제 구간의 범위다', () => {
+  for (const [banner_type, fixed, cap] of [['6', '3', 80], ['7', '4', 70]]) {
+    const at = (banner_id, featured = true) => ({ banner_type, banner_id, featured });
+    const worst = (...segments) => singleModel(history(timeline(segments), 'gfl2'), 'gfl2').pickupWorst;
+    const once = { min: cap, max: cap }, twice = { min: cap * 2, max: cap * 2 }, both = { min: cap, max: cap * 2 };
+    assert.deepEqual(worst(open(3, at('61'))), once);
+    assert.deepEqual(worst(won(3, at('61'))), once);
+    assert.deepEqual(worst(won(3, at('61')), won(4, at('62'))), once);
+    assert.deepEqual(worst(won(3, at('61')), won(4, at('61'))), both);
+    // 첫 5성의 판정이 없으면 다음에 완결될 구간은 반천에서 시작한다.
+    assert.deepEqual(worst(won(3, at('61', null))), twice);
+    const pickup = { banner_type: fixed, featured: true };
+    assert.deepEqual(worst(won(1, pickup), won(2, pickup)), twice);
+    assert.deepEqual(worst(won(1, pickup), won(2, pickup), won(3, at('61'))), both);
+  }
 });

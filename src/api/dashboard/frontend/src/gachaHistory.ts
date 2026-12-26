@@ -276,7 +276,6 @@ const charges = {
   // 소녀전선2는 일반 충전 6,480 + 상시 추가 1,600을 기준으로 추산한다. 초보자 10회에는 8장을 쓴다.
   gfl2: { perPull: 150, discounted: 120, won: 130000, currency: 8080, discountPool: 'game:5' },
 };
-export const currencyNames = { wuwa: '별의 소리', zzz: '폴리크롬', hsr: '성옥', gfl2: '붕괴결정 샤드' };
 
 // 일반 구간은 종합 확률의 역수, 첫 50회 보장은 기본 확률로 50회까지 누적한 기대 횟수다.
 function firstFifty(base: number) {
@@ -312,16 +311,23 @@ function pickupLuck(n: number, observed: number, expected: number) {
 
 export type Luck = NonNullable<ReturnType<typeof stackLuck> | ReturnType<typeof pickupLuck>>;
 
-function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup: BannerType[3]) {
+function modelStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[], pickup: BannerType[3]) {
   let intervals = 0, total = 0, wins = 0, attempts = 0;
   let stackCount = 0, stackTotal = 0, stackExpected = 0;
-  for (const { row, segment, previous } of milestones) {
+  let pickupCount = 0, pickupTotal = 0, pickupExpected = 0;
+  const competing = pickup === 50 || pickup === 75;
+  // 픽업 한 번에 드는 최대 횟수. 반천에서 시작하면 픽뚫과 확천이 모두 보장 상한까지 갈 수 있다.
+  const worst: number[] = [];
+  // 배너별로 직전 픽업 다음부터 쌓인 뽑기 수. 직전 픽업을 확정할 수 없으면 값이 없다.
+  const sincePickup = new Map<string, number>();
+  // 획득 내역은 최신순이라 오래된 획득부터 이어 간다.
+  for (const { row, segment, previous } of [...milestones].reverse()) {
+    const limit = stackLimit(game, row.group, typeOf(game, row.pool)?.[2] ?? null, !previous);
+    const rule = limit && stackRules[game][limit];
     if (segment) {
       intervals++;
       total += segment.length;
-      const limit = stackLimit(game, row.group, typeOf(game, row.pool)?.[2] ?? null, !previous);
       // 초보자 추가 획득과 소녀전선2 초보자 발주처럼 기댓값 규칙이 없는 구간도 실제 평균에는 포함한다.
-      const rule = limit && stackRules[game][limit];
       if (rule) {
         stackCount++;
         stackTotal += segment.length;
@@ -331,20 +337,46 @@ function modelStats(game: GachaAccount['game'], milestones: Milestone[], pickup:
     const result = row.pity?.result;
     if (result === 'win') wins++;
     if (result === 'win' || result === 'loss') attempts++;
+    if (!competing) continue;
+    // 직전 획득 없이 확정인 것은 회차별 유형의 첫 획득뿐이다. 이때만 직전 픽업 없이도 시작점을 안다.
+    const opening = !previous && result === 'guaranteed';
+    const start = opening ? 0 : sincePickup.get(row.pool);
+    const pulls = start === undefined || !segment || result === 'unknown' ? null : start + segment.length;
+    if (featured(game, row)) {
+      if (pulls !== null && limit && rule) {
+        pickupCount++;
+        pickupTotal += pulls;
+        // 반천에서 시작하면 픽뚫 확률만큼 확천 구간이 한 번 더 필요하다.
+        pickupExpected += rule.mean * (opening ? 1 : 2 - pickup / 100);
+        worst.push(limit * (opening ? 1 : 2));
+      }
+      sincePickup.set(row.pool, 0);
+    } else if (pulls !== null) {
+      sincePickup.set(row.pool, pulls);
+    } else {
+      sincePickup.delete(row.pool);
+    }
   }
-  const competing = pickup === 50 || pickup === 75;
+  // 완결 구간이 없으면 각 배너에서 다음에 완결될 구간의 값을 쓴다.
+  if (competing && !worst.length) for (const { key, latest } of banners) {
+    const cap = typeOf(game, key)?.[2];
+    if (cap) worst.push(cap * (!latest && roundTypes[game].includes(key.split(':')[1]) ? 1 : 2));
+  }
   return {
     intervals, average: intervals ? total / intervals : null,
     competing, wins, attempts, winRate: attempts ? wins * 100 / attempts : null,
     stackLuck: stackLuck(stackCount, stackTotal, stackExpected),
     pickupLuck: competing ? pickupLuck(attempts, wins, attempts * pickup / 100) : null,
+    // 픽업 한 번을 얻기까지의 비용. 픽뚫과 그 뒤의 확천을 한 구간으로 합친다.
+    pickupCost: stackLuck(pickupCount, pickupTotal, pickupExpected),
+    pickupWorst: worst.length ? { min: Math.min(...worst), max: Math.max(...worst) } : null,
   };
 }
 
 export function selectionStats(game: GachaAccount['game'], banners: Banner[], milestones: Milestone[], pool: string) {
   const charge = charges[game];
   const models = new Map<string, { label: string; pickup: BannerType[3] }>();
-  let pricedPulls = 0, currency = 0;
+  let currency = 0;
   for (const banner of banners) {
     const { key, group, label, total } = banner;
     if (!matchesPool(banner, pool) || group === 'ticket' || group === 'other') continue;
@@ -357,15 +389,14 @@ export function selectionStats(game: GachaAccount['game'], banners: Banner[], mi
     }
     if (group === 'bangboo') continue;
     // 최고 등급 획득 전까지 쌓이는 뽑기도 환산한다. 젠존제 상시의 할인 사용 여부는 알 수 없다.
-    pricedPulls += total;
     currency += total * (key === charge.discountPool ? charge.discounted : charge.perPull);
   }
   return {
     models: Array.from(models, ([key, { label, pickup }]) => ({
-      key, label, ...modelStats(game, milestones.filter(hit => matchesPool(hit.row, key)), pickup),
+      key, label, ...modelStats(game, banners.filter(b => matchesPool(b, key)),
+        milestones.filter(hit => matchesPool(hit.row, key)), pickup),
     })),
-    pricedPulls, currency,
-    won: pricedPulls ? Math.round(currency * charge.won / charge.currency) : null,
+    won: currency ? Math.round(currency * charge.won / charge.currency) : null,
   };
 }
 

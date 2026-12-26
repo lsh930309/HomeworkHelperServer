@@ -860,8 +860,8 @@ test('소녀전선2는 인형·무기의 그림이 없어도 이름과 5성 스�
   assert.doesNotMatch(cards[1], /class="copy"/);
   assert.doesNotMatch(before, /gacha-art\/gfl2\//);
   const stats = textIn(statsIn(before));
-  assert.match(stats, /평균 스택 1\.0회 기대보다 51\.9회 적게.*기대 52\.9회/);
-  assert.match(stats, /2,413원 추정액 · 무료 재화 포함.*환산 1회 붕괴결정 샤드 150개/);
+  assert.match(stats, /평균 스택 1\.0회 기대 52\.9회 반천 성공률/);
+  assert.match(stats, /누적 원화 환산 2,413원 추정액 · 무료 재화 포함$/);
   const { rows } = buildHistory(withItemNames(source));
   assert.deepEqual(rows.map(r => [r.rankLabel, r.pity.count]), [['5성', 1], ['5성', 1]]);
   assert.equal(filterHistory(rows, { period: 'all', pool: '', rank: '5성', search: '새 장비' }).length, 1);
@@ -894,28 +894,28 @@ test('소녀전선2 선택 발주는 회차의 첫 5성을 확천으로, 그 뒤
     const first = display(banner_type, kind, true);
     assert.match(textIn(cardsIn(first)[0]), new RegExp('확천.*반천장 · ' + odds + '/' + (100 - odds)));
     assert.doesNotMatch(cardsIn(first)[0], /character-win|aria-label="반천장 성공"|픽뚫/);
-    assert.match(textIn(statsIn(first)), /반천 성공률 — .*성공 0 \/ 0회/);
+    assert.match(textIn(statsIn(first)), /반천 성공률 — 픽업 획득 평균/);
     // 두 번째 5성부터 반천으로 센다.
     const won = display(banner_type, kind, true, true);
     assert.match(cardsIn(won)[0], /aria-label="반천장 성공"/);
     assert.equal(cardsIn(won)[0].includes('character-win'), kind === 'character');
     assert.match(textIn(cardsIn(won)[0]), new RegExp('반천장 · ' + odds + '/' + (100 - odds)));
-    assert.match(textIn(statsIn(won)), new RegExp('반천 성공률 100\\.0%.*성공 1 / 1회 기대 ' + odds + '\\.0%'));
+    assert.match(textIn(statsIn(won)), new RegExp('반천 성공률 100\\.0% 기대 ' + odds + '\\.0% 픽업 획득 평균'));
     const lost = display(banner_type, kind, false, true);
     assert.match(textIn(cardsIn(lost)[0]), /픽뚫.*확천 · 픽업 확정/);
     assert.doesNotMatch(cardsIn(lost)[0], /character-win|aria-label="반천장 성공"/);
-    assert.match(textIn(statsIn(lost)), /반천 성공률 0\.0%.*성공 0 \/ 1회/);
+    assert.match(textIn(statsIn(lost)), /반천 성공률 0\.0% 기대/);
     const unknown = display(banner_type, kind, undefined);
     assert.match(textIn(cardsIn(unknown)[0]), /픽업 보장 미확인/);
     assert.doesNotMatch(cardsIn(unknown)[0], /character-win|aria-label="반천장 성공"|픽뚫/);
-    assert.match(textIn(statsIn(unknown)), /반천 성공률 — .*성공 0 \/ 0회/);
+    assert.match(textIn(statsIn(unknown)), /반천 성공률 — 픽업 획득 평균/);
   }
   // 일반 발주는 호스트 판정이 붙어 있어도 상시 배너처럼 스택만 보여 준다.
   const standard = display('1', 'character', true);
   assert.match(textIn(cardsIn(standard)[0]), /선택 대상.*1회/);
   assert.doesNotMatch(cardsIn(standard)[0], /character-win|aria-label="반천장 성공"|픽뚫|확천|반천장|미확인/);
-  assert.match(textIn(statsIn(standard)), /평균 스택 1\.0회.*반천 성공률 해당 없음/);
-  assert.doesNotMatch(textIn(statsIn(standard)), /성공 \d|자료 없음/);
+  assert.match(textIn(statsIn(standard)), /평균 스택 1\.0회.*반천 성공률 해당 없음 픽업 획득 평균 해당 없음/);
+  assert.doesNotMatch(textIn(statsIn(standard)), /최악|자료 없음/);
 });
 
 test('열린 기록에서 빠진 도감만 한 번씩 읽고 일시 장애에서 회복하면 조회를 끝낸다', async t => {
@@ -1140,7 +1140,7 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.match(html, /class="pool-scope"[^>]*>캐릭터 전체 · 3건/);
   const stats = statsIn(html);
   assert.match(stats, /aria-label="캐릭터 전체 통계"/);
-  assert.match(textIn(stats), /캐릭터 전체 · 전체 기간.*완결 구간 2개 기대 62\.5회.*환산 3회 폴리크롬 480개/);
+  assert.match(textIn(stats), /캐릭터 전체 · 전체 기간.*평균 스택 \d+\.\d회 기대 62\.5회.*누적 원화 환산 7,069원 무료 재화 포함$/);
   assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
   assert.doesNotMatch(html, /card-nav|이전 배너|다음 배너/);
   assert.match(html, /aria-pressed="true">전체 기간/);
@@ -1175,8 +1175,8 @@ test('최고 등급을 판정할 수 없는 계정은 카드 없이 미확인 �
   assert.equal(cardsIn(html).length, 0);
   assert.doesNotMatch(html, /aria-label="배너 선택"|이전 배너|다음 배너/);
   assert.doesNotMatch(html, /aria-label="획득 보기"/);
-  assert.doesNotMatch(statsIn(html), /luck-delta|stat-model/);
-  assert.match(textIn(statsIn(html)), /스택·반천 집계 대상 없음.*누적 원화 환산 —.*환산 0회/);
+  assert.doesNotMatch(statsIn(html), /luck-delta|평균 스택/);
+  assert.match(textIn(statsIn(html)), /스택·반천 집계 대상 없음 누적 원화 환산 —$/);
   const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
   assert.equal(table.match(/<tr /g).length, 2);
   assert.ok(table.includes('리나') && table.includes(itemArt('zzz', '1211')));
@@ -1197,18 +1197,20 @@ test('최고 등급을 못 뽑은 캐릭터·무기·상시는 카드만 숨기�
     if (hasWeapon) assert.match(cards[0], /한정 무기 배너/);
     const stats = statsIn(html);
     if (hasWeapon) {
-      assert.match(textIn(stats), /무기 전체.*반천 성공률 해당 없음.*환산 1회/);
+      assert.match(textIn(stats), /무기 전체.*반천 성공률 해당 없음.*누적 원화 환산 2,356원/);
     } else {
       assert.doesNotMatch(stats, /luck-delta|0\.0%/);
-      assert.deepEqual([...stats.matchAll(/<h4>([^<]+)<\/h4>/g)].map(m => m[1]), ['캐릭터', '무기', '상시 공명자']);
-      assert.match(textIn(stats), /반천 성공률 — 성공 0 \/ 0회 기대 —.*환산 3회/);
+      assert.deepEqual([...stats.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map(m => m[1]), ['캐릭터', '무기', '상시 공명자']);
+      // 항목 이름은 표 맨 위에 한 번만 쓴다. 완결 구간이 없으면 값을 비우고 최악 값만 남긴다.
+      assert.match(textIn(stats), /최고 등급 평균 스택 반천 성공률 픽업 획득 평균 캐릭터 — — — 최악 160회 무기 — 해당 없음 해당 없음 상시 공명자/);
+      assert.match(textIn(stats), /누적 원화 환산 7,069원/);
     }
     assert.doesNotMatch(html, /이전 배너|다음 배너/);
     const options = html.match(/<select aria-label="배너 유형".*?<\/select>/s)[0];
     assert.match(options, /전체 배너 · 3건/);
     assert.match(options, /한정 캐릭터 배너.*한정 무기 배너.*상시 공명자/s);
     assert.match(options, /캐릭터 전체 · 1건.*무기 전체 · 1건.*상시 전체 · 1건/s);
-    const table = html.match(/<tbody>.*?<\/tbody>/s)[0];
+    const table = html.replace(stats, '').match(/<tbody>.*?<\/tbody>/s)[0];
     assert.equal(table.match(/<tr /g).length, hasWeapon ? 1 : 3);
     assert.match(table, /한정 무기 배너/);
     if (!hasWeapon) assert.match(table, /한정 캐릭터 배너.*상시 공명자/s);
@@ -1354,12 +1356,12 @@ test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용
   const stats = () => textIn(statsIn(renderToStaticMarkup(view().tree)));
   const toggle = () => view().labels.get('배너 선택').props.children[0].props.onClick({ currentTarget: {} });
   toggle();
-  assert.match(stats(), /상시 공명자 · 전체 기간.*평균 스택 1\.0회.*환산 1회/);
+  assert.match(stats(), /상시 공명자 · 전체 기간.*평균 스택 1\.0회.*누적 원화 환산 2,356원/);
   toggle();
   const combined = stats();
-  assert.match(combined, /상시 전체 · 전체 기간 · 반천 성공률 해당 없음/);
+  assert.match(combined, /상시 전체 · 전체 기간 · 반천 성공률·픽업 획득 평균 해당 없음/);
   assert.equal(combined.match(/반천 성공률/g).length, 1);
-  assert.match(combined, /상시 공명자 평균 스택 1\.0회.*상시 무기 평균 스택 2\.0회.*누적 원화 환산.*환산 3회/);
+  assert.match(combined, /상시 공명자 평균 스택 1\.0회.*상시 무기 평균 스택 2\.0회.*누적 원화 환산 7,069원/);
 });
 
 test('그리드와 라인이 선택한 획득 정보와 원본 안내를 공유하고 닫으면 스크롤 없이 복귀한다', t => {
@@ -1443,7 +1445,7 @@ test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 �
   assert.match(hit, /74회 · 천장급/);
   assert.match(hit, /aria-label="반천장 성공"/);
   assert.doesNotMatch(hit, /최소|미확인/);
-  assert.match(textIn(statsIn(html)), /평균 스택 74\.0회.*완결 구간 1개.*반천 성공률 100\.0%.*성공 1 \/ 1회/);
+  assert.match(textIn(statsIn(html)), /평균 스택 74\.0회.*반천 성공률 100\.0%/);
 });
 
 test('표시된 평균 52.3회와 기대 55.6회의 차이를 3.3회로 표시한다', () => {
@@ -1454,23 +1456,37 @@ test('표시된 평균 52.3회와 기대 55.6회의 차이를 3.3회로 표시�
     });
   });
   const stats = statsIn(render([account('wuwa', records)]));
-  assert.match(textIn(stats), /평균 스택 52\.3회 기대보다 3\.3회 적게.*완결 구간 3개 기대 55\.6회/);
+  assert.match(textIn(stats), /평균 스택 52\.3회 기대 55\.6회 3\.3회 적게 · 운 좋음/);
   assert.doesNotMatch(stats, /획득률/);
 });
 
-test('평균 스택은 횟수로, 반천 성공률은 퍼센트포인트로 표시한다', () => {
-  const html = render([account('wuwa', Array.from({ length: 74 }, (_, i) =>
-    pull(i ? '21050076' : '1404', {
-      rank: i ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
-    })))]);
-  const stats = statsIn(html);
-  const [stack, pickup, cost] = stats.split('<div class="stat-panel ').slice(1);
-  assert.match(stack, /class="stat-main".*luck-delta negative.*<dl>/s);
-  assert.match(textIn(stack), /최고 등급 평균 스택 74\.0회 기대보다 18\.4회 더.*완결 구간 1개 기대 55\.6회/);
-  assert.match(pickup, /class="stat-main".*luck-delta positive.*<dl>/s);
-  assert.match(textIn(pickup), /반천 성공률 100\.0% \+50\.00%p · 운 좋음 성공 1 \/ 1회 기대 50\.0%/);
-  assert.doesNotMatch(cost, /luck-delta/);
-  assert.doesNotMatch(stats, /비교 인원|표준편차|이론 상위|이론 하위/);
+test('네 칸은 실측 옆에 기댓값과 차이를 표시하고 완결 구간이 하나뿐이면 운 평가를 생략하며 근거를 싣지 않는다', () => {
+  // 74회마다 픽업을 얻는다. 저장 첫 구간은 픽업 획득 평균에서만 빠진다.
+  const panels = hits => {
+    const stats = statsIn(render([account('wuwa', Array.from({ length: 74 * hits }, (_, i) =>
+      pull(i % 74 ? '21050076' : '1404', {
+        rank: i % 74 ? '3' : '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString(),
+      })))]));
+    assert.doesNotMatch(stats, /완결 구간|성공 \d|환산 \d+회|별의 소리|기대보다|title=|<details|<dl/);
+    return stats.split(/<div class="stat-panel(?=[ "])/).slice(1);
+  };
+  const [stack, rate, pickup, cost] = panels(3);
+  assert.match(stack, /luck-delta negative/);
+  assert.match(textIn('<' + stack), /^최고 등급 평균 스택 74\.0회 기대 55\.6회 18\.4회 더 · 운 나쁨$/);
+  assert.match(rate, /luck-delta positive/);
+  assert.match(textIn('<' + rate), /^반천 성공률 100\.0% 기대 50\.0% \+50\.00%p · 운 좋음$/);
+  assert.match(pickup, /luck-delta positive/);
+  assert.match(textIn('<' + pickup), /^픽업 획득 평균 최악 160회 74\.0회 기대 83\.3회 9\.3회 적게 · 운 좋음$/);
+  assert.match(textIn('<' + cost), /^누적 원화 환산 [\d,]+원 무료 재화 포함$/);
+  const [first, chance, none] = panels(1);
+  assert.match(textIn('<' + first), /^최고 등급 평균 스택 74\.0회 기대 55\.6회$/);
+  assert.match(textIn('<' + chance), /^반천 성공률 100\.0% 기대 50\.0%$/);
+  assert.match(textIn('<' + none), /^픽업 획득 평균 최악 160회 —$/);
+  // 초보자 첫 보장 뒤의 추가 획득까지 섞인 평균은 첫 보장의 기댓값과 나란히 두지 않는다.
+  const beginner = hits => textIn(statsIn(render([account('hsr', Array.from({ length: hits }, (_, i) =>
+    pull('1003', { banner_type: '2', rank: '5', time: new Date(Date.UTC(2026, 0, 1, 0, 0, -i)).toISOString() })))])));
+  assert.match(beginner(1), /평균 스택 1\.0회 기대 43\.3회 반천 성공률/);
+  assert.match(beginner(2), /평균 스택 1\.0회 반천 성공률/);
 });
 
 test('젠존제 무기만 획득했다면 캐릭터 기록이 있어도 무기 75%와 그 비용을 먼저 보여 준다', () => {
@@ -1479,9 +1495,9 @@ test('젠존제 무기만 획득했다면 캐릭터 기록이 있어도 무기 7
     pull('14119', { banner_type: '3', rank: '4' }),
   ])]);
   const stats = textIn(statsIn(html));
-  assert.match(stats, /무기 전체 · 전체 기간.*완결 구간 1개 기대 50\.0회/);
-  assert.match(stats, /반천 성공률 100\.0% \+25\.00%p · 운 좋음 성공 1 \/ 1회 기대 75\.0%/);
-  assert.match(stats, /2,356원.*환산 1회 폴리크롬 160개/);
+  assert.match(stats, /무기 전체 · 전체 기간.*평균 스택 1\.0회 기대 50\.0회/);
+  assert.match(stats, /반천 성공률 100\.0% 기대 75\.0% 픽업 획득 평균/);
+  assert.match(stats, /누적 원화 환산 2,356원/);
   assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
 });
 
@@ -1497,7 +1513,7 @@ test('표시된 평균과 기대가 같으면 차이 방향을 생략하고 비�
   assert.equal(statsIn(html).match(/class="luck-delta /g).length, 1);
   assert.match(html, /luck-delta neutral.*기대와 같음/s);
   assert.match(textIn(statsIn(html)), /반천 성공률 해당 없음/);
-  assert.doesNotMatch(html, /NaN|Infinity|기대보다|획득률|%p/);
+  assert.doesNotMatch(html, /NaN|Infinity|획득률|%p/);
 });
 
 test('새 품목의 도감과 픽업 근거를 구분해 카드·왕관과 반천 분모를 함께 갱신한다', () => {
@@ -1509,11 +1525,11 @@ test('새 품목의 도감과 픽업 근거를 구분해 카드·왕관과 반�
   const pending = display(null);
   assert.match(textIn(cardsIn(pending)[0]), /신규 대상.*픽업 보장 미확인/);
   assert.doesNotMatch(cardsIn(pending)[0], /character-win|aria-label="반천장 성공"/);
-  assert.match(textIn(statsIn(pending)), /성공 0 \/ 0회/);
+  assert.match(textIn(statsIn(pending)), /반천 성공률 —/);
   const confirmed = display(true);
   assert.match(cardsIn(confirmed)[0], /character-win">신규 대상/);
   assert.match(cardsIn(confirmed)[0], /aria-label="반천장 성공"/);
-  assert.match(textIn(statsIn(confirmed)), /성공 1 \/ 1회/);
+  assert.match(textIn(statsIn(confirmed)), /반천 성공률 100\.0%/);
 });
 
 test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에만 아이콘을 붙인다', () => {
@@ -1539,9 +1555,9 @@ test('카드·타임라인·목록의 횟수가 일치하며 반천장 성공에
   assert.match(table, /class="guarantee">확천</);
   assert.match(stops[2], /픽뚫/);
   const stats = textIn(statsIn(html));
-  assert.match(stats, /최고 등급 평균 스택 1\.0회.*완결 구간 4개/);
-  assert.match(stats, /반천 성공률 66\.7%.*성공 2 \/ 3회 기대 50\.0%/);
-  assert.match(stats, /누적 원화 환산 9,426원 무료 재화 포함 환산 4회 별의 소리 640개/);
+  assert.match(stats, /최고 등급 평균 스택 1\.0회 기대 55\.6회 54\.6회 적게/);
+  assert.match(stats, /반천 성공률 66\.7% 기대 50\.0% \+16\.67%p · 운 좋음/);
+  assert.match(stats, /누적 원화 환산 9,426원 무료 재화 포함$/);
 });
 
 test('다른 배너에서 동시 획득한 캐릭터는 돌파 순번이 불명이어도 각 반천 성공을 강조한다', () => {
