@@ -1237,6 +1237,36 @@ test('카드는 배너 총 건수를 강조하고 최고 등급 이후 건수나
   assert.doesNotMatch(tied, /최대 \d+회/);
 });
 
+test('카드는 품목 줄 끝에 짧은 날짜를 붙이고 긴 이름만 줄이며 선택 상태는 버튼 속성으로 전달한다', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 15) });
+  const cardOf = time => {
+    const html = render([account('wuwa', [pull('1404', { rank: '5', time })])]);
+    return { html, card: cardsIn(html)[0] };
+  };
+  for (const [time, shown] of [
+    ['2026-01-01T00:00:00', '01.01'], ['2026-12-18T21:40:12', '12.18'],
+    ['2025-12-31T23:59:59', '25.12.31'], ['2027-01-02T00:00:00', '27.01.02'],
+  ]) {
+    const { html, card } = cardOf(time);
+    const date = '<time dateTime="' + time + '">' + shown + '</time>';
+    assert.ok(card.includes(date), time);
+    assert.equal(card.match(/<time /g).length, 1);
+    assert.ok(html.includes('계정 최근 획득 ' + date), time);
+  }
+
+  const { card } = cardOf('2026-06-01T00:00:00');
+  // 이름과 돌파, 횟수와 픽업 결과, 날짜 순으로 한 줄에 놓인다.
+  assert.match(card, /class="recent"><span><b class="item-name[^>]*>[^<]+<\/b><span class="copy">[^<]+<\/span><\/span><span class="pull-count".*<\/span><time /s);
+  assert.doesNotMatch(card, /유형 선택|선택 해제|최근 5성|[◆◇]|cardGroup|class="pick"/);
+  assert.match(card, /^<button [^>]*aria-pressed="false" data-in-group="true"/);
+  assert.doesNotMatch(card, /^<button [^>]*aria-label/);
+
+  const css = readFileSync(join(root, 'src/gacha.css'), 'utf8');
+  assert.match(css, /\.recent \.item-name \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
+  assert.match(css, /\.recent :is\(\.copy,\.pull-count,time\) \{ flex: none; \}/);
+  assert.doesNotMatch(css, /cardGroup|card-name|\.pick\b/);
+});
+
 function journeyView(t, owner) {
   const state = [];
   let index = 0;

@@ -17,6 +17,7 @@ const count = (n: number) => n.toLocaleString('ko-KR');
 const item = (r: Pull) => r.name || r.item_id || '품목 미상';
 const stamp = (time: string) => time.slice(0, 19).replace('T', ' ').replace(/-/g, '.');
 const day = (r: Pull) => stamp(r.time).slice(0, 10);
+const shortDay = (r: Pull) => day(r).slice(r.time.startsWith(new Date().getFullYear() + '-') ? 5 : 2);
 const grade = (label: string) => {
   if (label === '5성' || label === 'S급') return 'rare';
   if (label === '4성' || label === 'A급') return 'epic';
@@ -84,7 +85,7 @@ function PullCount({ row, detail }: { row: Pull; detail?: boolean }) {
 
 type BannerCard = Banner & { latest: Pull };
 
-function Stack({ banner: b, active }: { banner: BannerCard; active: boolean }) {
+function Stack({ banner: b }: { banner: BannerCard }) {
   return <span className="bottom">
     {b.after === null || !b.cap ? <span className="interval">{b.reason}</span> : <>
       <span className="stack">
@@ -94,7 +95,6 @@ function Stack({ banner: b, active }: { banner: BannerCard; active: boolean }) {
       <progress aria-hidden="true" value={b.after} max={b.cap}/>
     </>}
     <span className="next">{b.next}</span>
-    <span className="pick">{active ? '선택 해제' : '유형 선택'}</span>
   </span>;
 }
 
@@ -776,7 +776,7 @@ function Journey({ account }: { account: GachaAccount }) {
         <span className="pool-scope" role="status">
           {scope} · {count(banner?.total ?? group?.total ?? rows.length)}건
         </span>
-        <span className="sub">계정 최근 획득 {stamp(rows[0].time)}</span>
+        <span className="sub">계정 최근 획득 <time dateTime={rows[0].time}>{shortDay(rows[0])}</time></span>
       </div>
       {!!visible.length && <div className="cards" role="group" aria-label="배너 선택" ref={cards}>
         {visible.map((b, index) => {
@@ -793,19 +793,14 @@ function Journey({ account }: { account: GachaAccount }) {
               update({ pool: active ? b.group : b.key });
             }}>
             <BannerArt game={account.game} row={shown} index={index} active={active}/>
-            <span className="card-name">
-              <span className="cardGroup">{groups.find(g => g.key === b.group)?.label}</span>
-              <span className="cardTitle">{b.label}</span>
-            </span>
-            <span className="after">
-              <strong>{count(b.total)}<em>건</em></strong>
-              <time dateTime={shown.time}>{day(shown)}</time>
-            </span>
+            <span className="cardTitle">{b.label}</span>
+            <span className="after"><strong>{count(b.total)}<em>건</em></strong></span>
             <span className="recent">
-              <span>최근 {shown.rankLabel} · <ItemName row={shown}/></span>
+              <ItemName row={shown}/>
               <PullCount row={shown}/>
+              <time dateTime={shown.time}>{shortDay(shown)}</time>
             </span>
-            <Stack banner={b} active={active}/>
+            <Stack banner={b}/>
           </button>;
         })}
       </div>}
