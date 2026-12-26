@@ -286,9 +286,9 @@ DB 백업 복구를 준비하면서 등록 게임 감시를 멈출 때도 같은
 같은 유형이면 회차가 바뀌어도 스택과 픽업 보장을 이어 간다. 소녀전선2의 선택 인형·무기(`6`, `7`)는
 회차 ID가 있으면 회차마다, 없으면 유형 단위로 계산한다.
 
-**최고 등급 획득**은 최신순으로 표시한다. 기본 **라인** 보기에서 항목을 선택하면 스크롤 가능한
-범위 안에서 중앙에 가깝게 이동한다. 양 끝에 빈칸을 덧붙이지 않으며 움직임 축소를 켜면 즉시 이동한다.
-**그리드**에서는 항목을 선택해도 초상화 위치가 바뀌지 않는다. 보기를 바꿔도 선택과 상세가 유지된다.
+**최고 등급 획득**은 최신순으로 표시한다. 기본 **그리드** 보기에서는 항목을 선택해도 초상화 위치가
+바뀌지 않는다. **라인**에서 항목을 선택하면 스크롤 가능한 범위 안에서 중앙에 가깝게 이동한다.
+양 끝에 빈칸을 덧붙이지 않으며 움직임 축소를 켜면 즉시 이동한다. 보기를 바꿔도 선택과 상세가 유지된다.
 두 보기 모두 선택한 항목 바로 아래나 위에 같은 팝업을 띄운다. 도감의 대형 그림을 우선 사용하고
 품목 이름과 직전 최고 등급 이후의 누적 뽑기 횟수, 획득 구간, 픽업 결과를 보여 준다.
 팝업 하단에는 배너 종류와 획득 일시를 작게 표시한다. 직전 구간과 등급별 건수는
@@ -461,9 +461,13 @@ DB 백업 복구를 준비하면서 등록 게임 감시를 멈출 때도 같은
 #### 품목 이름과 그림
 
 게임 선택 버튼은 메인 창과 사이드바처럼 게임 이름의 가나다순으로 배열한다. 이 순서는 처음 선택할
-계정의 우선순위에 영향을 주지 않는다. 버튼에는 내장 로고나 앱 아이콘이 있으면 함께 표시한다.
+계정의 우선순위에 영향을 주지 않는다. 버튼에는 같은 크기의 정사각형 칸에 내장 로고만 표시하고
+게임 이름은 도움말과 접근성 이름으로 제공한다. 선택한 게임은 금색 밑줄로 표시하고 나머지 로고는 조금 어둡게 한다.
+로고 파일은 여백까지 포함한 256px 투명 정사각형 PNG로 통일한다.
 배너 카드의 큰 숫자는 해당 배너의 전체 기록 건수다. 대표 그림은 해당 유형에서 가장 최근에 획득한 최고 등급 품목이다.
 여러 회차를 묶어 보여 주므로 대표 그림에 나온 품목이 그 회차의 픽업 대상이라는 뜻은 아니다.
+카드 색은 배너 분류를 뜻하며 모든 게임에서 같다. 캐릭터는 파랑, 무기는 청록, 상시는 모래색이고
+방부·초보자·선택권·기타는 회색이다. 라인 보기의 연결선과 획득 내역의 배너 유형도 같은 색을 쓴다.
 이름이 없는 품목은 문자열 ID로 찾을 수 있다.
 
 명조·젠레스 존 제로·소녀전선2는 별도 설정 없이 품목의 한국어 이름과 빠진 그림을 자동으로 보완한다.
@@ -608,9 +612,10 @@ Starward는 젠레스 존 제로의 내장 자료에만 사용한다. 방부도 
 
 | 게임 | 로고·이미지 권리자 | 자료 출처 |
 |---|---|---|
-| 명조 | KURO GAMES | [공식 로고](https://wutheringwaves.kurogames.com/kr/main/) · [Encore.moe](https://encore.moe/?lang=ko)의 공명자·무기 한국어 이름과 `RoleHeadIcon`, `Icon`, `FormationRoleCard` |
-| 젠레스 존 제로 | HoYoverse | [앱 아이콘](https://zenless.hoyoverse.com/favicon.ico) · [Starward 한국어 이름·공식 아이콘](https://starward-static.scighost.com/metadata/v1/zzz/ZZZGachaInfo.nap_global.ko-kr.json) · [Enka.Network 에이전트 일러스트·W-엔진](https://github.com/EnkaNetwork/API-docs/blob/master/docs/zzz/api.md) · [Nanoka 도감](https://zzz.nanoka.cc/) 및 [방부 목록](https://zzz.nanoka.cc/bangboo) |
-| 붕괴 스타레일 | HoYoverse | [앱 아이콘](https://hsr.hoyoverse.com/favicon.png) · [StarRailRes](https://github.com/Mar-7th/StarRailRes)의 아이콘과 미리보기 이미지 |
+| 명조 | KURO GAMES | [공식 한국어 로고](https://wutheringwaves.kurogames.com/static4.0/assets/logo-kr-07b63e27.png) · [Encore.moe](https://encore.moe/?lang=ko)의 공명자·무기 한국어 이름과 `RoleHeadIcon`, `Icon`, `FormationRoleCard` |
+| 젠레스 존 제로 | HoYoverse | 로고 문양은 사용자가 지정한 그림([Google 이미지 미리보기](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR-33nP-Lmv3iysn5izMjFJdDUSrM3dDi3XFz8nQAYg69ImkOlqoQHJNQar&s=10))을 흑백 반전하고 배경을 투명하게 한 것이며 원게시처와 공식 여부는 미확인 · [Starward 한국어 이름·공식 아이콘](https://starward-static.scighost.com/metadata/v1/zzz/ZZZGachaInfo.nap_global.ko-kr.json) · [Enka.Network 에이전트 일러스트·W-엔진](https://github.com/EnkaNetwork/API-docs/blob/master/docs/zzz/api.md) · [Nanoka 도감](https://zzz.nanoka.cc/) 및 [방부 목록](https://zzz.nanoka.cc/bangboo) |
+| 붕괴 스타레일 | HoYoverse | [공식 한국어 로고](https://fastcdn.hoyoverse.com/mi18n/hkrpg_global/m20261207hy2iaujbpc/upload/1c09cab21f1dcb53b64bb88841bebb82_2583267102167385940.png) · [StarRailRes](https://github.com/Mar-7th/StarRailRes)의 아이콘과 미리보기 이미지 |
+| 소녀전선2 | SunBorn · HAOPLAY | [한국 공식 사이트 로고](https://res.17996cdn.net/gf2/kr/images/home/logo.png)에서 글자만 두 줄로 재배치. 로고만 내장하고 품목 그림은 위의 자동 보완을 따른다 |
 
 ### 백업 파일 가져오기
 

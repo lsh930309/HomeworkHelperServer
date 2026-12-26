@@ -473,7 +473,7 @@ export default function GachaDashboard({ accounts, initialAccount, refresh, relo
             // 로고가 있는 게임은 아이콘만 보이고 이름은 접근 가능한 이름과 툴팁으로 남긴다.
             return <button key={game} aria-pressed={activeGame === game} aria-label={gameNames[game]} title={gameNames[game]}
               onClick={() => { if (game !== activeGame) select({ game }); }}>
-              {logo ? <img className={'game-logo ' + game} src={logo} alt=""/> : gameNames[game]}
+              {logo ? <img className="game-logo" src={logo} alt=""/> : gameNames[game]}
             </button>;
           })}
         </div>
@@ -616,7 +616,7 @@ function Journey({ account }: { account: GachaAccount }) {
   const [page, setPage] = React.useState(0);
   const [selectedIndex, setSelected] = React.useState<number | null>(null);
   const selected = selectedIndex === null ? null : milestones.find(hit => hit.row.index === selectedIndex);
-  const [grid, setGrid] = React.useState(false);
+  const [grid, setGrid] = React.useState(true);
   const trail = React.useRef<HTMLDivElement>(null);
   const floatingPanel = React.useRef<HTMLDivElement>(null);
   const destination = React.useRef<{ row: number } | { card: HTMLButtonElement } | null>(null);
@@ -635,10 +635,6 @@ function Journey({ account }: { account: GachaAccount }) {
   const stats = React.useMemo(() => selectionStats(account.game, banners, milestones, filters.pool),
     [account.game, banners, milestones, filters.pool]);
   const hits = milestones.filter(hit => matchesPool(hit.row, filters.pool));
-  const theme = (key: string) => {
-    const index = visible.findIndex(b => b.key === key);
-    return 'c' + ((index < 0 ? banners.findIndex(b => b.key === key) : index) % 3);
-  };
   const focusCard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const card = event.currentTarget;
     const next = event.key === 'ArrowLeft' ? card.previousElementSibling
@@ -783,7 +779,7 @@ function Journey({ account }: { account: GachaAccount }) {
         {visible.map((b, index) => {
           const active = b === banner;
           const shown = b.latest;
-          return <button key={b.key} className={'pool-card c' + index % 3}
+          return <button key={b.key} className={'pool-card group-' + b.group}
             aria-pressed={active} data-in-group={filters.pool === b.group} onKeyDown={focusCard}
             onFocus={event => {
               // 방향키·Tab은 포커스가 옮겨질 때, 포인터는 클릭이 끝난 뒤 선택 변경 시 이동한다.
@@ -824,22 +820,22 @@ function Journey({ account }: { account: GachaAccount }) {
           {!!hits.length && <>
             <span className="sub">최신순 · 선택하면 구간을 볼 수 있습니다.</span>
             <div className="view-switch" role="group" aria-label="획득 보기">
-              <button aria-pressed={!grid} onClick={showLine}>
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M2 7.4h12v1.2H2z"/><circle cx="2" cy="8" r="2"/><circle cx="8" cy="8" r="2"/><circle cx="14" cy="8" r="2"/>
-                </svg>라인
-              </button>
               <button aria-pressed={grid} onClick={() => setGrid(true)}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                   <path d="M1 1h6v6H1zm8 0h6v6H9zM1 9h6v6H1zm8 0h6v6H9z"/>
                 </svg>그리드
+              </button>
+              <button aria-pressed={!grid} onClick={showLine}>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <path d="M2 7.4h12v1.2H2z"/><circle cx="2" cy="8" r="2"/><circle cx="8" cy="8" r="2"/><circle cx="14" cy="8" r="2"/>
+                </svg>라인
               </button>
             </div>
           </>}
         </div>
         {hits.length ? <div className={grid ? 'trail grid' : 'trail'} key={filters.pool} ref={trail} role="group" aria-label="최고 등급 획득 내역">
           {hits.map(hit => <button key={hit.row.index}
-            className={'stop ' + theme(hit.row.pool) + ' ' + (hit.row.pity?.tone ?? 'partial')}
+            className={'stop group-' + hit.row.group + ' ' + (hit.row.pity?.tone ?? 'partial')}
             aria-pressed={selected === hit} onClick={() => setSelected(selected === hit ? null : hit.row.index)}>
             <Portrait game={account.game} row={hit.row}><span className="gem" aria-hidden="true">✦</span></Portrait>
             <PullCount row={hit.row}/>
@@ -896,7 +892,7 @@ function Journey({ account }: { account: GachaAccount }) {
               </span>
             </td>
             <td className={'badge ' + grade(r.rankLabel)}>{r.rankLabel}</td>
-            <td className={'banner ' + theme(r.pool)}>{r.poolLabel}</td>
+            <td className={'banner group-' + r.group}>{r.poolLabel}</td>
             <td className="id">{r.item_id ?? '—'}</td>
             <td><time dateTime={r.time}>{stamp(r.time)}</time></td>
             <td className="seq">{r.position ? '획득 ' + r.position + ' / ' + r.batchSize

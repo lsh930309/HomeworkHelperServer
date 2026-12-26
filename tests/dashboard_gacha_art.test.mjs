@@ -639,9 +639,9 @@ test('사이트 변경 시 이전 서버 확인과 늦은 응답을 폐기하고
   assert.equal(controls().input, undefined);
 });
 
-test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
+test('네 게임의 모든 로고·품목·일러스트가 호스트 정적 경로에 원본과 같은 내용으로 들어간다', () => {
   const files = new Map(output.map(file => [file.fileName, file.source]));
-  for (const game of ['wuwa', 'zzz', 'hsr']) {
+  for (const game of ['wuwa', 'zzz', 'hsr', 'gfl2']) {
     assert.ok(gameLogo(game));
     for (const name of readdirSync(join(assets, game)).filter(n => /\.(webp|png|jpg)$/.test(n))) {
       const [, kind, id] = name.match(/^\w+-(logo|item|hero)(?:-(\d+))?\./);
@@ -652,6 +652,41 @@ test('세 게임의 모든 로고·품목·일러스트가 호스트 정적 경�
       assert.ok(files.has(file), name);
       assert.ok(readFileSync(join(assets, game, name)).equals(files.get(file)), name);
     }
+  }
+});
+
+test('게임 로고는 같은 크기의 투명 정사각형이라 화면에서 게임별 예외 없이 표시한다', () => {
+  for (const game of ['wuwa', 'zzz', 'hsr', 'gfl2']) {
+    const png = readFileSync(join(assets, game, game + '-logo.png'));
+    // IHDR의 너비·높이와 색상 형식(6 = RGBA)
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [256, 256, 6], game);
+  }
+  const css = readFileSync(join(root, 'src/gacha.css'), 'utf8');
+  assert.doesNotMatch(css, /\.game-logo\.\w/);
+});
+
+test('카드·획득 항목·획득 내역은 게임과 카드 순서에 관계없이 배너 분류의 색을 쓴다', () => {
+  const css = readFileSync(join(root, 'src/gacha.css'), 'utf8');
+  const light = group => {
+    const rules = [...css.matchAll(/^\.gacha ([^{]*)\{ --light: (#\w{6}); --base/gm)]
+      .filter(([, selector]) => selector.split(/[\s,()]+/).includes('.group-' + group));
+    assert.equal(rules.length, 1, group);
+    return rules[0][2];
+  };
+  assert.deepEqual(['character', 'weapon', 'standard', 'bangboo', 'beginner', 'ticket', 'other'].map(light),
+    ['#afd7ff', '#a0e4e6', '#e8d7b8', '#c9d2de', '#c9d2de', '#c9d2de', '#c9d2de']);
+
+  const groupsIn = (html, name) => [...html.matchAll(new RegExp('class="' + name + ' group-(\\w+)', 'g'))].map(m => m[1]);
+  for (const [game, rank, types] of [
+    ['wuwa', '5', { 1: 'character', 2: 'weapon', 12: 'character', 3: 'standard', 4: 'standard', 5: 'beginner', 7: 'ticket' }],
+    ['zzz', '4', { 3: 'weapon', 1: 'standard', 5: 'bangboo' }],
+  ]) {
+    for (const [type, group] of Object.entries(types)) {
+      const html = render([account(game, [pull('1', { banner_type: type, rank })])]);
+      for (const name of ['pool-card', 'stop', 'banner']) assert.deepEqual(groupsIn(html, name), [group], game + type + name);
+    }
+    const all = render([account(game, Object.keys(types).map(type => pull('1', { banner_type: type, rank })))]);
+    assert.deepEqual(groupsIn(all, 'pool-card').sort(), Object.values(types).sort());
   }
 });
 
@@ -1230,7 +1265,7 @@ function journeyView(t, owner) {
   };
 }
 
-test('태양을 가져온 자는 내장 LD가 없어도 첫 카드와 라인·그리드 팝업에 도감 원본을 우선한다', t => {
+test('태양을 가져온 자는 내장 LD가 없어도 첫 카드와 그리드·라인 팝업에 도감 원본을 우선한다', t => {
   const source = {
     ...account('zzz', [
       pull('1601', { rank: '4', banner_type: '2' }),
@@ -1244,8 +1279,8 @@ test('태양을 가져온 자는 내장 LD가 없어도 첫 카드와 라인·�
   assert.match(cards[1], /loading="lazy"/);
   const view = journeyView(t, source);
   view().stops[0].props.onClick();
-  for (const grid of [false, true]) {
-    if (grid) view().labels.get('획득 보기').props.children[1].props.onClick();
+  for (const line of [false, true]) {
+    if (line) view().labels.get('획득 보기').props.children[1].props.onClick();
     const detail = renderToStaticMarkup(view().labels.get('선택한 획득 구간'));
     assert.match(detail, /태양을 가져온 자/);
     assert.match(detail, /gacha-art\/zzz\/1601\/hero/);
@@ -1327,15 +1362,15 @@ test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용
   assert.match(combined, /상시 공명자 평균 스택 1\.0회.*상시 무기 평균 스택 2\.0회.*누적 원화 환산.*환산 3회/);
 });
 
-test('라인과 그리드가 선택한 획득 정보와 원본 안내를 공유하고 닫으면 스크롤 없이 복귀한다', t => {
+test('그리드와 라인이 선택한 획득 정보와 원본 안내를 공유하고 닫으면 스크롤 없이 복귀한다', t => {
   // 최신순. 직전 S급부터 센 뽑기 횟수는 엘렌 3회, 미야비 2회, 상시 에이전트 1회다.
   const records = ['1191', '12001', '12001', '1091', '12001', '1211'].map((id, index) => pull(id, {
     rank: id === '12001' ? '2' : '4', banner_type: '2', time: `2026-01-0${6 - index}T12:34:56Z`,
   }));
   records.push(pull('14145', { rank: '4', banner_type: '3', time: '2025-12-31T01:02:03Z' }));
   const view = journeyView(t, account('zzz', records));
-  view().labels.get('획득 보기').props.children[1].props.onClick();
   const initial = view();
+  assert.equal(initial.trail.props.className, 'trail grid');
   const keys = initial.stops.map(stop => stop.key);
   assert.equal(keys.length, 3);
   for (const [selected, name, expected, day, pulls, result] of [
@@ -1356,8 +1391,9 @@ test('라인과 그리드가 선택한 획득 정보와 원본 안내를 공유�
     assert.deepEqual(stops.map(stop => stop.props['aria-pressed']), keys.map((_, i) => selected === i));
   }
   const grid = view().labels;
-  grid.get('획득 보기').props.children[0].props.onClick();
+  grid.get('획득 보기').props.children[1].props.onClick();
   const { labels, trail } = view();
+  assert.equal(trail.props.className, 'trail');
   assert.equal(textIn(renderToStaticMarkup(labels.get('선택한 획득 구간'))),
     textIn(renderToStaticMarkup(grid.get('선택한 획득 구간'))));
   assert.match(labels.get('전체 기간에서 획득 위치 보기').props.title, /첫 저장 기록부터.*저장 1건.*S급 1건/);
@@ -1382,8 +1418,8 @@ test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배�
   const html = render([source]);
   const stops = [...html.matchAll(/<button class="stop .*?<\/button>/gs)].map(m => m[0]);
   const toggle = html.match(/<div [^>]*aria-label="획득 보기".*?<\/div>/s)[0];
-  assert.match(toggle, /aria-pressed="true".*?라인.*?aria-pressed="false".*?그리드/s);
-  assert.match(html, /class="trail"[^>]*aria-label="최고 등급 획득 내역"/);
+  assert.match(toggle, /aria-pressed="true".*?그리드.*?aria-pressed="false".*?라인/s);
+  assert.match(html, /class="trail grid"[^>]*aria-label="최고 등급 획득 내역"/);
   assert.equal(stops.length, 4);
   ['early', 'middle', 'late', 'partial'].forEach((tone, i) => {
     assert.ok(stops[i].match(/class="([^"]+)"/)[1].split(' ').includes(tone));

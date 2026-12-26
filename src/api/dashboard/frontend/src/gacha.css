@@ -75,14 +75,10 @@
 }
 .gacha h1 svg { color: var(--gold); }
 .gacha .games { justify-content: center; gap: clamp(12px,1.5vw,28px); }
-.gacha .games button { position: relative; display: flex; align-items: center; gap: 8px; min-height: 48px; font-size: 15px; color: #bdc5d1; white-space: nowrap; }
-/* 게임 타이틀 로고는 높이만 맞추고 폭은 원본 비율을 따른다. */
-.gacha .game-logo { display: block; height: 30px; width: auto; max-width: 100%; object-fit: contain; }
-.gacha .game-logo.wuwa { aspect-ratio: 97 / 64; }
-.gacha .game-logo.zzz { aspect-ratio: 182 / 64; }
-.gacha .game-logo.gfl2 { aspect-ratio: 307 / 64; }
-.gacha .game-logo.hsr { aspect-ratio: 1; }
-.gacha .games button[aria-pressed=true] .game-logo { filter: drop-shadow(0 0 7px #f8d79655); }
+.gacha .games button { position: relative; display: flex; align-items: center; gap: 8px; min-height: 48px; padding-bottom: 6px; font-size: 15px; color: #bdc5d1; white-space: nowrap; }
+/* 로고 파일은 모두 같은 크기의 투명 정사각형이고 칸 안쪽 여백도 파일에 들어 있다. */
+.gacha .game-logo { display: block; width: 56px; height: 56px; transition: opacity .18s; }
+.gacha .games button[aria-pressed=false]:not(:hover,:focus-visible) .game-logo { opacity: .6; }
 .gacha .games button[aria-pressed=true] { font-weight: 700; color: var(--gold); }
 .gacha .games button[aria-pressed=true]:after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: linear-gradient(90deg,transparent,var(--gold),transparent); }
 .gacha .owner {
@@ -323,9 +319,11 @@
 @media (prefers-reduced-motion:no-preference) {
   .gacha :is(.cards,.trail) { scroll-behavior: smooth; }
 }
-.gacha .c0 { --light: #8dedda; --base: #102b2f; --glow: #2d9f9a; }
-.gacha .c1 { --light: #ffd091; --base: #382622; --glow: #c37a3f; }
-.gacha .c2 { --light: #d1bbff; --base: #29233f; --glow: #8469cd; }
+/* 배너 분류마다 한 색을 쓴다. 카드, 라인 연결선, 획득 내역의 배너 유형이 함께 따른다. */
+.gacha .group-character { --light: #afd7ff; --base: #152236; --glow: #355b92; }
+.gacha .group-weapon { --light: #a0e4e6; --base: #0b262b; --glow: #08676f; }
+.gacha .group-standard { --light: #e8d7b8; --base: #292119; --glow: #69563b; }
+.gacha :is(.group-bangboo,.group-beginner,.group-ticket,.group-other) { --light: #c9d2de; --base: #1c2128; --glow: #4b5361; }
 .gacha .pool-card {
   display: grid;
   grid-row: 1/-1;
@@ -712,7 +710,7 @@
 .gacha :is(.period,.view-switch,.pager,.reset,.jump,.pick,.copy,.stack-badge,.outcome-badge,.counts span,.pity-key span) { white-space: nowrap; }
 .gacha :is(.view-switch,.period) button { flex: none; }
 
-/* 로고 네 개가 모두 보여도 각 이미지의 원본 비율을 살릴 수 있게 계정부터 두 줄로 바꾼다. */
+/* 로고 네 개가 모두 보여도 칸 크기를 유지할 수 있게 계정부터 두 줄로 바꾼다. */
 @media (max-width:1365px) {
   .gacha .bar { grid-template-columns: max-content minmax(0,1fr) 19em 17em; padding-block: 14px; column-gap: 10px; }
   .gacha .games { gap: 12px; }
@@ -805,7 +803,6 @@
   .gacha .trail-heading h3 > span { display: block; }
   .gacha .trail-heading h3 > span > span { display: none; }
   .gacha .games button { font-size: clamp(12px,3.4vw,14px); gap: 4px; }
-  .gacha .game-logo { height: 23px; }
   .gacha .cardGroup { font-size: 12px; }
   .gacha .cards { grid-auto-columns: minmax(89%,1fr); }
   .gacha .pool-card { padding: 12px 15px 12px 86px; min-height: 97px; }
@@ -856,7 +853,6 @@
   .gacha .after { font-size: 11px; }
   .gacha .counts { gap: 6px; }
   .gacha .games { gap: 4px; }
-  .gacha .games button { flex-direction: column; gap: 2px; padding-bottom: 5px; }
   .gacha .piece { font-size: 14px; }
   .gacha :is(td,.id,.seq) { font-size: 12px; }
 }
