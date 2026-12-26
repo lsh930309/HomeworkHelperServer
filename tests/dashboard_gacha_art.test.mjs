@@ -223,7 +223,7 @@ test('소녀전선2의 발주 구분과 도감은 다른 게임의 재화나 확
   assert.match(html, /군비 강화/);
   assert.match(html, /일반 발주/);
   assert.match(html, /gacha-art\/gfl2\/1066\//);
-  assert.doesNotMatch(html, /폴리크롬|성옥|별의 소리|상시 워프|상시 채널|50\/50|75\/25|₩/);
+  assert.doesNotMatch(html, /폴리크롬|성옥|별의 소리|뭇별의 워프|일반 채널|50\/50|75\/25|₩/);
 });
 
 test('가져오기 후 갱신한 목록에서 선택한 서버와 마스킹 계정 번호를 모두 유지한다', () => {
@@ -1125,7 +1125,7 @@ test('미등록·잘못된 ID 및 다른 게임에는 명조 도감의 이름을
   assert.deepEqual(withItemNames(other).records.map(r => r.name), ['원래 이름', null]);
 });
 
-test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이며 첫 분류의 전체 기간을 보여 준다', t => {
+test('카드와 선택 목록은 독점, W-엔진, 재개봉, 일반 채널 순이며 첫 분류의 전체 기간을 보여 준다', t => {
   const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('외부 요청'));
   const html = render([account('zzz', [
     pull('1191', { rank: '4', name: '상시 전용' }),
@@ -1137,15 +1137,15 @@ test('카드와 선택 목록은 한정 캐릭터·무기, 복각, 상시 순이
   assert.doesNotMatch(html, /pool-groups/);
   assert.doesNotMatch(html.split('</header>')[1], /rng\.moe/);
   assert.equal(html.match(/role="group" aria-label="배너 선택"/g).length, 1);
-  assert.match(html, /class="pool-scope"[^>]*>캐릭터 전체 · 3건/);
+  assert.match(html, /class="pool-scope"[^>]*>에이전트 전체 · 3건/);
   const stats = statsIn(html);
-  assert.match(stats, /aria-label="캐릭터 전체 통계"/);
-  assert.match(textIn(stats), /캐릭터 전체 · 전체 기간.*평균 스택 \d+\.\d회 기대 62\.5회.*누적 원화 환산 7,069원 무료 재화 포함$/);
+  assert.match(stats, /aria-label="에이전트 전체 통계"/);
+  assert.match(textIn(stats), /에이전트 전체 · 전체 기간.*평균 스택 \d+\.\d회 기대 62\.5회.*누적 원화 환산 7,069원 무료 재화 포함$/);
   assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);
   assert.doesNotMatch(html, /card-nav|이전 배너|다음 배너/);
   assert.match(html, /aria-pressed="true">전체 기간/);
   const cards = cardsIn(html);
-  const titles = ['한정 캐릭터 배너', '한정 무기 배너', '복각 캐릭터 배너', '상시 채널'];
+  const titles = ['독점 채널', 'W-엔진 채널', '독점 재개봉', '일반 채널'];
   assert.deepEqual(cards.map(c => c.match(/class="cardTitle">([^<]+)/)[1]), titles);
   const choices = html.match(/<optgroup label="배너별">(.*?)<\/optgroup>/s)[1];
   assert.deepEqual([...choices.matchAll(/<option [^>]*>([^<]+)/g)].map(m => m[1]), titles);
@@ -1194,26 +1194,26 @@ test('최고 등급을 못 뽑은 캐릭터·무기·상시는 카드만 숨기�
     ])]);
     const cards = cardsIn(html);
     assert.equal(cards.length, hasWeapon ? 1 : 0);
-    if (hasWeapon) assert.match(cards[0], /한정 무기 배너/);
+    if (hasWeapon) assert.match(cards[0], /무기 이벤트 튜닝/);
     const stats = statsIn(html);
     if (hasWeapon) {
       assert.match(textIn(stats), /무기 전체.*반천 성공률 해당 없음.*누적 원화 환산 2,356원/);
     } else {
       assert.doesNotMatch(stats, /luck-delta|0\.0%/);
-      assert.deepEqual([...stats.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map(m => m[1]), ['캐릭터', '무기', '상시 공명자']);
+      assert.deepEqual([...stats.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map(m => m[1]), ['캐릭터', '무기', '캐릭터 레귤러 튜닝']);
       // 항목 이름은 표 맨 위에 한 번만 쓴다. 완결 구간이 없으면 값을 비우고 최악 값만 남긴다.
-      assert.match(textIn(stats), /최고 등급 평균 스택 반천 성공률 픽업 획득 평균 캐릭터 — — — 최악 160회 무기 — 해당 없음 해당 없음 상시 공명자/);
+      assert.match(textIn(stats), /최고 등급 평균 스택 반천 성공률 픽업 획득 평균 캐릭터 — — — 최악 160회 무기 — 해당 없음 해당 없음 캐릭터 레귤러 튜닝/);
       assert.match(textIn(stats), /누적 원화 환산 7,069원/);
     }
     assert.doesNotMatch(html, /이전 배너|다음 배너/);
     const options = html.match(/<select aria-label="배너 유형".*?<\/select>/s)[0];
     assert.match(options, /전체 배너 · 3건/);
-    assert.match(options, /한정 캐릭터 배너.*한정 무기 배너.*상시 공명자/s);
-    assert.match(options, /캐릭터 전체 · 1건.*무기 전체 · 1건.*상시 전체 · 1건/s);
+    assert.match(options, /캐릭터 이벤트 튜닝.*무기 이벤트 튜닝.*캐릭터 레귤러 튜닝/s);
+    assert.match(options, /캐릭터 전체 · 1건.*무기 전체 · 1건.*레귤러 전체 · 1건/s);
     const table = html.replace(stats, '').match(/<tbody>.*?<\/tbody>/s)[0];
     assert.equal(table.match(/<tr /g).length, hasWeapon ? 1 : 3);
-    assert.match(table, /한정 무기 배너/);
-    if (!hasWeapon) assert.match(table, /한정 캐릭터 배너.*상시 공명자/s);
+    assert.match(table, /무기 이벤트 튜닝/);
+    if (!hasWeapon) assert.match(table, /캐릭터 이벤트 튜닝.*캐릭터 레귤러 튜닝/s);
   }
 });
 
@@ -1377,7 +1377,7 @@ test('배너 키보드 이동은 가로 가운데로만 이동하고 포인터 �
   }
 });
 
-test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용을 표시하고 반천 제외를 한 번만 안내한다', t => {
+test('명조 캐릭터 레귤러 튜닝 선택을 해제하면 두 평균과 합산 비용을 표시하고 반천 제외를 한 번만 안내한다', t => {
   const view = journeyView(t, account('wuwa', [
     pull('1301', { banner_type: '3', rank: '5', time: '2026-01-03T12:00:00Z' }),
     pull('21010016', { banner_type: '4', rank: '5', time: '2026-01-02T12:00:00Z' }),
@@ -1386,12 +1386,12 @@ test('명조 상시 공명자 선택을 해제하면 두 평균과 합산 비용
   const stats = () => textIn(statsIn(renderToStaticMarkup(view().tree)));
   const toggle = () => view().labels.get('배너 선택').props.children[0].props.onClick({ currentTarget: {} });
   toggle();
-  assert.match(stats(), /상시 공명자 · 전체 기간.*평균 스택 1\.0회.*누적 원화 환산 2,356원/);
+  assert.match(stats(), /캐릭터 레귤러 튜닝 · 전체 기간.*평균 스택 1\.0회.*누적 원화 환산 2,356원/);
   toggle();
   const combined = stats();
-  assert.match(combined, /상시 전체 · 전체 기간 · 반천 성공률·픽업 획득 평균 해당 없음/);
+  assert.match(combined, /레귤러 전체 · 전체 기간 · 반천 성공률·픽업 획득 평균 해당 없음/);
   assert.equal(combined.match(/반천 성공률/g).length, 1);
-  assert.match(combined, /상시 공명자 평균 스택 1\.0회.*상시 무기 평균 스택 2\.0회.*누적 원화 환산 7,069원/);
+  assert.match(combined, /캐릭터 레귤러 튜닝 평균 스택 1\.0회.*무기 레귤러 튜닝 평균 스택 2\.0회.*누적 원화 환산 7,069원/);
 });
 
 test('그리드와 라인이 선택한 획득 정보와 원본 안내를 공유하고 닫으면 스크롤 없이 복귀한다', t => {
@@ -1414,7 +1414,7 @@ test('그리드와 라인이 선택한 획득 정보와 원본 안내를 공유�
     const { labels, stops } = view();
     const detail = renderToStaticMarkup(labels.get('선택한 획득 구간'));
     assert.ok(expected && detail.includes(expected));
-    assert.equal(textIn(detail), `${name} ${pulls}회 · 비틱 ${result} 한정 캐릭터 배너 2026.01.${day} 12:34:56`);
+    assert.equal(textIn(detail), `${name} ${pulls}회 · 비틱 ${result} 독점 채널 2026.01.${day} 12:34:56`);
     const jump = labels.get('전체 기간에서 획득 위치 보기').props;
     assert.match(jump['aria-description'], new RegExp('저장 ' + pulls + '건.*S급 1건'));
     assert.ok(jump.title.includes(jump['aria-description']));
@@ -1437,7 +1437,7 @@ test('그리드와 라인이 선택한 획득 정보와 원본 안내를 공유�
   view().labels.get('배너 유형').props.onChange({ target: { value: 'game:3' } });
   view().stops[0].props.onClick();
   const engine = renderToStaticMarkup(view().labels.get('선택한 획득 구간'));
-  assert.equal(textIn(engine), '꿈을 빚는 용광로의 노래 1회 · 비틱 반천 한정 무기 배너 2025.12.31 01:02:03');
+  assert.equal(textIn(engine), '꿈을 빚는 용광로의 노래 1회 · 비틱 반천 W-엔진 채널 2025.12.31 01:02:03');
 });
 
 test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배너명은 하단 내역에 남긴다', () => {
@@ -1457,10 +1457,10 @@ test('타임라인의 초상화와 횟수는 같은 구간을 표시하고 배�
     assert.ok(stops[i].match(/class="([^"]+)"/)[1].split(' ').includes(tone));
     assert.match(stops[i], /class="portrait"/);
     assert.ok(stops[i].includes('class="pity ' + tone + '"'));
-    assert.doesNotMatch(stops[i].replace(/<[^>]*>/g, ''), /한정 캐릭터 배너/);
+    assert.doesNotMatch(stops[i].replace(/<[^>]*>/g, ''), /캐릭터 이벤트 튜닝/);
     assert.match(stops[i], /기염.*<time /s);
   });
-  assert.match(html.match(/<tbody>.*?<\/tbody>/s)[0], /한정 캐릭터 배너/);
+  assert.match(html.match(/<tbody>.*?<\/tbody>/s)[0], /캐릭터 이벤트 튜닝/);
 });
 
 test('콜라보 첫 루시는 74회 천장급과 명함, 금색 이름, 반천 성공 왕관을 표시한다', () => {
@@ -1525,7 +1525,7 @@ test('젠존제 무기만 획득했다면 캐릭터 기록이 있어도 무기 7
     pull('14119', { banner_type: '3', rank: '4' }),
   ])]);
   const stats = textIn(statsIn(html));
-  assert.match(stats, /무기 전체 · 전체 기간.*평균 스택 1\.0회 기대 50\.0회/);
+  assert.match(stats, /W-엔진 전체 · 전체 기간.*평균 스택 1\.0회 기대 50\.0회/);
   assert.match(stats, /반천 성공률 100\.0% 기대 75\.0% 픽업 획득 평균/);
   assert.match(stats, /누적 원화 환산 2,356원/);
   assert.doesNotMatch(html, /<details\b|<summary\b|계산 기준|확률 및 천장 기준/);

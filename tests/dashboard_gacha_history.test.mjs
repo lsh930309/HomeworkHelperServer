@@ -141,21 +141,25 @@ test('같은 번호의 다른 코드 체계와 빈 계정은 서로의 배너 �
   assert.deepEqual(empty.milestones, []);
 });
 
-test('원래 배너로만 분류하고 같은 분류의 복각·콜라보·상시 배너도 따로 선택할 수 있다', () => {
+test('원래 배너로만 분류하고 분류 이름은 게임마다 인게임 용어를 쓰며 같은 분류의 배너도 따로 선택할 수 있다', () => {
   // 모든 행의 획득품이 같고, API 순서는 화면의 분류 우선순위와 다르다.
   for (const [game, types, expected] of [
     ['wuwa', ['4', '3', '1', '10', '12', '2', '11', '13', '6', '5', '999', '7', '8', '9'], [
       ['character', '캐릭터', [2, 3, 4, 12]], ['weapon', '무기', [5, 6, 7, 13]],
-      ['standard', '상시', [0, 1]], ['beginner', '초보자', [8, 9]],
-      ['ticket', '선택권', [11]], ['other', '기타', [10]],
+      ['standard', '레귤러', [0, 1]], ['beginner', '초보자', [8, 9]],
+      ['ticket', '감사 타겟 튜닝', [11]], ['other', '기타', [10]],
     ]],
     ['hsr', ['2', '12', '11', '1', '21', '22'], [
-      ['character', '캐릭터', [2, 4]], ['weapon', '무기', [1, 5]],
-      ['standard', '상시', [3]], ['beginner', '초보자', [0]],
+      ['character', '캐릭터', [2, 4]], ['weapon', '광추', [1, 5]],
+      ['standard', '뭇별의 워프', [3]], ['beginner', '초행길 워프', [0]],
     ]],
     ['zzz', ['5', '1', '2', '102', '3', '103'], [
-      ['character', '캐릭터', [2, 3]], ['weapon', '무기', [4, 5]],
-      ['standard', '상시', [1]], ['bangboo', '방부', [0]],
+      ['character', '에이전트', [2, 3]], ['weapon', 'W-엔진', [4, 5]],
+      ['standard', '일반', [1]], ['bangboo', '「Bangboo」', [0]],
+    ]],
+    ['gfl2', ['8', '5', '7', '1', '4', '6', '3'], [
+      ['character', '인형', [5, 6]], ['weapon', '무기', [2, 4]],
+      ['standard', '일반', [3]], ['beginner', '초보자', [1]], ['other', '기타', [0]],
     ]],
   ]) {
     const records = types.map(banner_type => pull('2026-05-01', '3', { banner_type, name: '무기' }));
@@ -166,7 +170,7 @@ test('원래 배너로만 분류하고 같은 분류의 복각·콜라보·상�
       assert.deepEqual(banners.slice(0, 6).map(b => b.key),
         ['game:1', 'game:2', 'game:12', 'game:13', 'game:3', 'game:4']);
       assert.deepEqual(['7', '8', '9'].map(type => banners.find(b => b.key === 'game:' + type).label),
-        ['감사 이벤트 선택권', '새 여정 공명자', '새 여정 무기']);
+        ['감사 타겟 튜닝', '캐릭터 새출발 튜닝', '무기 새출발 튜닝']);
     }
     for (const [pool, , indices] of expected) {
       assert.deepEqual(filterHistory(rows, { ...all, pool }).map(r => r.index), indices);
@@ -551,7 +555,7 @@ test('분류로 돌아오면 같은 모델의 복각·콜라보를 합치고 진
   assert.equal(select('game:999').won, null);
 });
 
-test('상시 공명자와 상시 무기는 같은 분류에서도 별개로 비교한다', () => {
+test('캐릭터 레귤러 튜닝과 무기 레귤러 튜닝은 같은 분류에서도 별개로 비교한다', () => {
   const data = history([
     pull('2026-01-03', '5', { banner_type: '3', item_id: '1104' }),
     pull('2026-01-02', '5', { banner_type: '4', item_id: '21020015' }),
@@ -559,7 +563,7 @@ test('상시 공명자와 상시 무기는 같은 분류에서도 별개로 비�
   ]);
   const stats = statsFor(data, 'wuwa', 'standard');
   assert.deepEqual(stats.models.map(m => [m.label, m.average, m.competing, m.pickupLuck]),
-    [['상시 공명자', 1, false, null], ['상시 무기', 2, false, null]]);
+    [['캐릭터 레귤러 튜닝', 1, false, null], ['무기 레귤러 튜닝', 2, false, null]]);
   assert.equal(stats.won, 7069);
   assert.deepEqual(statsFor(data, 'wuwa', 'game:4').models, [stats.models[1]]);
 });

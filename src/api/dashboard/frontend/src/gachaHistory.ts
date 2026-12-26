@@ -98,35 +98,44 @@ export const gameNames: Record<string, string> = {
   wuwa: '명조', zzz: '젠레스 존 제로', hsr: '붕괴: 스타레일', gfl2: '소녀전선2',
 };
 
+// 배너와 분류 이름은 게임마다 인게임 한국어 명칭을 쓰고 게임끼리 통일하지 않는다.
 const groupNames = {
-  character: '캐릭터', weapon: '무기', standard: '상시', bangboo: '방부', beginner: '초보자', ticket: '선택권', other: '기타',
+  character: '캐릭터', weapon: '무기', standard: '일반', bangboo: '「Bangboo」', beginner: '초보자', ticket: '감사 타겟 튜닝', other: '기타',
 };
+// 공통 이름과 다른 말을 쓰는 분류만 적는다. 스타레일의 두 분류는 유형이 하나뿐이고 분류 용어가 없어 유형 이름을 쓴다.
+const gameGroupNames: Record<GachaAccount['game'], Partial<typeof groupNames>> = {
+  wuwa: { standard: '레귤러' },
+  zzz: { character: '에이전트', weapon: 'W-엔진' },
+  hsr: { weapon: '광추', standard: '뭇별의 워프', beginner: '초행길 워프' },
+  gfl2: { character: '인형' },
+};
+const groupNamesOf = (game: GachaAccount['game']) => ({ ...groupNames, ...gameGroupNames[game] });
 
 // 선언 순서가 카드와 선택 목록의 순서다. 같은 분류에서도 서로 다른 유형은 독립 스택이다.
 type BannerType = [group: keyof typeof groupNames, label: string, cap: number | null, pickup?: 50 | 75 | 100];
 const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
   wuwa: {
-    'game:1': ['character', '한정 캐릭터 배너', 80, 50],
-    'game:2': ['weapon', '한정 무기 배너', 80, 100],
-    'game:12': ['character', '복각 캐릭터 배너', 80, 50],
-    'game:13': ['weapon', '복각 무기 배너', 80, 100],
-    'game:3': ['standard', '상시 공명자', 80],
-    'game:4': ['standard', '상시 무기', 80, 100],
-    'game:10': ['character', '콜라보 공명자', 80, 50],
-    'game:11': ['weapon', '콜라보 무기', 80, 100],
-    'game:8': ['character', '새 여정 공명자', 80, 50],
-    'game:9': ['weapon', '새 여정 무기', 80, 100],
-    'game:5': ['beginner', '초보자', 50],
-    'game:6': ['beginner', '초보자 선택', 80, 100],
-    'game:7': ['ticket', '감사 이벤트 선택권', 1],
+    'game:1': ['character', '캐릭터 이벤트 튜닝', 80, 50],
+    'game:2': ['weapon', '무기 이벤트 튜닝', 80, 100],
+    'game:12': ['character', '여정이 남긴 캐릭터 튜닝', 80, 50],
+    'game:13': ['weapon', '여정이 남긴 무기 튜닝', 80, 100],
+    'game:3': ['standard', '캐릭터 레귤러 튜닝', 80],
+    'game:4': ['standard', '무기 레귤러 튜닝', 80, 100],
+    'game:10': ['character', '캐릭터 콜라보 튜닝', 80, 50],
+    'game:11': ['weapon', '무기 콜라보 튜닝', 80, 100],
+    'game:8': ['character', '캐릭터 새출발 튜닝', 80, 50],
+    'game:9': ['weapon', '무기 새출발 튜닝', 80, 100],
+    'game:5': ['beginner', '초보자 튜닝', 50],
+    'game:6': ['beginner', '초보자 자유 선택 튜닝', 80, 100],
+    'game:7': ['ticket', '감사 타겟 튜닝', 1],
   },
   zzz: {
-    'game:2': ['character', '한정 캐릭터 배너', 90, 50],
-    'game:3': ['weapon', '한정 무기 배너', 80, 75],
-    'game:102': ['character', '복각 캐릭터 배너', 90, 50],
-    'game:103': ['weapon', '복각 무기 배너', 80, 75],
-    'game:1': ['standard', '상시 채널', 90],
-    'game:5': ['bangboo', '방부 채널', 80, 100],
+    'game:2': ['character', '독점 채널', 90, 50],
+    'game:3': ['weapon', 'W-엔진 채널', 80, 75],
+    'game:102': ['character', '독점 재개봉', 90, 50],
+    'game:103': ['weapon', 'W-엔진의 메아리', 80, 75],
+    'game:1': ['standard', '일반 채널', 90],
+    'game:5': ['bangboo', '「Bangboo」 채널', 80, 100],
   },
   // 호스트 GachaData 표와 실제 기록 대조로 확정한 값이다. 의상(9·10)은 천장 통계에서 제외한다.
   // 일반 발주는 픽업 대상이 없는 상시 배너다.
@@ -135,19 +144,19 @@ const bannerTypes: Record<GachaAccount['game'], Record<string, BannerType>> = {
     'game:4': ['weapon', '군비 강화', 70, 75],
     'game:1': ['standard', '일반 발주', 80],
     'game:5': ['beginner', '초보자 발주', 50],
-    'game:6': ['character', '선택 인형', 80, 50],
-    'game:7': ['weapon', '선택 무기', 70, 75],
+    'game:6': ['character', '선택 발주·인형', 80, 50],
+    'game:7': ['weapon', '선택 발주·군비', 70, 75],
     'game:8': ['other', '미스터리 박스', null],
     'game:9': ['other', '의상 (유형 9)', null],
     'game:10': ['other', '의상 (유형 10)', null],
   },
   hsr: {
-    'game:11': ['character', '한정 캐릭터 배너', 90, 50],
-    'game:12': ['weapon', '한정 무기 배너', 80, 75],
-    'game:1': ['standard', '상시 워프', 90],
-    'game:21': ['character', '콜라보 캐릭터', 90, 50],
-    'game:22': ['weapon', '콜라보 광추', 80, 75],
-    'game:2': ['beginner', '초보자 워프', 50],
+    'game:11': ['character', '캐릭터 이벤트 워프', 90, 50],
+    'game:12': ['weapon', '광추 이벤트 워프', 80, 75],
+    'game:1': ['standard', '뭇별의 워프', 90],
+    'game:21': ['character', '캐릭터 콜라보 워프', 90, 50],
+    'game:22': ['weapon', '광추 콜라보 워프', 80, 75],
+    'game:2': ['beginner', '초행길 워프', 50],
   },
 };
 // 회차(banner_id)마다 따로 쌓이고 회차의 첫 최고 등급이 픽업 확정인 유형. 소녀전선2 선택형 배너다.
@@ -287,7 +296,7 @@ type StackRules = Partial<Record<number, { soft: number | null; mean: number }>>
 const stackRules: Record<GachaAccount['game'], StackRules> = {
   wuwa: { 50: firstFifty(0.008), 80: { soft: 66, mean: 1 / 0.018 } },
   zzz: { 50: hoyo50, 80: { soft: 65, mean: 1 / 0.02 }, 90: hoyo90 },
-  // 한국판 군비 강화·선택 무기는 50회, 지정·일반 발주·선택 인형은 58회 연속 미획득한 다음 회부터 확률이 오른다.
+  // 한국판 군비 강화와 선택 발주·군비는 50회, 지정·일반 발주와 선택 발주·인형은 58회 연속 미획득한 다음 회부터 확률이 오른다.
   gfl2: { 70: { soft: 51, mean: 1 / 0.0218 }, 80: { soft: 59, mean: 1 / 0.0189 } },
   hsr: { 50: hoyo50, 80: { soft: 66, mean: 1 / 0.0187 }, 90: hoyo90 },
 };
@@ -383,7 +392,7 @@ export function selectionStats(game: GachaAccount['game'], banners: Banner[], mi
     // 캐릭터와 무기는 분류별로 같은 확률을 쓴다. 상시·초보자는 같은 분류 안에서도 규칙이 다르다.
     const pickup = typeOf(game, key)?.[3];
     if (pool !== key && (group === 'character' || group === 'weapon')) {
-      models.set(group, { label: groupNames[group], pickup });
+      models.set(group, { label: groupNamesOf(game)[group], pickup });
     } else {
       models.set(key, { label, pickup });
     }
@@ -523,7 +532,7 @@ export function buildHistory(account: GachaAccount) {
   const keys = Object.keys(bannerTypes[game]);
   const priority = (b: Banner) => b.group === 'other' ? keys.length : keys.indexOf(typeKey(b.key));
   banners.sort((a, b) => priority(a) - priority(b) || a.key.localeCompare(b.key, 'en', { numeric: true }) || a.key.localeCompare(b.key));
-  const groups = Object.entries(groupNames).map(([key, label]) => ({
+  const groups = Object.entries(groupNamesOf(game)).map(([key, label]) => ({
     key, label, total: banners.reduce((sum, b) => b.group === key ? sum + b.total : sum, 0),
   })).filter(group => group.total > 0);
   milestones.sort((a, b) => a.row.index - b.row.index);

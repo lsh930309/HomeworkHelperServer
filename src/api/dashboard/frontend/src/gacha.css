@@ -285,7 +285,7 @@
 .gacha .stat-table tr > :first-child { width: 9%; }
 .gacha .stat-table tr > :last-child { width: 36.5%; }
 .gacha .stat-table tbody tr { border-top: 1px solid var(--line); }
-.gacha .stat-table tbody th { font-size: 14px; color: #d8e1ed; }
+.gacha .stat-table tbody th { padding-right: 10px; font-size: 14px; color: #d8e1ed; }
 .gacha .stat-table .stat-value { min-height: 34px; }
 .gacha .stat-table strong { font-size: 20px; min-width: 3.1em; }
 .gacha .stat-table .no-contest { font-size: 14px; }
